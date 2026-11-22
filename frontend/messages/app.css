@@ -1,0 +1,52 @@
+/* Nachrichten-App im IDA-Design (tokens.css + components.css von IDA). Sparsam: reines Schwarz, keine Dauer-Animationen. */
+.top { display: flex; align-items: center; gap: 12px; padding: calc(env(safe-area-inset-top) + 12px) 16px 12px; max-width: 760px; width: 100%; margin: 0 auto; }
+.ida-mini i { animation: none; }  /* kein Blinzeln: spart die Neuzeichnungen */
+.top-ttl { flex: 1; min-width: 0; }
+.top-name { font-size: 20px; font-weight: 500; color: var(--accent); }
+.top-sub { font-size: 13px; color: var(--muted); }
+.top .icon-btn { width: 44px; height: 44px; }
+.top .icon-btn.on { background: var(--container); color: var(--on-container); }
+main { flex: 1; overflow-y: auto; overscroll-behavior: contain; }
+.col { max-width: 760px; margin: 0 auto; padding: 4px 16px calc(env(safe-area-inset-bottom) + 24px); }
+
+.pushcard { background: var(--surface-high); border-radius: 22px; padding: 16px; margin-bottom: 12px; display: flex; gap: 14px; align-items: flex-start; }
+.pushcard .ric { width: 42px; height: 42px; border-radius: 14px; display: grid; place-items: center; flex: none; background: var(--container); color: var(--accent); }
+.pushcard .pmain { flex: 1; min-width: 0; font-size: 14px; color: var(--muted); line-height: 1.4; }
+.pushcard .pmain b { display: block; color: var(--on-surface); font-size: 15px; font-weight: 500; margin-bottom: 2px; }
+.pushcard .es-btn { margin-top: 12px; height: 44px; flex: none; display: inline-flex; padding: 0 20px; }
+
+/* Karten wie in IDA unter „Nachrichten“ */
+.mcard { display: flex; gap: 14px; background: var(--surface-high); border-radius: 22px; padding: 14px 16px; margin-bottom: 6px; cursor: pointer; }
+.mcard.unread { box-shadow: inset 3px 0 0 var(--accent); }
+.mcard .ric { width: 42px; height: 42px; border-radius: 14px; display: grid; place-items: center; flex: none; }
+.mcard.high .ric { box-shadow: 0 0 0 2px #ff8f8f; }
+.mcard .rmain { flex: 1; min-width: 0; }
+.mcard .mtop { display: flex; justify-content: space-between; gap: 10px; font-size: 15px; }
+.mcard .mtop b { font-weight: 500; min-width: 0; overflow-wrap: anywhere; }
+.mcard .mtop span, .mcard .mfrom { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.mcard .mfrom .hi { color: #ff8f8f; }
+.mcard .mtext { font-size: 14px; margin-top: 6px; line-height: 1.45; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; line-clamp: 5; overflow: hidden; }
+.mcard.open .mtext { display: block; }
+
+/* Markdown wie im IDA-Chat */
+.md code { background: rgba(255,255,255,.08); border-radius: 6px; padding: 1px 5px; font-size: .92em; }
+.md-pre { background: rgba(0,0,0,.35); border-radius: 12px; padding: 10px 12px; overflow-x: auto; font-size: 13px; white-space: pre; margin: 6px 0; }
+.md-code { background: rgba(0,0,0,.35); border-radius: 12px; margin: 6px 0; overflow: hidden; white-space: normal; }
+.md-code-head { display: flex; justify-content: space-between; align-items: center; padding: 3px 6px 3px 12px; font-size: 11.5px; color: var(--muted); background: rgba(255,255,255,.04); }
+.md-copy { border: 0; background: none; color: var(--muted); cursor: pointer; width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; }
+.md-copy:hover { background: var(--surface-high); color: var(--on-surface); }
+.md-copy .ms { font-size: 16px; }
+.md-code .md-pre { background: none; border-radius: 0; margin: 0; }
+.md-h { display: block; font-size: 1.05em; margin-top: 4px; }
+.md-li { display: block; padding-left: 16px; position: relative; }
+.md-li::before { content: "•"; position: absolute; left: 3px; color: var(--accent); }
+.md-li.num::before { content: attr(data-n) "."; left: 0; font-size: .9em; }
+.md a { color: var(--accent); }
+.md table { border-collapse: collapse; font-size: 13px; margin: 6px 0; display: block; overflow-x: auto; }
+.md th, .md td { border: 1px solid rgba(255,255,255,.1); padding: 4px 8px; text-align: left; }
+
+.empty { color: var(--muted); font-size: 14px; text-align: center; padding: 48px 8px; }
+.empty .ms { display: block; font-size: 36px; margin-bottom: 8px; }
+.empty .es-btn { margin: 14px auto 0; height: 44px; display: inline-flex; padding: 0 20px; }
+.more-btn { height: 48px; border: 0; cursor: pointer; border-radius: 24px; width: 100%; margin-top: 8px; display: flex; align-items: center; justify-content: center; gap: 8px;
+  font: inherit; font-size: 15px; font-weight: 500; background: var(--surface-high); color: var(--on-surface); }

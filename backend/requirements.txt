@@ -1,0 +1,16 @@
+fastapi>=0.161,<1
+uvicorn[standard]>=0.54,<1
+sqlalchemy[asyncio]>=2.1,<3
+alembic>=1.20,<2
+asyncpg>=0.32,<1
+aiosqlite>=0.22,<1
+httpx>=0.28,<1
+pydantic-settings>=2.16,<3
+python-multipart>=0.0.20,<1
+tzdata>=2025.2
+markdown>=3.7,<4
+# Stella / Live-Sprache (Container „voice“): Gemini Live per WebSocket, Telefon-Audio, Telnyx-Signaturen
+websockets>=14
+numpy>=2,<3
+cryptography>=44
+audioop-lts>=0.2; python_version >= "3.13"
