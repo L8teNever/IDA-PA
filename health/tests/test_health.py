@@ -113,6 +113,8 @@ class FakeAgent:
                     self.ws.send_json({"t": "res", "id": m["id"], "ok": True, "data": {"current": "0.1.3", "latest": "0.1.5", "available": True, "error": ""}})
                 elif m["op"] == "set_auto_update":
                     self.ws.send_json({"t": "res", "id": m["id"], "ok": True, "data": {"auto_update": m["on"]}})
+                elif m["op"] in ("fan_list", "fan_set", "health", "heal_list", "heal_set", "heal_delete", "heal_check"):
+                    self.ws.send_json({"t": "res", "id": m["id"], "ok": True, "data": {"op": m["op"], "req": {k: v for k, v in m.items() if k not in ("t", "id")}}})
                 elif m["op"] == "fs_read":
                     self.ws.send_json({"t": "res", "id": m["id"], "ok": True, "data": {"size": 5, "d": base64.b64encode(b"hallo").decode(), "eof": True}})
                 else:
@@ -526,3 +528,31 @@ def test_mesh_join_reuses_device_node(client, monkeypatch):
     monkeypatch.setattr(main.hub(), "request", req)
     client.portal.call(main._mesh_join, dev, "test")
     assert got == {"token": "tokX"}
+
+
+def test_care_endpoints_and_heal_events(client):
+    """Wartung: Lüfter, Gesundheitsbericht und Selbstheilung laufen als Operationen zum Agenten; Heilungs-Ereignisse landen im Protokoll."""
+    code = client.post("/api/v1/pair-codes", json={"name": "Pi", "mesh": False}, headers=H).json()["code"]
+    with client.websocket_connect("/api/v1/agent/ws", headers={"authorization": f"Pair {code}"}) as ws:
+        ws.receive_json()
+        ws.send_json({"t": "hello", "v": 1, "info": {"hostname": "pi"}})
+        time.sleep(0.3)
+        dev = client.get("/api/v1/devices", headers=H).json()["devices"][0]["id"]
+        agent = FakeAgent(ws)
+        threading.Thread(target=agent.loop, daemon=True).start()
+        u = f"/api/v1/devices/{dev}"
+        assert client.get(f"{u}/fans", headers=H).json()["op"] == "fan_list"
+        r = client.post(f"{u}/fans", json={"id": "pwmfan/pwm1", "mode": "curve", "curve": [[45, 30.4], [70, 120]], "sensor": ""}, headers=H).json()
+        assert r["req"]["curve"] == [[45.0, 30], [70.0, 100]] and r["req"]["mode"] == "curve"
+        assert client.post(f"{u}/fans", json={"id": "x", "mode": "curve", "curve": [[1, 2, 3]]}, headers=H).status_code == 400
+        assert client.get(f"{u}/care", headers=H).json()["op"] == "health"
+        rule = {"check": "container", "target": "nginx", "action": "restart"}
+        r = client.post(f"{u}/heal", json=rule, headers=H).json()
+        assert r["op"] == "heal_set" and r["req"]["rule"]["max_per_hour"] == 3
+        assert client.post(f"{u}/heal/abc/check", headers=H).json()["req"]["rule_id"] == "abc"
+        assert client.delete(f"{u}/heal/abc", headers=H).json()["op"] == "heal_delete"
+        ws.send_json({"t": "heal", "events": [{"kind": "action", "name": "nginx", "msg": "Container läuft nicht → Aktion ausgeführt", "ok": True}]})
+        time.sleep(0.3)
+        items = client.get(f"{u}/audit", headers=H).json()["items"]
+        assert any(a["who"] == "Selbstheilung" and "nginx" in a["detail"] for a in items)
+        agent.stop = True

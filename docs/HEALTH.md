@@ -10,6 +10,9 @@ Health ist wie Dashboard und Tasks eine **eigene App** im IDA-Stack (Dienst `hea
   je Laufwerk, je Netzwerkkarte. Solange jemand zuschaut, schickt das Gerät alle 2 s, sonst alle 10 s.
 * **Terminal**: Shell als root auf dem Gerät im Browser (xterm.js) – wie SSH, nur über Health.
 * **Dateien**: Ordner durchsehen, Textdateien bearbeiten (Strg+S), hoch- und herunterladen (beliebig groß, in Stücken), umbenennen, löschen.
+* **Wartung** (Tab pro Gerät): **Gesundheit** (SMART von SSD/HDD/NVMe, SD-/eMMC-Karte, Dateisystemfehler, Unterspannung beim Raspberry Pi),
+  **Lüfter** (Auto, feste Stärke oder eigene Kurve: ab X °C Y %, Kurve per Ziehen im Diagramm) und **Selbstheilung** (Regeln wie
+  „Container X läuft nicht → neu starten“, mit Bremse gegen Dauerschleifen). Läuft im Agent auf dem Gerät; Aktionen der Selbstheilung stehen im Protokoll.
 * **Docker**: Compose-Stacks mit ihren Containern – Aktualisieren (`pull` + `up -d`), Neu starten, Stoppen/Starten, Logs,
   Compose-Datei und `.env` bearbeiten.
 * **System**: Hardware und System, Updates prüfen und installieren (apt/dnf/apk/pacman), ida-connect aktualisieren, Neustart,

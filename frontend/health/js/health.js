@@ -2,13 +2,14 @@
 // Nutzt die Bausteine des Dashboards (Diagramme, Dialoge, Formate) unter /static/shared/dashboard/.
 import { api } from "/static/shared/dashboard/api.js";
 import { COLORS, lineChart, spark } from "/static/shared/dashboard/chart.js";
+import { careTab } from "./care.js";
 import { loginView, settingsView } from "./settings.js";
 import { $, attempt, bar, confirmDialog, ctrState, esc, fmtAgo, fmtBytes, fmtPct, fmtRate, fmtUptime, openModal, sheetHead, toast } from "/static/shared/dashboard/ui.js";
 
 const app = $("app");
 const S = { devices: [], me: {}, live: null, sparks: {}, view: null };
 const RANGES = [["3600", "1 Std"], ["21600", "6 Std"], ["86400", "24 Std"], ["604800", "7 Tage"], ["2592000", "30 Tage"], ["31536000", "1 Jahr"]];
-const TABS = [["info", "monitoring", "Übersicht"], ["term", "terminal", "Terminal"], ["files", "folder", "Dateien"], ["docker", "deployed_code", "Docker"], ["sys", "settings", "System"]];
+const TABS = [["info", "monitoring", "Übersicht"], ["term", "terminal", "Terminal"], ["files", "folder", "Dateien"], ["docker", "deployed_code", "Docker"], ["care", "health_and_safety", "Wartung"], ["sys", "settings", "System"]];
 const fmtTemp = (v) => (v == null ? "–" : `${Math.round(v)} °C`);
 const DEV_ICON = (d) => /raspberry|bcm2/i.test(`${d.info?.board} ${d.info?.cpu_model}`) ? "developer_board" : /arm|aarch/i.test(d.info?.arch || "") ? "memory" : "dns";
 
@@ -139,7 +140,7 @@ async function deviceView(id, tab) {
   app.querySelectorAll(".hp-tabs button").forEach((b) => { b.onclick = () => { location.hash = `#/d/${encodeURIComponent(id)}/${b.dataset.t}`; }; });
   focusLive(id);
   const body = $("hpBody");
-  const views = { info: infoTab, term: termTab, files: filesTab, docker: dockerTab, sys: sysTab };
+  const views = { info: infoTab, term: termTab, files: filesTab, docker: dockerTab, care: careTab, sys: sysTab };
   const v = (await views[tab]?.(d, body)) || {};
   S.view = {
     dev: id,

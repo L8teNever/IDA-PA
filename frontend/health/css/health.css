@@ -121,3 +121,12 @@ body.hp-page { overflow: auto; display: block; height: auto; min-height: 100dvh;
 .hp-help p { font-size: 13px; margin-top: 8px; }
 .ferr { color: var(--err); font-size: 13px; min-height: 1em; }
 .hp-sub-head { display: flex; gap: 8px; align-items: baseline; margin: 18px 0 6px; padding-top: 14px; border-top: 1px solid var(--outline-variant, #2a2c31); }
+
+/* Wartung: Gesundheit, Lüfter, Selbstheilung */
+.hp-sub-head { display: flex; align-items: center; gap: 8px; margin: 14px 4px 4px; font-size: 13.5px; }
+.hp-sub-head .ms { font-size: 19px; color: var(--accent); }
+.hp-probs { margin: 4px 0 4px; padding: 10px 16px 10px 34px; background: var(--surface-high); border-radius: 18px; font-size: 13.5px; line-height: 1.6; }
+.hp-fan, .hp-rule { display: flex; flex-direction: column; gap: 8px; padding: 6px 0 10px; }
+.hp-fan + .hp-fan, .hp-rule + .hp-rule { border-top: 1px solid var(--border-subtle); padding-top: 12px; }
+.hp-rule .pad { padding: 0 10px; }
+.hp-fan svg { color: var(--on-surface); }

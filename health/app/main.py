@@ -185,6 +185,13 @@ async def agent_ws(ws: WebSocket):
                     else:
                         asyncio.create_task(_mesh_join_bg(dev_id, paired["who"]))
                     paired = None
+            elif t == "heal":
+                # Selbstheilung auf dem Gerät hat etwas getan: ins Protokoll und live an die Zuschauer
+                evs = [e for e in (m.get("events") or [])[:50] if isinstance(e, dict)]
+                for e in evs:
+                    store().audit(dev_id, "Selbstheilung", str(e.get("kind", ""))[:30], f"{str(e.get('name', ''))[:80]}: {str(e.get('msg', ''))[:400]}")
+                if evs:
+                    hub().publish(dev_id, {"t": "heal", "dev": dev_id, "events": evs})
             else:
                 hub().on_message(c, m)
     except (WebSocketDisconnect, RuntimeError):
@@ -586,6 +593,74 @@ async def agent_auto_update(dev: str, body: AutoUpdateIn, who: str = User):
     return await hub().request(d["id"], "set_auto_update", wait=15, on=body.on)
 
 
+# ---- Wartung: Lüfter, Gesundheit, Selbstheilung (Operationen des Agenten, siehe docs/HEALTH-PROTOKOLL.md) ----
+class FanIn(BaseModel):
+    id: str
+    mode: str = "auto"  # auto | fixed | curve
+    percent: int = 0
+    curve: list[list[float]] = []  # [[°C, %], …]
+    sensor: str = ""
+
+
+@app.get("/api/v1/devices/{dev}/fans")
+async def fans(dev: str, _: str = User):
+    return await hub().request(_dev(dev)["id"], "fan_list", wait=20)
+
+
+@app.post("/api/v1/devices/{dev}/fans")
+async def fan_set(dev: str, body: FanIn, who: str = User):
+    d = _dev(dev)
+    if len(body.curve) > 20 or any(len(p) != 2 for p in body.curve):
+        raise HTTPException(400, "Kurve: höchstens 20 Punkte [°C, %]")
+    curve = [[float(t), max(0, min(100, int(round(p))))] for t, p in body.curve]
+    store().audit(d["id"], who, "lüfter", f"{body.id}: {body.mode}" + (f" {body.percent} %" if body.mode == "fixed" else ""))
+    return await hub().request(d["id"], "fan_set", wait=20, fan=body.id, mode=body.mode, percent=max(0, min(100, body.percent)), curve=curve, sensor=body.sensor)
+
+
+@app.get("/api/v1/devices/{dev}/care")
+async def care(dev: str, _: str = User):
+    """Gesundheitsbericht: SMART, SD-Karte, Dateisystem, Unterspannung (kann ein paar Sekunden dauern)."""
+    return await hub().request(_dev(dev)["id"], "health", wait=90)
+
+
+class HealRule(BaseModel):
+    id: str = ""
+    name: str = ""
+    enabled: bool = True
+    check: str
+    target: str
+    action: str = "restart"
+    cmd: str = ""
+    interval: int = 30
+    fails: int = 3
+    cooldown: int = 300
+    max_per_hour: int = 3
+
+
+@app.get("/api/v1/devices/{dev}/heal")
+async def heal_list(dev: str, _: str = User):
+    return await hub().request(_dev(dev)["id"], "heal_list", wait=20)
+
+
+@app.post("/api/v1/devices/{dev}/heal")
+async def heal_set(dev: str, body: HealRule, who: str = User):
+    d = _dev(dev)
+    store().audit(d["id"], who, "selbstheilung", f"{'ändern' if body.id else 'neu'}: {body.check} {body.target[:80]} → {body.action}")
+    return await hub().request(d["id"], "heal_set", wait=20, rule=body.model_dump())
+
+
+@app.delete("/api/v1/devices/{dev}/heal/{rid}")
+async def heal_delete(dev: str, rid: str, who: str = User):
+    d = _dev(dev)
+    store().audit(d["id"], who, "selbstheilung", f"Regel {rid[:20]} gelöscht")
+    return await hub().request(d["id"], "heal_delete", wait=20, rule_id=rid)
+
+
+@app.post("/api/v1/devices/{dev}/heal/{rid}/check")
+async def heal_check(dev: str, rid: str, _: str = User):
+    return await hub().request(_dev(dev)["id"], "heal_check", wait=45, rule_id=rid)
+
+
 class MeshIn(BaseModel):
     token: str = ""
 
@@ -703,7 +778,7 @@ async def manifest():
 async def index():
     """Die Seite selbst ist frei (nur HTML/JS); alle Daten kommen über die API mit Anmeldung."""
     root = _fe() / "health"
-    files = [root / "js" / "health.js", root / "js" / "settings.js", root / "css" / "health.css"]
+    files = [root / "js" / "health.js", root / "js" / "settings.js", root / "js" / "care.js", root / "css" / "health.css"]
     v = max((int(f.stat().st_mtime) for f in files if f.exists()), default=0)
     page = (root / "index.html").read_text(encoding="utf-8").replace("__V__", str(v))
     return HTMLResponse(page, headers={"cache-control": "no-cache"})
