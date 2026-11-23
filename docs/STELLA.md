@@ -133,8 +133,40 @@ Mikro ─► VAD (wie bisher) ─► nach VOICE_PIPELINE_PAUSE_MS Stille: Cloudf
   Cloudflare-Zugang oder Piper, bricht das Gespräch mit einem klaren Hinweis ab; ist IDA nicht erreichbar, läuft es wie bisher über Gemini.
   Nova-3 über die REST-Schnittstelle ist nicht gegen den echten Dienst getestet.
 
+## Schnelle Kette (aus Test Voice)
+
+Dritter Modus unter **Einstellungen → Stella → Schnell**, übernommen aus dem Testprojekt *Test Voice* (Repo `L8teNever/Test-voice`).
+Ziel: Antwort fast so schnell wie Gemini, aber nur Gesagtes kostet.
+
+```
+Mikro ─► VAD ─► nach VOICE_FAST_PAUSE_MS: smart-turn-v2 (Cloudflare) prüft am Tonfall, ob der Satz fertig ist
+      │            (klingt er unfertig, gilt er erst nach VOICE_FAST_FALLBACK_MS als fertig)
+      │            gleichzeitig läuft schon Whisper (Cloudflare) – wie in Test Voice, spart rund 1 s
+      ─► Claude (Standard: das Modell der eigenen Kette, meist Haiku) oder ein Workers-AI-Modell
+      ─► jeder fertige Satz ─► Piper ─► 24 kHz PCM
+```
+
+- **Code:** `voice/fast.py` (`FastSession` = `PipelineSession` mit smart-turn; Gehirn `ClaudeBrain` wie die eigene Kette
+  oder `WorkersBrain` über /ai/v1/chat/completions), `speech.turn_complete`,
+  in IDA `voice_bridge._fast_tools`. Hören, Piper, Dazwischenreden, Floskeln und Idas Antworten kommen unverändert aus `pipeline.py`.
+- **Was das Modell selbst kann:** Mails lesen (`google_mails_suchen`, `google_mail_lesen`), Termine (`calendar_day_brief`,
+  `calendar_events`, `google_termine_liste`), Smart Home (`homeassistant_einschalten/ausschalten/umschalten` **ohne Nachfrage**,
+  `homeassistant_zustand_lesen`, `homeassistant_zustaende_liste`), `wissen_suchen`, `auflegen`; am Lautsprecher zusätzlich Musik und Timer.
+  Lichter, Schalter und Ventilatoren (Name = entity_id) holt IDA beim Start einmal in den Prompt, „Licht an“ geht so in einem Schritt.
+- **Alles andere** gibt es jedes Mal mit `ida_fragen` an Ida (Nachrichten, Mails schreiben, Termine anlegen, Schule, Recherche …).
+  Ida arbeitet im Hintergrund, ihre Antwort kommt wie bei den anderen Modi von selbst ins Gespräch.
+- **Gehirn (Standard Claude):** Claude sieht über `/mcp/voice/<token>` nur die schnellen Tools oben. Gemessen (23.11.2026): Haiku
+  ~0,9 s bis zum ersten Wort – der Großteil der Wartezeit sind Pause und Erkennen, nicht das Modell. Darum ist Haiku Standard.
+- **Workers AI (wählbar):** phonellm ~0,3–0,5 s, grob 25 Neurons pro Satz; Llama 4 Scout und Llama 3.3 70B langsamer und teurer.
+  Im Test hat phonellm bei Schule, Uhrzeit und „Merken“ Antworten erfunden statt Ida zu fragen – nur zum Ausprobieren.
+- **Prompt klein:** nur Persona, Gedächtnis (15 Einträge, 2.500 Zeichen), Sprech-Regeln, kein Wiki und keine Liste aller Apps.
+- **Erkennen** geht hier nur über Cloudflare (smart-turn braucht es ohnehin); ist Google gewählt, nimmt die schnelle Kette Whisper.
+- **Grenzen:** Wird ein Workers-Modell bei Cloudflare abgeschaltet (wie qwen3 am 20.11.2026), sagt Stella „Ich komme gerade nicht an mein Gehirn“: dann in
+  den Einstellungen ein anderes wählen.
+
 ## Feineinstellungen (`.env` & App)
 
+- `VOICE_FAST_PAUSE_MS` (250), `VOICE_FAST_FALLBACK_MS` (1200), `VOICE_FAST_TURN_THRESHOLD` (0.5), `VOICE_FAST_MAX_TOKENS` (220): schnelle Kette, siehe oben.
 - `VOICE_PIPELINE_PAUSE_MS` (700): so lange Stille, bis ein Satz in der eigenen Kette als fertig gilt. `VOICE_BRAIN_IDLE_MIN` (20).
 - **Stimme auswählen:** Direkt in der App unter **Einstellungen → Stella** (oder bei Agent Stella). Dort können alle 21 Gemini-Stimmen mit Audiobeispielen probegehört und ausgewählt werden. Änderungen greifen sofort ohne Neustart.
 - Die Stimme wird nur in den Einstellungen (Stella-Stimme) gewählt, nicht in der `.env`; ohne Auswahl gilt `Aoede`.

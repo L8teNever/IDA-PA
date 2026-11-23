@@ -96,6 +96,35 @@ async def transcribe(settings, model: str, pcm16k: bytes, language: str = "de", 
     return clean_heard(_cf_text(body))
 
 
+SMART_TURN = "@cf/pipecat-ai/smart-turn-v2"
+
+
+async def turn_complete(settings, pcm16k: bytes, threshold: float = 0.5, max_s: float = 8.0,
+                        transport: httpx.AsyncBaseTransport | None = None) -> tuple[bool, float]:
+    """Hat der Nutzer zu Ende gesprochen? smart-turn-v2 bei Cloudflare hört sich die letzten max_s Sekunden an
+    (Tonfall, nicht nur Stille) -> (fertig, Wahrscheinlichkeit). Fehler als SpeechError."""
+    import numpy as np
+    account, token = settings.cf_ai_account, settings.cf_ai_token
+    if not (account and token):
+        raise SpeechError("Cloudflare-Zugang fehlt (CLOUDFLARE_AI_ACCOUNT_ID und CLOUDFLARE_AI_TOKEN in .env)")
+    pcm16k = pcm16k[-int(max_s * 16000) * 2:]
+    audio = (np.frombuffer(pcm16k, dtype="<i2").astype("<f4") / 32768.0).tobytes()
+    async with httpx.AsyncClient(timeout=10, transport=transport) as c:
+        r = await c.post(CF_API.format(account=account, model=SMART_TURN), headers={"authorization": f"Bearer {token}"},
+                         json={"audio": base64.b64encode(audio).decode(), "dtype": "float32"})
+    try:
+        body = r.json()
+    except ValueError:
+        body = {}
+    if r.status_code != 200 or body.get("success") is False:
+        raise SpeechError(f"smart-turn {r.status_code}: {r.text[:200]}")
+    res = body.get("result") if isinstance(body.get("result"), dict) else body
+    p = res.get("probability")
+    if isinstance(p, (int, float)):
+        return float(p) >= threshold, float(p)
+    return bool(res.get("is_complete")), 1.0 if res.get("is_complete") else 0.0
+
+
 async def _transcribe_google(settings, pcm16k: bytes, language: str, transport) -> str:
     key = settings.google_stt_key
     if not key:

@@ -315,12 +315,13 @@ def test_engine_settings(client):
     d = client.get(f"{API}/voice/settings").json()
     e = d["engine"]
     assert e["engine"] == "gemini" and e["llm"] == "claude-haiku-5-5" and e["stt"] == "@cf/openai/whisper-large-v3-turbo"
-    assert e["piper_voice"] == "de_DE-thorsten-high" and {m["id"] for m in e["engines"]} == {"gemini", "pipeline"}
+    assert e["piper_voice"] == "de_DE-thorsten-high" and {m["id"] for m in e["engines"]} == {"gemini", "pipeline", "fast"}
+    assert e["fast_llm"] == "claude" and len(e["fast_llms"]) >= 2  # Standard: Claude wie die eigene Kette
     assert any(m["id"] == "claude-sonnet-5-5" for m in e["llm_models"]) and e["status"]["cloudflare"] is False and e["status"]["piper"] is False and "google" in e["status"]
     r = client.patch(f"{API}/voice/settings", json={"engine": "pipeline", "llm": "claude-sonnet-5-5", "stt": "@cf/deepgram/nova-3",
                                                     "piper_voice": "de_DE-kerstin-low", "piper_speed": 1.2}).json()
     assert r["engine"]["engine"] == "pipeline" and r["engine"]["llm"] == "claude-sonnet-5-5" and r["engine"]["piper_speed"] == 1.2
-    for bad in ({"engine": "x"}, {"llm": "agy:gemini-3-pro"}, {"llm": "gpt-9"}, {"stt": "@cf/foo"}, {"piper_voice": "../etc"}):
+    for bad in ({"engine": "x"}, {"fast_llm": "@cf/foo"}, {"llm": "agy:gemini-3-pro"}, {"llm": "gpt-9"}, {"stt": "@cf/foo"}, {"piper_voice": "../etc"}):
         assert client.patch(f"{API}/voice/settings", json=bad).status_code == 400, bad
     assert client.patch(f"{API}/voice/settings", json={"voice": "Kore"}).json()["voice"] == "Kore"  # Gemini-Stimme wie bisher
     assert client.get(f"{API}/voice/settings").json()["engine"]["stt"] == "@cf/deepgram/nova-3"
@@ -389,3 +390,201 @@ def test_brain_for_a_stranger_has_only_hang_up(client):
     assert text == "Tools: auflegen."
     client.post(f"{API}/voice/internal/finish", headers=SECRET, json={"call_id": "pbrain2", "transcript": []})
     wait(lambda: True)
+
+
+# ---------------- schnelle Kette (Test-voice): smart-turn, Workers AI antwortet, Ida im Hintergrund ----------------
+def _sse(*chunks):
+    body = "".join("data: " + json.dumps(c) + "\n\n" for c in chunks) + "data: [DONE]\n\n"
+    return httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
+
+
+def _text(t):
+    return {"choices": [{"delta": {"content": t}}]}
+
+
+def _call(i, args, cid=None, name=None):
+    fn = {"arguments": args}
+    if name:
+        fn["name"] = name
+    return {"choices": [{"delta": {"tool_calls": [{"index": i, "id": cid, "function": fn}]}}]}
+
+
+class ToolIda(FakeIda):
+    def __init__(self):
+        super().__init__({})
+        self.calls, self.waits = [], 0
+
+    async def tool(self, call_id, name, args):
+        self.calls.append((name, args))
+        if name == "ida_warten":
+            self.waits += 1
+            return {"answer": "Die Mail an Tom ist als Entwurf abgelegt.", "ok": True} if self.waits == 1 else {"gone": True}
+        if name == "ida_fragen":
+            return {"result": "Ida arbeitet jetzt daran.", "ida_pending": True}
+        return {"result": "ok, light.wohnzimmer ist an"}
+
+
+def test_workers_brain_streams_tool_calls_in_pieces():
+    from app.voice.fast import WorkersBrain
+    seen = []
+
+    def llm(req):
+        body = json.loads(req.content)
+        seen.append(body)
+        assert req.url.path == "/client/v4/accounts/acc1/ai/v1/chat/completions" and body["stream"] is True
+        if len(seen) == 1:  # erst ein Tool-Aufruf, die Argumente in Stücken
+            return _sse(_call(0, "", "c1", "homeassistant_einschalten"), _call(0, '{"entity_id": "light.'), _call(0, 'wohnzimmer"}'))
+        assert body["messages"][-1] == {"role": "tool", "tool_call_id": "c1", "content": '{"result": "ok, light.wohnzimmer ist an"}'}
+        assert body["messages"][-2]["tool_calls"][0]["function"] == {"name": "homeassistant_einschalten", "arguments": '{"entity_id": "light.wohnzimmer"}'}
+        return _sse(_text("Licht ist"), _text(" an."), {"choices": [], "usage": {"neurons": 3.5}})
+
+    async def go():
+        ida = ToolIda()
+        b = WorkersBrain(S, ida=ida, call_id="f1", model="@cf/daily-co/phonellm-mini-alpha-2", transport=httpx.MockTransport(llm),
+                         tools=[{"name": "homeassistant_einschalten", "description": "Schaltet ein", "parameters": {"type": "OBJECT", "properties": {"entity_id": {"type": "STRING"}}}}])
+        await b.open("Du bist Stella.")
+        evs = [ev async for ev in b.turn("Licht an im Wohnzimmer", "user")]
+        assert ida.calls == [("homeassistant_einschalten", {"entity_id": "light.wohnzimmer"})]
+        assert "".join(e["text"] for e in evs if e["t"] == "text") == "Licht ist an." and evs[-1] == {"t": "done", "ok": True, "hangup": ""}
+        assert {"t": "tool", "name": "homeassistant_einschalten", "running": True} in evs
+        names = [t["function"]["name"] for t in seen[0]["tools"]]
+        assert names == ["auflegen", "homeassistant_einschalten"]
+        assert seen[0]["tools"][1]["function"]["parameters"]["properties"]["entity_id"]["type"] == "string"  # Gemini-Typen klein
+        assert b.messages[-1] == {"role": "assistant", "content": "Licht ist an."} and b.neurons == 3.5
+    asyncio.run(go())
+
+
+def test_workers_brain_hang_up_and_errors():
+    from app.voice.fast import WorkersBrain
+
+    def llm(req):
+        if "kaputt" in req.content.decode():
+            return httpx.Response(410, json={"success": False, "errors": [{"message": "Model has been deprecated"}]})
+        return _sse(_text("Tschüss!"), _call(0, '{"ergebnis": "Fertig."}', "c9", "auflegen"))
+
+    async def go():
+        b = WorkersBrain(S, ida=ToolIda(), call_id="f2", model="m", tools=[], transport=httpx.MockTransport(llm))
+        await b.open("x")
+        evs = [ev async for ev in b.turn("Tschüss", "user")]
+        assert evs[-1] == {"t": "done", "ok": True, "hangup": "Fertig."}
+        evs = [ev async for ev in b.turn("kaputt", "user")]
+        assert evs[-1]["ok"] is False and "deprecated" in evs[-1]["error"]
+    asyncio.run(go())
+
+
+def test_workers_brain_keeps_tool_results_with_their_call():
+    from app.voice.fast import HISTORY_MESSAGES, WorkersBrain
+    b = WorkersBrain(S, ida=ToolIda(), call_id="f3", model="m", tools=[])
+    b.messages = [{"role": "system", "content": "s"}]
+    for i in range(HISTORY_MESSAGES):
+        b.messages += [{"role": "user", "content": str(i)}, {"role": "assistant", "content": "", "tool_calls": []}, {"role": "tool", "content": "r"}]
+    b._trim()
+    assert b.messages[0]["role"] == "system" and b.messages[1]["role"] == "user" and len(b.messages) <= HISTORY_MESSAGES + 1
+
+
+def _fast(ida, sink, heard, llm, complete=True, **kw):
+    from app.voice.fast import make_fast
+    turns = []
+
+    def stt(req):
+        return httpx.Response(200, json={"success": True, "result": {"text": heard.pop(0) if heard else ""}})
+
+    def turn(req):
+        turns.append(json.loads(req.content))
+        return httpx.Response(200, json={"success": True, "result": {"is_complete": complete, "probability": 0.9 if complete else 0.1}})
+
+    class F(S):
+        voice_fast_pause_ms, voice_fast_fallback_ms = 20, 300
+    s = make_fast(F, {"engine": {"engine": "fast", "stt": "google", "fast_llm": "@cf/daily-co/phonellm-mini-alpha-2",
+                                 "piper_voice": "de_DE-kerstin-medium", "piper_speed": 1.0}},
+                  ida=ida, call_id="f9", instructions="Du bist Stella.", tools=[], sink=sink, kickoff="Begrüß ihn.", client_vad=True,
+                  stt_transport=httpx.MockTransport(stt), tts_transport=piper_transport(), llm_transport=httpx.MockTransport(llm),
+                  turn_transport=httpx.MockTransport(turn), **kw)
+    return s, turns
+
+
+def test_fast_session_answers_and_hands_bigger_things_to_ida():
+    def llm(req):
+        body = json.loads(req.content)
+        last = body["messages"][-1]
+        if last["role"] == "user" and "Mail" in last["content"]:
+            return _sse(_text("Ida ist dran. "), _call(0, '{"frage": "Schreib Tom eine Mail"}', "q1", "ida_fragen"))
+        if last["role"] == "tool":
+            return _sse(_text("Sonst noch was?"))
+        if "Ida hat jetzt geantwortet" in last["content"]:
+            return _sse(_text("Übrigens, der Entwurf an Tom liegt bereit."))
+        return _sse(_text("Hi, was gibt's?"))
+
+    async def go():
+        ida, sink = ToolIda(), Sink()
+        s, turns = _fast(ida, sink, ["Schreib Tom eine Mail."], llm)
+        assert s.engine["stt"] == "@cf/openai/whisper-large-v3-turbo"  # smart-turn braucht Cloudflare, also auch dort erkennen
+        await s.open()
+        await s.kickoff()
+        await _until(lambda: ("stella", "Hi, was gibt's? ") in sink.texts)
+        await s.activity_start()
+        await s.send_audio(b"\x00\x01" * 8000)
+        await s.activity_end()
+        await _until(lambda: ("user", "Schreib Tom eine Mail.") in sink.texts)
+        assert len(turns) == 1 and turns[0]["dtype"] == "float32"  # smart-turn hat „fertig“ gesagt
+        await _until(lambda: any("Entwurf" in t for _, t in sink.texts), 8)
+        q = next(a for n, a in ida.calls if n == "ida_fragen")
+        assert q["frage"] == "Schreib Tom eine Mail" and q["verlauf"]  # Ida bekommt den Verlauf mit
+        assert ("ida_frage", "Schreib Tom eine Mail") in sink.texts and ("ida", "Die Mail an Tom ist als Entwurf abgelegt.") in sink.texts
+        assert "smart-turn" in s.model
+        await s.close()
+    asyncio.run(go())
+
+
+def test_fast_session_waits_when_the_sentence_sounds_unfinished():
+    async def go():
+        sink = Sink()
+        s, turns = _fast(ToolIda(), sink, ["Und dann"], lambda req: _sse(_text("Okay.")), complete=False)
+        await s.open()
+        await s.activity_start()
+        await s.send_audio(b"\x00\x01" * 8000)
+        await s.activity_end()
+        await _until(lambda: len(turns) == 1)
+        await asyncio.sleep(0.05)
+        assert ("user", "Und dann") not in sink.texts  # noch nicht fertig: wartet auf die längere Pause
+        await _until(lambda: ("user", "Und dann") in sink.texts)
+        await s.close()
+    asyncio.run(go())
+
+
+def test_make_session_picks_the_fast_chain():
+    from app.voice.fast import FastSession
+    from app.voice.live import LiveSession
+    from app.voice.pipeline import make_session
+    kw = dict(ida=FakeIda({}), call_id="x", instructions="", tools=[], sink=Sink(), kickoff="", client_vad=True)
+    assert isinstance(make_session(S, {"engine": {"engine": "fast"}}, **kw), FastSession)
+    assert isinstance(make_session(S, {"engine": {"engine": "fast"}, "offline": True}, **kw), LiveSession)
+
+
+def test_fast_start_gives_few_tools_and_a_small_prompt(client):
+    from app.services import voice_bridge as vb
+    client.patch(f"{API}/voice/settings", json={"engine": "fast"})
+    try:
+        start = client.post(f"{API}/voice/internal/start", headers=SECRET, json={"call_id": "pfast1", "direction": "web", "owner": True}).json()
+        names = {t["name"] for t in start["tools"]}
+        assert start["engine"]["engine"] == "fast" and {"ida_fragen", "wissen_suchen", "calendar_day_brief"} <= names
+        assert not names & {"tool_suchen", "tool_ausfuehren", "memory_save", "tasks_create"}
+        assert "WAS DU SELBST KANNST" in start["context"] and "Wiki-Gedächtnis" not in start["context"]
+        sess = vb._sessions["pfast1"]
+        assert sess.fast and not vb._needs_yes(sess, "homeassistant_einschalten") and vb._needs_yes(sess, "homeassistant_automation_loeschen")
+        client.post(f"{API}/voice/internal/finish", headers=SECRET, json={"call_id": "pfast1", "transcript": []})
+        # Aufgaben-Modus bleibt wie er ist
+        start = client.post(f"{API}/voice/internal/start", headers=SECRET, json={"call_id": "pfast2", "direction": "web", "owner": True, "mode": "tasks"}).json()
+        assert not vb._sessions["pfast2"].fast and "WAS DU SELBST KANNST" not in start["context"]
+        client.post(f"{API}/voice/internal/finish", headers=SECRET, json={"call_id": "pfast2", "transcript": []})
+    finally:
+        client.patch(f"{API}/voice/settings", json={"engine": "gemini"})
+
+
+def test_fast_uses_claude_brain_by_default():
+    from app.voice.fast import FastSession, make_fast
+    from app.voice.pipeline import ClaudeBrain
+    s = make_fast(S, {"engine": {"engine": "fast", "stt": "@cf/openai/whisper-large-v3-turbo", "fast_llm": "claude",
+                                 "piper_voice": "de_DE-kerstin-medium", "piper_speed": 1.0}},
+                  ida=ToolIda(), call_id="f10", instructions="Du bist Stella.", tools=[], sink=Sink(), kickoff="", client_vad=True)
+    assert isinstance(s, FastSession) and isinstance(s.brain, ClaudeBrain) and "smart-turn" in s.model

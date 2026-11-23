@@ -184,9 +184,10 @@ VOICE_CATALOG = [
 
 class VoiceUpdate(BaseModel):
     voice: str | None = None  # Gemini-Stimme
-    engine: str | None = None  # gemini | pipeline
+    engine: str | None = None  # gemini | pipeline | fast
     stt: str | None = None
     llm: str | None = None
+    fast_llm: str | None = None  # Workers-AI-Modell der schnellen Kette
     tts: str | None = None
     piper_voice: str | None = None
     piper_speed: float | None = None
@@ -195,7 +196,7 @@ class VoiceUpdate(BaseModel):
 async def _engine_view(db) -> dict:
     from ..services import providers
     names = await providers.model_names(db)
-    return {**await voice_engine.get(db), "engines": voice_engine.ENGINES, "stt_models": voice_engine.STT_MODELS,
+    return {**await voice_engine.get(db), "engines": voice_engine.ENGINES, "stt_models": voice_engine.STT_MODELS, "fast_llms": voice_engine.FAST_LLMS,
             "tts_engines": voice_engine.TTS_ENGINES, "llm_models": [{"id": m, "name": names.get(m, m)} for m in providers.claude_models()],
             "status": voice_engine.status()}
 

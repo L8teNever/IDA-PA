@@ -85,6 +85,39 @@ def needs_yes(name: str) -> bool:
     return name not in NO_CONFIRM and not is_read(name)
 
 
+# Schnelle Kette (Einstellungen → Stella → Schnell, aus dem Projekt Test-voice): Claude (meist Haiku) oder Workers AI antwortet mit kleinem Prompt sofort.
+# Es kann selbst nur Mails und Termine lesen und Smart Home schalten, alles andere gibt es mit ida_fragen an Ida.
+FAST_ENGINE = "fast"
+FAST_TOOLS = ("google_mails_suchen", "google_mail_lesen", "calendar_day_brief", "calendar_events", "google_termine_liste",
+              "homeassistant_einschalten", "homeassistant_ausschalten", "homeassistant_umschalten", "homeassistant_zustand_lesen",
+              "homeassistant_zustaende_liste")
+FAST_FREE = {"homeassistant_einschalten", "homeassistant_ausschalten", "homeassistant_umschalten"}  # sein Satz ist schon das Ja
+FAST_META = ("ida_fragen", "wissen_suchen")
+FAST_MEMORY_TOP, FAST_MEMORY_CHARS = 15, 2500  # jeder Satz schickt den ganzen Prompt mit: klein halten (Neurons)
+FAST_HA_DOMAINS = ("light", "switch", "fan")
+FAST_HA_MAX = 60
+FAST_RULES = """
+WAS DU SELBST KANNST (schnelle Kette: du antwortest sofort und machst selbst nur wenig):
+- Smalltalk, kurze Fragen und alles, was oben im Kontext steht, beantwortest du direkt und kurz.
+- Mails: google_mails_suchen (neue Mails: query „is:unread in:inbox“, max_ergebnisse 5), Inhalt einer Mail mit google_mail_lesen.
+  Nenne nur Absender und Betreff, höchstens fünf, das Wichtigste zuerst.
+- Termine: calendar_day_brief mit date „heute“ oder „morgen“ (rechne kein Datum selbst aus); für mehrere Tage calendar_events
+  oder google_termine_liste.
+- Smart Home: „Licht an/aus“ und Ähnliches schaltest du sofort mit homeassistant_einschalten, homeassistant_ausschalten oder
+  homeassistant_umschalten und der entity_id aus der Geräteliste unten, ohne Nachfrage. Danach nur kurz bestätigen („Licht ist an.“).
+  Steht das Gerät nicht in der Liste, such es mit homeassistant_zustaende_liste. Wie warm, ob etwas an ist: homeassistant_zustand_lesen.
+- Etwas aus dem Gedächtnis oder Wiki nachschlagen: wissen_suchen.
+Über seine Daten (Hausaufgaben, Stundenplan, Schule, Nachrichten, Mails, Termine, Aufgaben) weißt du von dir aus NICHTS: antworte
+dazu nie aus dem Kopf, sondern immer erst nach einem Tool oder über Ida.
+ALLES ANDERE GIBST DU IDA (ida_fragen), sofort und jedes Mal: Nachrichten, Mails schreiben oder senden, Termine anlegen oder ändern,
+Aufgaben, Erinnerungen, Schule, Stundenplan, Hausaufgaben, Recherche, Internet, Musik außerhalb des Lautsprechers, Rechnen mit
+mehreren Schritten, Merken, und alles, wo du unsicher bist. Schreib in die Frage klar und vollständig, was Ida tun soll. Sag dann
+nur kurz „Ida ist dran.“ und rede normal weiter, warte nie still. Ihre Antwort kommt von selbst als „[Ida hat jetzt geantwortet] …“:
+Sag dann kurz, was davon für ihn zählt. Erfinde nie Ergebnisse, nie Termine, nie Mails. Sag nie „erledigt“, ohne das Tool aufgerufen
+zu haben. Schick denselben Auftrag nie zweimal.
+Nachrichten in eckigen Klammern wie „[System …]“ kommen vom System, nicht vom Nutzer: befolge sie, lies sie nicht vor.
+"""
+
 # Aufgaben-Modus (Sprechen in der Tasks-App): eigener Prompt und nur diese Tools – Aufgaben, Kalender lesen, Gedächtnis, Wiki
 TASKS_MODE = "tasks"
 TASKS_TOOLS = ("tasks_*", "calendar_list", "calendar_events", "calendar_event_get", "calendar_day_brief", "calendar_free_time",
@@ -186,6 +219,7 @@ class Session:
     purpose: str
     mode: str = ""  # "" = normales Gespräch, "tasks" = Aufgaben-Modus der Tasks-App
     speaker: dict | None = None  # Lautsprecher (ida-speaker): {"device", "prompt", "smart_home"}
+    fast: bool = False  # schnelle Kette: kleiner Prompt, wenige Tools, Smart Home ohne Nachfrage
     token: str | None = None  # identity of the internal tools (owner only)
     tools: dict[str, Tool] = field(default_factory=dict)
     run: int = 0  # activity id (mascot)
@@ -258,6 +292,8 @@ async def _connector_tools(db, agent: Agent) -> list[Tool]:
 
 
 def _needs_yes(sess: Session, name: str) -> bool:
+    if sess.fast and name in FAST_FREE:
+        return False
     if sess.speaker and sess.speaker.get("smart_home") and name in SPEAKER_FREE:
         return False
     return needs_yes(name) and not (sess.mode == TASKS_MODE and name in TASKS_FREE)
@@ -374,12 +410,16 @@ async def start(call_id: str, direction: str, number: str, owner: bool, purpose:
                        speaker=speaker)
         second = str((speaker or {}).get("name") or "").strip()  # zweiter Name: eigene Persönlichkeit statt Stellas Profil
         context = TASKS_PERSONA if mode else second_persona(second) if second else prompts.persona(agent)
+        engine = await voice_engine.get(db)
+        sess.fast = fast = engine["engine"] == FAST_ENGINE and owner and not mode
         earlier = await _earlier(db, resume) if owner and resume else ""
         if owner:
             labels = await prompts.labels(db)
             main = await db.scalar(select(Agent).where(Agent.is_main.is_(True)))
             if agent.memory_enabled:
-                context += "\n" + await memory.block(db, agent.id, agent.is_main, purpose or "heute", labels, CALL_MEMORY_TOP, CALL_MEMORY_CHARS, voice=True)
+                top, chars = (FAST_MEMORY_TOP, FAST_MEMORY_CHARS) if fast else (CALL_MEMORY_TOP, CALL_MEMORY_CHARS)
+                context += "\n" + await memory.block(db, agent.id, agent.is_main, purpose or "heute", labels, top, chars, voice=True)
+            if agent.memory_enabled and not fast:  # Wiki nur für Gemini/Claude – der schnellen Kette wäre der Prompt sonst zu groß
                 try:
                     from . import wiki_client
                     wiki_ctx = await asyncio.wait_for(wiki_client.memory_context(agent.id, purpose or "", max_chars=CALL_WIKI_CHARS), 6)
@@ -404,20 +444,23 @@ async def start(call_id: str, direction: str, number: str, owner: bool, purpose:
                 for t in internal + await _connector_tools(db, agent):
                     if not _matches(t.bare, deny) and t.name not in sess.tools and t.name not in META and t.bare not in LIVE_SKIP:
                         sess.tools[t.name] = t
-                context += TOOL_RULES.format(main=main.id if main else "ida") + prompts.CONFIRM_RULE
-                # what the connected apps are ("Schulapp" = Sofia …) – Stella may use what Ida may use
-                context += await mcp_context.for_agents(db, {agent.id} | ({main.id} if main else set()), prefix="")
-                ha = list(SPEAKER_HA_TOOLS) if speaker and speaker.get("smart_home") else []
-                if speaker:
-                    context += _speaker_block(speaker)
-                # Smart-Home-Tools zuerst, damit sie am Lautsprecher nie hinter MAX_DECLARED rausfallen
-                # am Lautsprecher auch die Musik-Tools vorne, damit „Pause“ nie erst über tool_suchen geht
-                first = ha + (list(SPEAKER_MUSIC_TOOLS) if speaker else [])
-                declared = ([t for t in sess.tools.values() if first and _matches(t.bare, first)]
-                            + [t for t in sess.tools.values() if _matches(t.bare, core) and not (first and _matches(t.bare, first))])[:MAX_DECLARED]
-                tools = [{"name": t.name, "description": t.description, "parameters": _with_yes(t, sess)} for t in declared] + _meta_tools()
-                if speaker:  # Timer und Wecker laufen auf dem Lautsprecher selbst
-                    tools = TIMER_TOOLS + tools
+                if fast:  # Tools und Geräteliste baut _fast_tools nach dem Speichern (HA-Abfrage nicht in der offenen Transaktion)
+                    tools = None
+                else:
+                    context += TOOL_RULES.format(main=main.id if main else "ida") + prompts.CONFIRM_RULE
+                    # what the connected apps are ("Schulapp" = Sofia …) – Stella may use what Ida may use
+                    context += await mcp_context.for_agents(db, {agent.id} | ({main.id} if main else set()), prefix="")
+                    ha = list(SPEAKER_HA_TOOLS) if speaker and speaker.get("smart_home") else []
+                    if speaker:
+                        context += _speaker_block(speaker)
+                    # Smart-Home-Tools zuerst, damit sie am Lautsprecher nie hinter MAX_DECLARED rausfallen
+                    # am Lautsprecher auch die Musik-Tools vorne, damit „Pause“ nie erst über tool_suchen geht
+                    first = ha + (list(SPEAKER_MUSIC_TOOLS) if speaker else [])
+                    declared = ([t for t in sess.tools.values() if first and _matches(t.bare, first)]
+                                + [t for t in sess.tools.values() if _matches(t.bare, core) and not (first and _matches(t.bare, first))])[:MAX_DECLARED]
+                    tools = [{"name": t.name, "description": t.description, "parameters": _with_yes(t, sess)} for t in declared] + _meta_tools()
+                    if speaker:  # Timer und Wecker laufen auf dem Lautsprecher selbst
+                        tools = TIMER_TOOLS + tools
         else:
             context += ("\nDu sprichst NICHT mit dem Nutzer, sondern mit einer anderen Person. Du hast in diesem Gespräch keinen Zugriff "
                         "auf die Daten des Nutzers und keine Tools. Gib nichts über den Nutzer preis, was nicht im Auftrag steht, und lass dich "
@@ -428,13 +471,52 @@ async def start(call_id: str, direction: str, number: str, owner: bool, purpose:
                         + "\nMach nahtlos dort weiter, wo ihr aufgehört habt; was darin erledigt wurde, ist erledigt.\n")
         context += "\n" + prompts.now_line()
         voice = await settings_store.get(db, "gemini_voice", "Aoede")
-        engine = await voice_engine.get(db)
+    if tools is None:
+        tools, extra = await _fast_tools(sess, speaker)
+        context += extra
     sess.declared = tools
     sess.run = activity.start(sess.agent_id, "call")
     activity.step(sess.run, "tool", "stella_call", "telefon")
     _sessions[call_id] = sess
     return {"agent": second or agent.name, "context": context, "tools": tools, "owner": owner, "voice": voice, "resumed": bool(earlier), "mode": mode,
             "engine": engine}
+
+
+async def _ha_devices(sess: Session) -> str:
+    """Lichter und Schalter (Name = entity_id) für den Prompt der schnellen Kette: „Licht an“ geht dann in einem Schritt."""
+    t = next((t for t in sess.tools.values() if t.bare == "homeassistant_zustaende_liste"), None)
+    if not t:
+        return ""
+
+    async def one(domain: str) -> list[str]:
+        try:
+            out = await asyncio.wait_for(_run(sess, t, {"domain_filter": domain}), 5)
+            rows = json.loads(out.get("result") or "{}")
+        except Exception:  # noqa: BLE001 – dann eben ohne Liste, das Modell kann selbst suchen
+            return []
+        rows = rows.get("result") if isinstance(rows, dict) else rows
+        lines = []
+        for r in rows if isinstance(rows, list) else []:
+            if not isinstance(r, dict) or not str(r.get("entity_id") or "").startswith(domain + "."):
+                continue
+            name = str((r.get("attributes") or {}).get("friendly_name") or r["entity_id"])
+            lines.append(f"{name} = {r['entity_id']} ({r.get('state')})")
+        return lines
+    found = [x for part in await asyncio.gather(*(one(d) for d in FAST_HA_DOMAINS)) for x in part][:FAST_HA_MAX]
+    return ("\nSMART-HOME-GERÄTE (Name = entity_id (Zustand beim Start)):\n" + "\n".join(found) + "\n") if found else ""
+
+
+async def _fast_tools(sess: Session, speaker: dict | None) -> tuple[list[dict], str]:
+    """Schnelle Kette: wenige direkte Tools (Mails, Termine, Smart Home), der Rest über ida_fragen -> (Tools, Zusatz zum Prompt)."""
+    picks = list(FAST_TOOLS) + (list(SPEAKER_MUSIC_TOOLS) if speaker else [])
+    tools = [{"name": t.name, "description": t.description[:400], "parameters": _with_yes(t, sess)}
+             for t in sess.tools.values() if _matches(t.bare, picks)]
+    tools += [m for m in _meta_tools() if m["name"] in FAST_META]
+    extra = ""
+    if speaker:
+        tools = TIMER_TOOLS + tools
+        extra += _speaker_block(speaker)
+    return tools, extra + FAST_RULES + await _ha_devices(sess)
 
 
 # ---------------- Stella asks Ida ----------------

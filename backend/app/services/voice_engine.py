@@ -3,6 +3,9 @@
   gemini:   Gemini Live macht alles in einem (hören, denken, sprechen) – schnell, aber teuer (Audio-Tokens, auch für Stille).
   pipeline: die eigene Kette – Cloudflare Workers AI wandelt das Gesagte in Text, ein Claude-Modell der Accounts antwortet
             (Standard Haiku), Piper spricht die Antwort lokal. Nur Gesagtes kostet etwas, das Freikontingent von Cloudflare reicht weit.
+  fast:     die schnelle Kette (aus dem Projekt Test-voice): wie pipeline, aber smart-turn erkennt das Satzende und ein kleines
+            Modell antwortet sofort (Standard: das Claude-Modell der eigenen Kette, meist Haiku; wahlweise Workers AI). Selbst kann es Mails und Termine lesen und Smart Home schalten,
+            alles andere gibt es im Hintergrund an Ida (ida_fragen).
 """
 import re
 
@@ -16,6 +19,21 @@ KEY = "voice_engine"
 ENGINES = [
     {"id": "gemini", "name": "Gemini Live", "description": "Alles in einem: hört, denkt und spricht selbst. Am schnellsten, kostet aber Google-Guthaben – auch für Stille."},
     {"id": "pipeline", "name": "Eigene Kette", "description": "Cloudflare oder Google erkennt die Sprache, Claude antwortet, Piper spricht. Kostet nur das Gesagte, dafür etwas langsamer."},
+    {"id": "fast", "name": "Schnell", "description": "Aus Test Voice: smart-turn erkennt, wann du fertig bist, Claude Haiku antwortet mit kleinem Prompt sofort, Piper spricht. "
+                                                     "Liest selbst Mails und Termine und schaltet das Smart Home, alles andere fragt es im Hintergrund Ida."},
+]
+# Gehirn der schnellen Kette: „claude“ = das Claude-Modell aus „llm“ (Accounts, Standard Haiku) – entscheidet zuverlässig,
+# was es selbst macht und was an Ida geht. Die Workers-AI-Modelle sind günstiger, erfinden aber eher Antworten.
+FAST_CLAUDE = "claude"
+FAST_LLMS = [
+    {"id": FAST_CLAUDE, "name": "Claude (wie eigene Kette)", "cost": "über die Accounts",
+     "description": "Das Claude-Modell von unten, meist Haiku: erstes Wort nach rund 0,9 s, hält sich zuverlässig an die Regeln."},
+    {"id": "@cf/daily-co/phonellm-mini-alpha-2", "name": "phonellm mini", "cost": "~25 Neurons pro Satz",
+     "description": "Fürs Telefonieren gebaut, am schnellsten (erstes Wort nach rund 0,3 s)."},
+    {"id": "@cf/meta/llama-4-scout-17b-16e-instruct", "name": "Llama 4 Scout", "cost": "~120 Neurons pro Satz",
+     "description": "Klüger bei Tools und Deutsch, aber langsamer (rund 1,5 s)."},
+    {"id": "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "name": "Llama 3.3 70B", "cost": "~140 Neurons pro Satz",
+     "description": "Groß und zuverlässig, am langsamsten."},
 ]
 # Neurons pro Audiominute laut Cloudflare (10.000 Neurons am Tag sind frei); „provider“ sagt, welcher Zugang nötig ist
 STT_MODELS = [
@@ -46,6 +64,7 @@ def _clean(raw: dict | None) -> dict:
         "engine": r.get("engine") if r.get("engine") in {e["id"] for e in ENGINES} else "gemini",
         "stt": r.get("stt") if r.get("stt") in {m["id"] for m in STT_MODELS} else STT_MODELS[0]["id"],
         "llm": str(r.get("llm") or "") or default_llm(),
+        "fast_llm": r.get("fast_llm") if r.get("fast_llm") in {m["id"] for m in FAST_LLMS} else FAST_LLMS[0]["id"],
         "tts": r.get("tts") if r.get("tts") in {t["id"] for t in TTS_ENGINES} else "piper",
         "piper_voice": r.get("piper_voice") if PIPER_KEY.match(str(r.get("piper_voice") or "")) else DEFAULT_PIPER_VOICE,
     }
@@ -62,7 +81,7 @@ async def get(db: AsyncSession) -> dict:
 
 async def update(db: AsyncSession, patch: dict) -> dict:
     cur = await get(db)
-    for k in ("engine", "stt", "llm", "tts", "piper_voice", "piper_speed"):
+    for k in ("engine", "stt", "llm", "fast_llm", "tts", "piper_voice", "piper_speed"):
         if k not in patch or patch[k] is None:
             continue
         v = patch[k]
@@ -70,6 +89,8 @@ async def update(db: AsyncSession, patch: dict) -> dict:
             raise Invalid(f"Unbekannter Modus: {v}")
         if k == "stt" and v not in {m["id"] for m in STT_MODELS}:
             raise Invalid(f"Unbekanntes Erkennungsmodell: {v}")
+        if k == "fast_llm" and v not in {m["id"] for m in FAST_LLMS}:
+            raise Invalid(f"Unbekanntes Modell für die schnelle Kette: {v}")
         if k == "tts" and v not in {t["id"] for t in TTS_ENGINES}:
             raise Invalid(f"Unbekannte Sprachausgabe: {v}")
         if k == "llm":

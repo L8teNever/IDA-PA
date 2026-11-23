@@ -135,6 +135,12 @@ class Settings(BaseSettings):
     google_stt_api_key: str = ""  # leer = GEMINI_API_KEY (klappt, wenn dort die Speech-API freigeschaltet ist)
     google_stt_model: str = "latest_short"
     voice_pipeline_pause_ms: int = 700  # so lange Stille nach dem Sprechen, dann gilt der Satz als fertig (die Erkennung beginnt)
+    # Schnelle Kette (Einstellungen → Stella → Schnell): nach dieser Pause fragt smart-turn, ob der Satz fertig ist; klingt er
+    # unfertig, gilt er erst nach der längeren Pause als fertig. Schwelle: ab dieser Wahrscheinlichkeit „fertig“.
+    voice_fast_pause_ms: int = 250
+    voice_fast_fallback_ms: int = 1200
+    voice_fast_turn_threshold: float = 0.5
+    voice_fast_max_tokens: int = 220  # Deckel pro Antwort (Kosten)
     voice_brain_idle_min: int = 20  # Claude-Prozess eines Gesprächs, das nichts mehr tut, wird danach beendet
 
     @property

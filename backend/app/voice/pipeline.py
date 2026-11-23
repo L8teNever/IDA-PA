@@ -38,8 +38,10 @@ Spracherkennung (kann Hörfehler enthalten – deute sie sinnvoll, frag nur bei 
 
 class PipelineSession:
     def __init__(self, settings, *, instructions: str, ida: Ida, call_id: str, engine: dict, sink: live.Sink, kickoff: str,
-                 client_vad: bool, farewell_hangup: bool = True, oneshot: bool = False, stt_transport: Any = None, tts_transport: Any = None):
+                 client_vad: bool, farewell_hangup: bool = True, oneshot: bool = False, stt_transport: Any = None, tts_transport: Any = None,
+                 brain: Any = None):
         self.s = settings
+        self.brain = brain or ClaudeBrain(ida, call_id)  # wer antwortet: Claude in IDA (Standard) oder z. B. Workers AI (fast.py)
         self.oneshot = oneshot  # zweiter Name am Lautsprecher: nach der ersten Antwort auflegen, auch ohne „auflegen“ vom Modell
         self.instructions = instructions + "\n\n" + TTS_RULES
         self.ida = ida
@@ -92,7 +94,7 @@ class PipelineSession:
             raise speech.SpeechError("Für die eigene Kette fehlt der Cloudflare-Zugang (CLOUDFLARE_AI_ACCOUNT_ID und CLOUDFLARE_AI_TOKEN in .env)")
         if not self.s.piper_url:
             raise speech.SpeechError("Für die eigene Kette fehlt Piper (PIPER_URL)")
-        info = await self.ida.brain_open(self.call_id, self.instructions, warm=self.oneshot)
+        info = await self.brain.open(self.instructions, warm=self.oneshot)
         self.model = f"{self.engine.get('stt')} → {info.get('model')} → piper:{self.voice}"
         log.info("Eigene Kette %s: %s", self.call_id, self.model)
         self._spawn(self._stt_worker())
@@ -178,11 +180,14 @@ class PipelineSession:
         await self._interrupt()
         await self._inbox.put(("user", text))
 
-    async def _end_utterance(self) -> None:
+    async def _end_utterance(self, stt: asyncio.Task | None = None) -> None:
+        """Satz zu Ende. stt: Erkennung, die schon läuft (schnelle Kette: gleichzeitig mit smart-turn gestartet)."""
         rec, self._rec = self._rec, None
         if rec is None or len(rec) < MIN_UTTERANCE_MS * IN_RATE * 2 // 1000:
+            if stt:
+                stt.cancel()
             return
-        await self._audio_q.put((bytes(rec), self._speech_end or time.monotonic(), time.monotonic()))
+        await self._audio_q.put((bytes(rec), self._speech_end or time.monotonic(), time.monotonic(), stt))
 
     async def _interrupt(self) -> None:
         """Der Nutzer redet: Stella hört sofort auf (nur wenn sie gerade spricht oder antwortet)."""
@@ -202,9 +207,9 @@ class PipelineSession:
     # ---------- Erkennung ----------
     async def _stt_worker(self) -> None:
         while not self.closed:
-            pcm, spoke_end, t0 = await self._audio_q.get()
+            pcm, spoke_end, t0, early = await self._audio_q.get()
             try:
-                text = await speech.transcribe(self.s, str(self.engine.get("stt")), pcm, transport=self._stt_transport)
+                text = await (early or speech.transcribe(self.s, str(self.engine.get("stt")), pcm, transport=self._stt_transport))
                 self._stt_errors = 0
             except Exception as e:  # noqa: BLE001
                 log.warning("Erkennung fehlgeschlagen: %s", e)
@@ -251,7 +256,7 @@ class PipelineSession:
         heard, self._heard = (self._heard if who == "user" else {}), {}
         self._first_audio, self._tts_ms = 0.0, 0
         self._filler_said = False
-        async for ev in self.ida.brain_turn(self.call_id, text, "system" if who == "system" else "user"):
+        async for ev in self.brain.turn(text, "system" if who == "system" else "user", alive=lambda: gen == self._gen and not self.closed):
             t = ev.get("t")
             if t == "text":
                 first = first or time.monotonic() - t0
@@ -268,6 +273,9 @@ class PipelineSession:
                     self._ida_pending()
             elif t == "music":
                 await live.send_music(self.sink, ev)
+            elif t == "note":  # z. B. die Frage an Ida, damit sie in der Mitschrift steht
+                self._note(str(ev.get("who") or "stella"), str(ev.get("text") or ""))
+                await self.sink.text(str(ev.get("who") or "stella"), str(ev.get("text") or ""))
             elif t == "done":
                 ok, error, hangup = bool(ev.get("ok")), str(ev.get("error") or ""), str(ev.get("hangup") or "")
         if buf.strip():
@@ -409,6 +417,22 @@ class PipelineSession:
         for t in list(self._tasks):
             t.cancel()
         self._done.set()
+        await self.brain.close()
+
+
+class ClaudeBrain:
+    """Claude in IDA (voice_brain): ein offener Prozess pro Gespräch mit allen Tools."""
+    def __init__(self, ida: Ida, call_id: str):
+        self.ida, self.call_id = ida, call_id
+
+    async def open(self, instructions: str, warm: bool = False) -> dict:
+        return await self.ida.brain_open(self.call_id, instructions, warm=warm)
+
+    async def turn(self, text: str, who: str, alive=None):
+        async for ev in self.ida.brain_turn(self.call_id, text, who):
+            yield ev
+
+    async def close(self) -> None:
         await self.ida.brain_close(self.call_id)
 
 
@@ -430,8 +454,12 @@ async def filler_audio(settings, voice: str, speed: float, text: str, transport=
 
 def make_session(settings, info: dict, *, ida: Ida, call_id: str, instructions: str, tools: list[dict], sink, kickoff: str,
                  client_vad: bool, connect=None, voice: str | None = None, farewell_hangup: bool = True, oneshot: bool = False):
-    """Gemini Live oder die eigene Kette – je nach Einstellungen → Stella (info["engine"] von IDA)."""
+    """Gemini Live, die eigene Kette (Claude) oder die schnelle Kette (Workers AI) – je nach Einstellungen → Stella (info["engine"] von IDA)."""
     engine = info.get("engine") or {}
+    if engine.get("engine") == "fast" and not info.get("offline"):
+        from .fast import make_fast
+        return make_fast(settings, info, ida=ida, call_id=call_id, instructions=instructions, tools=tools, sink=sink, kickoff=kickoff,
+                         client_vad=client_vad, farewell_hangup=farewell_hangup, oneshot=oneshot)
     if engine.get("engine") == "pipeline" and not info.get("offline"):
         return PipelineSession(settings, instructions=instructions, ida=ida, call_id=call_id, engine=engine, sink=sink, kickoff=kickoff,
                                client_vad=client_vad, farewell_hangup=farewell_hangup, oneshot=oneshot)

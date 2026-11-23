@@ -1,4 +1,5 @@
-// Einstellungen → Stella: Gemini Live (eine Stimme von 21) oder die eigene Kette (Cloudflare oder Google erkennt, Claude antwortet, Piper spricht)
+// Einstellungen → Stella: Gemini Live (eine Stimme von 21), die eigene Kette (Cloudflare oder Google erkennt, Claude antwortet, Piper spricht)
+// oder die schnelle Kette (smart-turn + Whisper, ein Workers-AI-Modell antwortet und fragt für alles Größere Ida, Piper spricht)
 import { api } from "../../api.js";
 import { state } from "../../store.js";
 import { $, esc, toast } from "../../ui/dom.js";
@@ -50,26 +51,36 @@ export async function render(el) {
   const draw = () => {
     const box = $("stellaEngine");
     if (!box) return;
-    const pipe = eng.engine === "pipeline";
-    const sttProv = eng.stt_models.find((m) => m.id === eng.stt)?.provider || "cloudflare";
+    const fast = eng.engine === "fast";
+    const pipe = eng.engine === "pipeline" || fast;
+    const sttProv = fast ? "cloudflare" : eng.stt_models.find((m) => m.id === eng.stt)?.provider || "cloudflare";
     const missing = [sttProv === "google" && !eng.status.google && "Google-Zugang: <code>GOOGLE_STT_API_KEY</code> (API-Schlüssel eines Google-Cloud-Projekts mit aktivierter „Cloud Speech-to-Text API“) in der .env",
-      sttProv === "cloudflare" && !eng.status.cloudflare && "Cloudflare-Zugang: <code>CLOUDFLARE_AI_ACCOUNT_ID</code> und <code>CLOUDFLARE_AI_TOKEN</code> (API-Token mit dem Recht „Workers AI“) in der .env",
+      (sttProv === "cloudflare" || fast) && !eng.status.cloudflare && "Cloudflare-Zugang: <code>CLOUDFLARE_AI_ACCOUNT_ID</code> und <code>CLOUDFLARE_AI_TOKEN</code> (API-Token mit dem Recht „Workers AI“) in der .env",
       !eng.status.piper && "Piper-Dienst: <code>PIPER_URL</code> (im Stack <code>http://piper:8000</code>)"].filter(Boolean);
     box.innerHTML = `
       <p class="sub-intro">Wie Stella zuhört, denkt und spricht – im Live-Gespräch, am Lautsprecher und am Telefon.</p>
       <div class="seg" id="sEng">${eng.engines.map((e) => `<button type="button" data-e="${e.id}" class="${e.id === eng.engine ? "on" : ""}">${esc(e.name)}</button>`).join("")}</div>
       <div class="rf-sum"><span class="ms">info</span><span>${esc(eng.engines.find((e) => e.id === eng.engine)?.description || "")}</span></div>
-      ${pipe && missing.length ? `<div class="rf-sum" style="margin-top:8px"><span class="ms">warning</span><span>Für die eigene Kette fehlt noch: ${missing.join("; ")}. Bis dahin kann Stella so nicht sprechen.</span></div>` : ""}
+      ${pipe && missing.length ? `<div class="rf-sum" style="margin-top:8px"><span class="ms">warning</span><span>Für ${fast ? "die schnelle" : "die eigene"} Kette fehlt noch: ${missing.join("; ")}. Bis dahin kann Stella so nicht sprechen.</span></div>` : ""}
       ${pipe ? `
       <div class="sgrp" style="margin-top:18px">1 · Zuhören (Cloudflare Workers AI oder Google)</div>
-      <div class="voice-grid">${eng.stt_models.map((m) => `
+      <div class="voice-grid">${eng.stt_models.filter((m) => !fast || m.provider === "cloudflare").map((m) => `
         <div class="voice-card ${m.id === eng.stt ? "active" : ""}" data-stt="${esc(m.id)}" style="cursor:pointer">
           <div class="voice-info"><div class="voice-head"><span class="voice-name">${esc(m.name)}</span><span class="voice-gender">${esc(m.cost || `${m.neurons} Neurons/Min.`)}</span></div>
           <span class="voice-desc">${esc(m.description)}</span></div>
           <span class="ms">${m.id === eng.stt ? "check_circle" : "radio_button_unchecked"}</span>
         </div>`).join("")}</div>
+      ${fast ? `
+      <div class="sgrp" style="margin-top:18px">2 · Antworten (Cloudflare Workers AI)</div>
+      <p class="sub-intro" style="margin-top:0">smart-turn erkennt am Tonfall, wann du fertig bist. Das Modell liest selbst deine Mails und Termine und schaltet das Smart Home. Alles andere fragt es im Hintergrund Ida und sagt dir dann ihre Antwort.</p>
+      <div class="voice-grid">${(eng.fast_llms || []).map((m) => `
+        <div class="voice-card ${m.id === eng.fast_llm ? "active" : ""}" data-fl="${esc(m.id)}" style="cursor:pointer">
+          <div class="voice-info"><div class="voice-head"><span class="voice-name">${esc(m.name)}</span><span class="voice-gender">${esc(m.cost)}</span></div>
+          <span class="voice-desc">${esc(m.description)}</span></div>
+          <span class="ms">${m.id === eng.fast_llm ? "check_circle" : "radio_button_unchecked"}</span>
+        </div>`).join("")}</div>` : `
       <div class="sgrp" style="margin-top:18px">2 · Antworten (Claude über deine Accounts)</div>
-      <label class="fld"><span>Modell (Standard: Haiku – schnell und sparsam)</span><select id="sLlm">${eng.llm_models.map((m) => `<option value="${esc(m.id)}" ${m.id === eng.llm ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select></label>
+      <label class="fld"><span>Modell (Standard: Haiku – schnell und sparsam)</span><select id="sLlm">${eng.llm_models.map((m) => `<option value="${esc(m.id)}" ${m.id === eng.llm ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select></label>`}
       <div class="sgrp" style="margin-top:18px">3 · Sprechen</div>
       <div class="seg" id="sTts">${eng.tts_engines.map((t) => `<button type="button" data-t="${t.id}" class="${t.id === eng.tts ? "on" : ""}">${esc(t.name)}</button>`).join("")}</div>
       <div class="srow"><span class="smain"><b>Tempo</b><small>1,0 = normal</small></span><div class="seg" id="sSpeed" style="margin:0">${SPEEDS.map((v) => `<button type="button" data-v="${v}" class="${v === eng.piper_speed ? "on" : ""}">${String(v.toFixed(1)).replace(".", ",")}</button>`).join("")}</div></div>
@@ -90,7 +101,8 @@ export async function render(el) {
     $("stellaContent").style.display = pipe ? "none" : "block";
     if (!pipe) return;
     box.querySelectorAll("[data-stt]").forEach((c) => (c.onclick = () => c.dataset.stt !== eng.stt && save({ stt: c.dataset.stt })));
-    $("sLlm").onchange = (e) => save({ llm: e.target.value });
+    if ($("sLlm")) $("sLlm").onchange = (e) => save({ llm: e.target.value });
+    box.querySelectorAll("[data-fl]").forEach((c) => (c.onclick = () => c.dataset.fl !== eng.fast_llm && save({ fast_llm: c.dataset.fl })));
     $("sTts").onclick = (e) => { const b = e.target.closest("[data-t]"); if (b && b.dataset.t !== eng.tts) save({ tts: b.dataset.t }); };
     $("sSpeed").onclick = (e) => { const b = e.target.closest("[data-v]"); if (b && +b.dataset.v !== eng.piper_speed) save({ piper_speed: +b.dataset.v }); };
     box.querySelectorAll("[data-play]").forEach((b) => (b.onclick = () => togglePlay(b.dataset.play, b.dataset.url, draw)));
