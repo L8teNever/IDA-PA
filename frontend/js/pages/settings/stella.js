@@ -1,5 +1,5 @@
 // Einstellungen → Stella: Gemini Live (eine Stimme von 21), die eigene Kette (Cloudflare oder Google erkennt, Claude antwortet, Piper spricht)
-// oder die schnelle Kette (smart-turn + Whisper, ein Workers-AI-Modell antwortet und fragt für alles Größere Ida, Piper spricht)
+// oder die schnelle Kette (smart-turn + Whisper, Claude Haiku oder Workers AI antwortet und fragt für alles Größere Ida, Piper spricht)
 import { api } from "../../api.js";
 import { state } from "../../store.js";
 import { $, esc, toast } from "../../ui/dom.js";
@@ -9,6 +9,21 @@ let currentAudio = null;
 let currentPlayingId = null;
 const SPEEDS = [0.9, 1.0, 1.1, 1.2];
 const QUALITY = { x_low: "sehr einfach", low: "einfach", medium: "mittel", high: "hoch" };
+// Wie schnell Piper einen Satz erzeugt (gemessen 23.11.2026 auf dem Server): x_low/low ~0,7 s, medium ~1 s, high bis 4 s
+const PACE = { x_low: ["schnell", 0], low: ["schnell", 1], medium: ["mittel", 2], high: ["langsam", 3] };
+// Wie die deutschen Piper-Stimmen klingen (Name = Teil des Schlüssels vor der Qualität)
+const VOICE_INFO = {
+  thorsten: "Männlich, neutral und deutlich – die bekannteste deutsche Piper-Stimme.",
+  thorsten_emotional: "Männlich (Thorsten) mit 8 Stimmungen, z. B. fröhlich, wütend, flüsternd.",
+  eva_k: "Weiblich, ruhig und klar. Klingt etwas dumpfer, ist aber die schnellste.",
+  kerstin: "Weiblich, freundlich und natürlich.",
+  ramona: "Weiblich, etwas heller und lebhafter.",
+  karlsson: "Männlich, tiefer und ruhig.",
+  pavoque: "Männlich, sachlich, leicht nach Nachrichtensprecher.",
+  mls: "Viele Sprecherinnen und Sprecher gemischt (aus Hörbüchern), Klang wechselt je nach Sprecher.",
+  dii: "Klare, ruhige Stimme in hoher Qualität.",
+  lila_hokuspokus: "Verspielt und erzählend, eher für Geschichten.",
+};
 
 export async function render(el) {
   el.innerHTML = subHead("Stella", "/einstellungen") + `
@@ -71,7 +86,7 @@ export async function render(el) {
           <span class="ms">${m.id === eng.stt ? "check_circle" : "radio_button_unchecked"}</span>
         </div>`).join("")}</div>
       ${fast ? `
-      <div class="sgrp" style="margin-top:18px">2 · Antworten (Cloudflare Workers AI)</div>
+      <div class="sgrp" style="margin-top:18px">2 · Antworten (Claude oder Cloudflare Workers AI)</div>
       <p class="sub-intro" style="margin-top:0">smart-turn erkennt am Tonfall, wann du fertig bist. Das Modell liest selbst deine Mails und Termine und schaltet das Smart Home. Alles andere fragt es im Hintergrund Ida und sagt dir dann ihre Antwort.</p>
       <div class="voice-grid">${(eng.fast_llms || []).map((m) => `
         <div class="voice-card ${m.id === eng.fast_llm ? "active" : ""}" data-fl="${esc(m.id)}" style="cursor:pointer">
@@ -84,12 +99,15 @@ export async function render(el) {
       <div class="sgrp" style="margin-top:18px">3 · Sprechen</div>
       <div class="seg" id="sTts">${eng.tts_engines.map((t) => `<button type="button" data-t="${t.id}" class="${t.id === eng.tts ? "on" : ""}">${esc(t.name)}</button>`).join("")}</div>
       <div class="srow"><span class="smain"><b>Tempo</b><small>1,0 = normal</small></span><div class="seg" id="sSpeed" style="margin:0">${SPEEDS.map((v) => `<button type="button" data-v="${v}" class="${v === eng.piper_speed ? "on" : ""}">${String(v.toFixed(1)).replace(".", ",")}</button>`).join("")}</div></div>
-      <div id="piperList" class="voice-grid">${!eng.status.piper ? "" : piperVoices === null ? `<div class="sub-intro">Lade Piper-Stimmen …</div>` : piperVoices.map((v) => {
+      <p class="sub-intro" style="margin:10px 0 0">Mit ▶ hörst du jede Stimme vorher an, „Wählen“ übernimmt sie.${fast ? " Bei „Schnell“ zählt auch das Tempo: Stimmen mit „schnell“ sind nach rund 0,7 s zu hören, „langsam“ (hohe Qualität) braucht bis zu 4 s pro Satz." : ""}</p>
+      <div id="piperList" class="voice-grid">${!eng.status.piper ? "" : piperVoices === null ? `<div class="sub-intro">Lade Piper-Stimmen …</div>` : sortVoices(piperVoices, fast).map((v) => {
         const on = v.key === eng.piper_voice, playing = currentPlayingId === v.key;
+        const pace = PACE[v.quality], info = VOICE_INFO[voiceBase(v)];
         return `
         <div class="voice-card ${on ? "active" : ""}">
           <div class="voice-info"><div class="voice-head"><span class="voice-name">${esc(v.name[0].toUpperCase() + v.name.slice(1))}</span>
-            <span class="voice-gender">${esc(QUALITY[v.quality] || v.quality)}</span>${on ? `<span class="badge" style="background:var(--pink-accent);color:#000;font-size:11px;font-weight:700;padding:2px 8px;border-radius:10px;">Aktiv</span>` : ""}</div>
+            <span class="voice-gender">${esc(QUALITY[v.quality] || v.quality)}${pace ? ` · ${pace[0]}` : ""}</span>${on ? `<span class="badge" style="background:var(--pink-accent);color:#000;font-size:11px;font-weight:700;padding:2px 8px;border-radius:10px;">Aktiv</span>` : ""}</div>
+            ${info ? `<span class="voice-desc">${esc(info)}</span>` : ""}
             <span class="voice-desc">${esc(v.key)} · ${v.mb} MB${v.downloaded ? "" : " · wird beim ersten Mal geladen"}${v.speakers > 1 ? ` · ${v.speakers} Sprecher` : ""}</span></div>
           <div class="voice-actions">
             <button class="voice-play-btn ${playing ? "playing" : ""}" data-play="${esc(v.key)}" data-url="/api/v1/voice/piper/sample/${encodeURIComponent(v.key)}?speed=${eng.piper_speed}" aria-label="Anhören"><span class="ms">${playing ? "stop" : "play_arrow"}</span></button>
@@ -111,6 +129,15 @@ export async function render(el) {
   };
   draw();
   drawGemini(data);
+}
+
+// „de_DE-thorsten_emotional-medium“ -> „thorsten_emotional“
+const voiceBase = (v) => String(v.key || "").split("-")[1] || v.name || "";
+
+// Bei „Schnell“ die schnellen Stimmen zuerst, sonst wie vom Piper-Dienst geliefert
+function sortVoices(list, fast) {
+  if (!fast) return list;
+  return [...list].sort((a, b) => (PACE[a.quality]?.[1] ?? 9) - (PACE[b.quality]?.[1] ?? 9));
 }
 
 function drawGemini(data) {

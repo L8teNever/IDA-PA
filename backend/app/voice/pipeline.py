@@ -42,6 +42,7 @@ class PipelineSession:
                  brain: Any = None):
         self.s = settings
         self.brain = brain or ClaudeBrain(ida, call_id)  # wer antwortet: Claude in IDA (Standard) oder z. B. Workers AI (fast.py)
+        self.warm = False  # schnelle Kette: Claude gleich nach dem Start mit einem Probe-Zug aufwärmen
         self.oneshot = oneshot  # zweiter Name am Lautsprecher: nach der ersten Antwort auflegen, auch ohne „auflegen“ vom Modell
         self.instructions = instructions + "\n\n" + TTS_RULES
         self.ida = ida
@@ -94,7 +95,7 @@ class PipelineSession:
             raise speech.SpeechError("Für die eigene Kette fehlt der Cloudflare-Zugang (CLOUDFLARE_AI_ACCOUNT_ID und CLOUDFLARE_AI_TOKEN in .env)")
         if not self.s.piper_url:
             raise speech.SpeechError("Für die eigene Kette fehlt Piper (PIPER_URL)")
-        info = await self.brain.open(self.instructions, warm=self.oneshot)
+        info = await self.brain.open(self.instructions, warm=self.oneshot or self.warm)
         self.model = f"{self.engine.get('stt')} → {info.get('model')} → piper:{self.voice}"
         log.info("Eigene Kette %s: %s", self.call_id, self.model)
         self._spawn(self._stt_worker())

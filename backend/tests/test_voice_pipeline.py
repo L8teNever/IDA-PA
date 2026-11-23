@@ -588,3 +588,30 @@ def test_fast_uses_claude_brain_by_default():
                                  "piper_voice": "de_DE-kerstin-medium", "piper_speed": 1.0}},
                   ida=ToolIda(), call_id="f10", instructions="Du bist Stella.", tools=[], sink=Sink(), kickoff="", client_vad=True)
     assert isinstance(s, FastSession) and isinstance(s.brain, ClaudeBrain) and "smart-turn" in s.model
+
+
+def test_fast_speaker_greets_from_cache_without_claude():
+    from app.voice.fast import FastSession, make_fast
+    from app.voice.web import BrowserMic
+
+    class Brainless(ToolIda):
+        async def brain_turn(self, *a, **kw):  # die Begrüßung darf Claude nicht brauchen
+            raise AssertionError("Claude gefragt")
+            yield {}
+
+    class W(S):
+        voice_web_vad_rms, voice_web_vad_silence_ms = 120, 500
+        voice_vad_min_speech_ms, voice_echo_rms_factor = 60, 0
+        voice_vad_rms, voice_vad_silence_ms = 500, 120
+
+    async def go():
+        sink = Sink()
+        s = make_fast(W, {"engine": {"engine": "fast", "stt": "@cf/openai/whisper-large-v3-turbo", "fast_llm": "claude",
+                                     "piper_voice": "de_DE-kerstin-medium", "piper_speed": 1.0}},
+                      ida=Brainless(), call_id="f11", instructions="Du bist Stella.", tools=[], sink=sink, kickoff="Begrüß ihn.",
+                      client_vad=True, tts_transport=piper_transport())
+        assert isinstance(s, FastSession) and s.warm and BrowserMic(s, sink, W).vad.config.silence_ms == 200
+        await s.greet()
+        assert sink.chunks and s.transcript[-1]["who"] == "stella" and s.transcript[-1]["text"] in FastSession.GREETINGS
+        assert s.first_turn_done.is_set()
+    asyncio.run(go())

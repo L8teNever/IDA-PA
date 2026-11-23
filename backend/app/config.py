@@ -137,6 +137,7 @@ class Settings(BaseSettings):
     voice_pipeline_pause_ms: int = 700  # so lange Stille nach dem Sprechen, dann gilt der Satz als fertig (die Erkennung beginnt)
     # Schnelle Kette (Einstellungen → Stella → Schnell): nach dieser Pause fragt smart-turn, ob der Satz fertig ist; klingt er
     # unfertig, gilt er erst nach der längeren Pause als fertig. Schwelle: ab dieser Wahrscheinlichkeit „fertig“.
+    voice_fast_vad_silence_ms: int = 200  # Server-VAD (Lautsprecher, Browser): so kurz, weil smart-turn danach entscheidet
     voice_fast_pause_ms: int = 250
     voice_fast_fallback_ms: int = 1200
     voice_fast_turn_threshold: float = 0.5

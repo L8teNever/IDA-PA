@@ -482,8 +482,39 @@ async def start(call_id: str, direction: str, number: str, owner: bool, purpose:
             "engine": engine}
 
 
+_ha_cache: tuple[float, str] = (0.0, "")  # (Zeitpunkt, Geräteliste): Namen und entity_ids ändern sich selten
+FAST_HA_TTL = 600
+
+
 async def _ha_devices(sess: Session) -> str:
-    """Lichter und Schalter (Name = entity_id) für den Prompt der schnellen Kette: „Licht an“ geht dann in einem Schritt."""
+    """Lichter und Schalter (Name = entity_id) für den Prompt der schnellen Kette: „Licht an“ geht dann in einem Schritt.
+    Aus dem Zwischenspeicher, damit der Start nicht auf Home Assistant wartet; ist er alt, wird im Hintergrund neu geholt."""
+    global _ha_cache
+    at, cached = _ha_cache
+    if cached and time.monotonic() - at < FAST_HA_TTL:
+        return cached
+    if cached:
+        _ha_cache = (time.monotonic(), cached)  # nur ein Neuladen gleichzeitig
+        _ha_refresh.add(asyncio.create_task(_ha_reload(sess)))
+        return cached
+    return await _ha_reload(sess)
+
+
+_ha_refresh: set[asyncio.Task] = set()
+
+
+async def _ha_reload(sess: Session) -> str:
+    global _ha_cache
+    try:
+        text = await _ha_fetch(sess)
+    finally:
+        _ha_refresh.discard(asyncio.current_task())  # type: ignore[arg-type]
+    if text:
+        _ha_cache = (time.monotonic(), text)
+    return text
+
+
+async def _ha_fetch(sess: Session) -> str:
     t = next((t for t in sess.tools.values() if t.bare == "homeassistant_zustaende_liste"), None)
     if not t:
         return ""
@@ -500,10 +531,10 @@ async def _ha_devices(sess: Session) -> str:
             if not isinstance(r, dict) or not str(r.get("entity_id") or "").startswith(domain + "."):
                 continue
             name = str((r.get("attributes") or {}).get("friendly_name") or r["entity_id"])
-            lines.append(f"{name} = {r['entity_id']} ({r.get('state')})")
+            lines.append(f"{name} = {r['entity_id']}")  # ohne Zustand: der wäre im Zwischenspeicher schnell veraltet
         return lines
     found = [x for part in await asyncio.gather(*(one(d) for d in FAST_HA_DOMAINS)) for x in part][:FAST_HA_MAX]
-    return ("\nSMART-HOME-GERÄTE (Name = entity_id (Zustand beim Start)):\n" + "\n".join(found) + "\n") if found else ""
+    return ("\nSMART-HOME-GERÄTE (Name = entity_id; den aktuellen Zustand liest homeassistant_zustand_lesen):\n" + "\n".join(found) + "\n") if found else ""
 
 
 async def _fast_tools(sess: Session, speaker: dict | None) -> tuple[list[dict], str]:

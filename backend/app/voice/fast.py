@@ -12,6 +12,7 @@ Hören, Sprechen, Unterbrechen und Idas Antworten übernimmt PipelineSession, hi
 import asyncio
 import json
 import logging
+import random
 import time
 from typing import Any
 
@@ -19,7 +20,7 @@ import httpx
 
 from . import speech
 from .ida import Ida
-from .pipeline import PipelineSession
+from .pipeline import PipelineSession, filler_audio
 
 log = logging.getLogger("ida.voice.fast")
 CF_CHAT = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/v1/chat/completions"
@@ -229,14 +230,34 @@ class FastSession(PipelineSession):
     """Wie die eigene Kette, aber das Satzende erkennt smart-turn: kurze Pause, dann fragen, ob der Satz fertig klingt.
     Klingt er unfertig („und dann …“), wird bis zur längeren Pause gewartet – redet der Nutzer weiter, bleibt es ein Satz."""
 
+    GREETINGS = ("Ja?", "Bin da.", "Was gibt's?")
+
     def __init__(self, *a, turn_transport: Any = None, **kw):
         super().__init__(*a, **kw)
         self._turn_transport = turn_transport
+        self.warm = True  # der erste echte Satz soll nicht auf den Start von Claude warten
+        self.vad_silence_ms = int(getattr(self.s, "voice_fast_vad_silence_ms", 200))
         self.model = f"{self.engine.get('stt')} → smart-turn → {getattr(self.brain, 'model', '') or 'claude'} → piper:{self.voice}"
 
     async def open(self) -> None:
         await super().open()
         self.model = self.model.replace(" → ", " → smart-turn → ", 1) if "smart-turn" not in self.model else self.model
+
+    async def greet(self) -> None:
+        """Lautsprecher: sofort ein kurzes „Ja?“ aus dem Floskel-Vorrat statt einer Begrüßung über Claude (spart einen ganzen Zug)."""
+        text = random.choice(self.GREETINGS)
+        try:
+            pcm = await filler_audio(self.s, self.voice, self.speed, text, self._tts_transport)
+        except Exception as e:  # noqa: BLE001 – dann wie bisher über Claude
+            log.debug("Begrüßung %r: %s", text, e)
+            await self.kickoff()
+            return
+        self._note("stella", text)
+        await self.sink.text("stella", text)
+        if pcm and not self.closed:
+            self.heard_audio = True
+            await self.sink.audio(pcm, speech.OUT_RATE)
+        self.first_turn_done.set()
 
     async def activity_end(self) -> None:
         self._last_user = self._speech_end = time.monotonic()

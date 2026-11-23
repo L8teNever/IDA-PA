@@ -160,6 +160,10 @@ Mikro ─► VAD ─► nach VOICE_FAST_PAUSE_MS: smart-turn-v2 (Cloudflare) pr�
 - **Workers AI (wählbar):** phonellm ~0,3–0,5 s, grob 25 Neurons pro Satz; Llama 4 Scout und Llama 3.3 70B langsamer und teurer.
   Im Test hat phonellm bei Schule, Uhrzeit und „Merken“ Antworten erfunden statt Ida zu fragen – nur zum Ausprobieren.
 - **Prompt klein:** nur Persona, Gedächtnis (15 Einträge, 2.500 Zeichen), Sprech-Regeln, kein Wiki und keine Liste aller Apps.
+- **Lautsprecher:** Der Pi schickt nur rohes Mikro, das Satzende erkennt der Server. Server-VAD hier mit kurzer Stille
+  (`VOICE_FAST_VAD_SILENCE_MS`, 200 ms statt 500), dann smart-turn. Statt einer Begrüßung über Claude kommt sofort ein „Ja?“ aus dem
+  Floskel-Vorrat, Claude wird parallel mit einem Probe-Zug aufgewärmt. Die Home-Assistant-Geräteliste liegt 10 Minuten im
+  Zwischenspeicher, damit der Start nicht auf HA wartet.
 - **Erkennen** geht hier nur über Cloudflare (smart-turn braucht es ohnehin); ist Google gewählt, nimmt die schnelle Kette Whisper.
 - **Grenzen:** Wird ein Workers-Modell bei Cloudflare abgeschaltet (wie qwen3 am 20.11.2026), sagt Stella „Ich komme gerade nicht an mein Gehirn“: dann in
   den Einstellungen ein anderes wählen.

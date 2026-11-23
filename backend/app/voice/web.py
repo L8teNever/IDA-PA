@@ -161,8 +161,9 @@ class BrowserMic:
         self.session = session
         self.sink = sink
         self.s = settings
-        self.vad = EnergyVad(replace(config_from_settings(settings), rms_threshold=int(settings.voice_web_vad_rms),
-                                     silence_ms=int(settings.voice_web_vad_silence_ms)))
+        # schnelle Kette: kurze Stille reicht, ob der Satz fertig ist, entscheidet danach smart-turn
+        silence = getattr(session, "vad_silence_ms", 0) or settings.voice_web_vad_silence_ms
+        self.vad = EnergyVad(replace(config_from_settings(settings), rms_threshold=int(settings.voice_web_vad_rms), silence_ms=int(silence)))
         self.turn_open = False
 
     def _echo(self, rms: int) -> bool:
@@ -209,7 +210,10 @@ async def run(ws, settings, ida: Ida | None = None, connect=None, active: set | 
         await session.open()
         await sink._json({"type": "ready", "rate": 24000, "agent": info.get("agent") or "Stella", "offline": bool(info.get("offline"))})
         if not oneshot:  # Befehls-Modus: keine Begrüßung, der Befehl ist schon unterwegs
-            await session.kickoff()
+            if mode == "speaker" and hasattr(session, "greet"):  # schnelle Kette: „Ja?“ sofort aus dem Vorrat, ohne Claude
+                await session.greet()
+            else:
+                await session.kickoff()
 
         async def browser():
             while not sink.done.is_set():
