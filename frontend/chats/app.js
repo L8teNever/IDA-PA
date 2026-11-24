@@ -1704,8 +1704,10 @@ function bubble(m, tail = true, stack = null, head = true) {
   const was = m.deleted && m.was ? `<div class="was">${(m.was.files || []).map((f) => fileHtml(f)).join("")}${m.was.text ? `<span class="tx">${autolink(esc(m.was.text))}</span>` : ""}</div>` : "";
   // Ungeöffneter Snap: Beeper liefert ihn ohne Bild und Text – statt einer leeren Blase ein Hinweis
   const snapBusy = !m.mine && Date.now() - (cur()?.snapAt || 0) < 40000;   // wird gerade in Beeper geöffnet
+  // Chat schon gelesen: dann gilt der Snap als geöffnet (am Handy oder früher), Beeper bekommt das Bild nicht mehr – ehrlich sagen statt „antippen“
+  const snapGone = !m.mine && !snapBusy && cur() && !left(cur()) && !snapsLeft(cur());
   const snapPh = !m.deleted && !m.text && !m.files.length && !m.pending && (m.type === "IMAGE" || m.type === "VIDEO") && msgNet(m) === "snapchat"
-    ? m.mine || !PREFS.snap_open || snapBusy ? `<span class="snapph"><span class="ms">${m.type === "VIDEO" ? "videocam" : "photo_camera"}</span>${m.mine ? "Snap gesendet" : snapBusy ? `Snap wird geöffnet …` : `Neuer Snap${m.type === "VIDEO" ? " (Video)" : ""} – öffnen in Snapchat`}</span>`
+    ? m.mine || !PREFS.snap_open || snapBusy || snapGone ? `<span class="snapph"><span class="ms">${m.type === "VIDEO" ? "videocam" : "photo_camera"}</span>${m.mine ? "Snap gesendet" : snapBusy ? `Snap wird geöffnet …` : snapGone ? `Snap${m.type === "VIDEO" ? " (Video)" : ""} – schon geöffnet, nur in Snapchat zu sehen` : `Neuer Snap${m.type === "VIDEO" ? " (Video)" : ""} – öffnen in Snapchat`}</span>`
       // fremder Snap: Antippen öffnet ihn in Beeper Desktop (über „gelesen“) – erst dann liefert Beeper das Bild, der Dienst sichert es
       : `<button type="button" class="snapph" data-a="snapopen"><span class="ms">${m.type === "VIDEO" ? "videocam" : "photo_camera"}</span>Neuer Snap${m.type === "VIDEO" ? " (Video)" : ""} – antippen zum Öffnen</button>` : "";
   // Umfrage: Beeper liefert nur die Frage (keine Antworten, keine Stimmen) – Karte mit Hinweis auf die App
