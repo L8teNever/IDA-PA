@@ -156,22 +156,27 @@ def set_net_autoread(net: str, mode: str) -> None:
 # snap_join: Snapchat-Videostücke desselben Absenders zeigt die Oberfläche als ein Video
 # stt_local: Sprachnachrichten lokal mit Whisper in Text umwandeln (aus = Beeper), stt_auto: neue Sprachnachrichten von selbst umwandeln (aus = erst beim Antippen)
 PREFS = {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False}
+# stt_cf: Cloudflare-Modell fürs Umwandeln (z. B. @cf/openai/whisper-large-v3-turbo); leer = nicht Cloudflare. Gesetzt geht es vor stt_local.
+STR_PREFS = {"stt_cf": ""}
 
 
-def prefs() -> dict[str, bool]:
+def prefs() -> dict:
+    keys = [*PREFS, *STR_PREFS]
     with store._lock:
-        got = dict(_db().execute(f"SELECT k, v FROM kv WHERE k IN ({','.join('?' * len(PREFS))})", [f"pref_{k}" for k in PREFS]).fetchall())
-    return {k: got.get(f"pref_{k}", "1" if v else "0") == "1" for k, v in PREFS.items()}
+        got = dict(_db().execute(f"SELECT k, v FROM kv WHERE k IN ({','.join('?' * len(keys))})", [f"pref_{k}" for k in keys]).fetchall())
+    return {**{k: got.get(f"pref_{k}", "1" if v else "0") == "1" for k, v in PREFS.items()},
+            **{k: got.get(f"pref_{k}", v) for k, v in STR_PREFS.items()}}
 
 
 def snaps_quiet() -> bool:
     return prefs()["snaps_quiet"]
 
 
-def set_prefs(new: dict[str, bool]) -> dict[str, bool]:
+def set_prefs(new: dict) -> dict:
     was_auto = prefs()["stt_auto"] if "stt_auto" in new else True
     with store._lock:
-        _db().executemany("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", [(f"pref_{k}", "1" if v else "0") for k, v in new.items() if k in PREFS])
+        _db().executemany("INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)", [(f"pref_{k}", "1" if v else "0") for k, v in new.items() if k in PREFS]
+                          + [(f"pref_{k}", str(v)) for k, v in new.items() if k in STR_PREFS])
         _db().commit()
     if new.get("stt_auto") and not was_auto:   # ab jetzt zählen neue Sprachnachrichten – der Rückstand von früher wird nicht umgewandelt
         _kv_set("stt_auto_since", str(int(time.time())))
@@ -436,6 +441,7 @@ class Prefs(BaseModel):
     snap_join: bool | None = None
     stt_local: bool | None = None
     stt_auto: bool | None = None
+    stt_cf: str | None = Field(default=None, max_length=80, pattern=r"^(@cf/[\w./-]+)?$")
 
 
 @router.get("/prefs")

@@ -55,7 +55,7 @@ async def lifespan(app: FastAPI):
 
 
 # POSTs, die nur etwas ausrechnen und nichts an Chats ändern – sie lassen die gemerkte Chatliste stehen (api.list_dirty)
-READ_ONLY = re.compile(r"^/api/v1/(korrektur|smartcopy|fcm/test|export)$")
+READ_ONLY = re.compile(r"^/api/v1/(korrektur|korrektur/stil|smartcopy|fcm/test|export)$")
 
 
 def create_app() -> FastAPI:

@@ -1,11 +1,13 @@
-"""Sprachnachrichten als Text. Zwei Wege, in den Einstellungen wählbar (Pref stt_local): Beeper (`transcribe_voice_message`, Beeper schaltet das bald ab)
-oder lokal mit dem Dienst „whisper“ (Whisper large-v3-turbo auf dem Prozessor, docs/WHISPER.md). Jede Umwandlung wird in chats.db (Tabelle
+"""Sprachnachrichten als Text. Drei Wege, in den Einstellungen wählbar: Beeper (`transcribe_voice_message`, Beeper schaltet das bald ab),
+lokal mit dem Dienst „whisper“ (Pref stt_local; Whisper large-v3-turbo auf dem Prozessor, docs/WHISPER.md) oder Cloudflare Workers AI
+(Pref stt_cf = Modell, z. B. @cf/openai/whisper-large-v3-turbo; geht über IDA, dort liegen die Zugangsdaten – wie bei IDA Voice/Stella). Jede Umwandlung wird in chats.db (Tabelle
 `transcripts`, Volume chats-data) gesichert – ein Text wird also nur einmal gerechnet, bleibt nach Neustart und Updates erhalten und steht auf allen
 Geräten gleich da (store.sync_transcripts setzt ihn beim Laden der Nachrichten ein).
 Pref stt_auto: neue Sprachnachrichten anderer wandelt der Dienst von selbst um (auch bei geschlossener App, über den Archiv-Lauf in live.py); sonst
 erst beim Antippen des Text-Symbols."""
 import asyncio
 import logging
+import tempfile
 import time
 from datetime import datetime, timezone
 from functools import partial
@@ -62,15 +64,61 @@ async def _local(src: str, mime: str) -> tuple[str, str]:
     return str(d.get("text") or "").strip(), str(d.get("language") or "")[:8]
 
 
+async def _wav16k(data: bytes) -> bytes:
+    """Beliebiges Audio (ogg/opus, m4a, webm …) -> 16 kHz Mono-WAV mit ffmpeg; so verstehen es alle Cloudflare-Modelle."""
+    # über eine Datei statt Pipe: m4a/mp4 (z. B. Instagram) hat den Index oft am Ende und lässt sich aus einer Pipe nicht lesen
+    with tempfile.NamedTemporaryFile(suffix=".audio") as f:
+        f.write(data)
+        f.flush()
+        try:
+            p = await asyncio.create_subprocess_exec("ffmpeg", "-hide_banner", "-loglevel", "error", "-i", f.name, "-ac", "1", "-ar", "16000",
+                                                     "-f", "wav", "pipe:1", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        except FileNotFoundError as e:
+            raise HTTPException(500, "ffmpeg fehlt im Dienst") from e
+        try:
+            out, err = await asyncio.wait_for(p.communicate(), timeout=120)
+        except asyncio.TimeoutError as e:
+            p.kill()
+            raise HTTPException(504, "Die Sprachnachricht ließ sich nicht rechtzeitig umwandeln") from e
+    if p.returncode != 0 or len(out) < 100:
+        log.warning("ffmpeg: %s", err.decode(errors="replace")[:300])
+        raise HTTPException(415, "Die Sprachnachricht ließ sich nicht lesen")
+    return out
+
+
+async def _cloud(src: str, mime: str, model: str) -> tuple[str, str]:
+    """Audio von Beeper holen, in WAV wandeln und über IDA an Cloudflare Workers AI schicken → (Text, Sprache)."""
+    url = get_settings().ida_url.rstrip("/")
+    if not url:
+        raise HTTPException(409, "IDA ist nicht verbunden (IDA_URL) – Cloudflare geht über IDA")
+    data, _ = await api.media_bytes(src, mime)
+    wav = await _wav16k(data)
+    try:
+        r = await _client().post(f"{url}/api/v1/voice/stt/datei", params={"model": model}, content=wav, headers={"content-type": "audio/wav"},
+                                 timeout=httpx.Timeout(200.0, connect=5.0))
+    except httpx.HTTPError as e:
+        raise HTTPException(502, "IDA ist nicht erreichbar") from e
+    try:
+        d = r.json()
+    except ValueError:
+        d = {}
+    if r.status_code != 200:
+        raise HTTPException(r.status_code if r.status_code in (400, 413) else 502, str(d.get("detail") or "Cloudflare konnte die Sprachnachricht nicht umwandeln")[:300])
+    return str(d.get("text") or "").strip(), str(d.get("language") or "")[:8]
+
+
 async def _work(src: str, mime: str, gate: asyncio.Semaphore | None) -> str:
     async def run() -> str:
-        if push.prefs()["stt_local"]:
+        if (model := push.prefs()["stt_cf"]):
+            engine = "cloudflare"
+            text, lang = await _cloud(src, mime, model)
+        elif push.prefs()["stt_local"]:
             engine = "lokal"
             text, lang = await _local(src, mime)
         else:
             engine, lang = "beeper", ""
             text = (await api.call(api.beeper().text, "transcribe_voice_message", {"srcURL": src})).strip()
-        if text or engine == "lokal":   # Whisper „hört nichts“ ist ein Ergebnis (Stille wird übersprungen); ein leerer Beeper-Text heißt eher „noch nicht fertig“
+        if text or engine in ("lokal", "cloudflare"):   # Whisper „hört nichts“ ist ein Ergebnis (Stille wird übersprungen); ein leerer Beeper-Text heißt eher „noch nicht fertig“
             store.save_transcript(src, text, engine, lang)
         return text
     if gate:
@@ -110,7 +158,7 @@ def _finished(x: asyncio.Task, k: str, chat_id: str) -> None:
         _fail[k] = time.monotonic()
         if len(_fail) > 500:
             _fail.clear()
-        log.warning("Automatisch umwandeln fehlgeschlagen: %s", x.exception())
+        log.warning("Umwandeln im Hintergrund fehlgeschlagen: %s", x.exception())
         return
     bus.publish({"type": "stt", "id": chat_id})   # offene Fenster laden den Chat neu und zeigen den Text
 
@@ -141,17 +189,45 @@ def auto(chat_id: str, items: list[dict]) -> None:
         _start(f["src"], f.get("mime") or "", _gate).add_done_callback(partial(_finished, k=k, chat_id=chat_id))
 
 
+def mark_busy(items: list[dict]) -> None:
+    """Sprachnachrichten ohne Text, die gerade umgewandelt werden, mit busy markieren (kostet nur einen Blick in _flight)."""
+    if not _flight:
+        return
+    for m in items:
+        for f in m.get("files") or []:
+            if f.get("kind") == "audio" and not f.get("transcript") and f.get("src") and store.tkey(f["src"]) in _flight:
+                f["busy"] = True
+
+
 @router.get("/transcript")
-async def transcript(src: str, mime: str = ""):
+async def transcript(src: str, mime: str = "", chat: str = ""):
     """Sprachnachricht als Text (Beeper oder lokal, je nach Einstellung); einmal umgewandelt, kommt der Text danach aus chats.db.
-    Dauert es länger als WAIT_S, kommt {"text": "", "pending": true} – dieselbe Anfrage später wiederholen."""
+    Dauert es länger als WAIT_S, kommt {"text": "", "pending": true} – dieselbe Anfrage später wiederholen.
+    Mit chat meldet der Dienst das Ende als Ereignis „stt“: wer den Chat verlassen hat oder die App neu startet, bekommt den Text trotzdem."""
     api.check_src(src)
     if src.startswith(("untis:", "ida:")):
         raise HTTPException(400, "Nur Sprachnachrichten aus Beeper lassen sich umwandeln")
+    k = store.tkey(src)
+    if chat and k not in _flight and store.transcripts([src]).get(k) is None:
+        _start(src, mime[:100]).add_done_callback(partial(_finished, k=k, chat_id=chat[:300]))   # nur beim ersten Anstoß, nicht bei jeder Nachfrage
     try:
         return {"text": await asyncio.wait_for(text_of(src, mime[:100]), WAIT_S)}
     except asyncio.TimeoutError:   # die Umwandlung rechnet weiter (shield) und wird gesichert; die Seite fragt in ein paar Sekunden noch einmal und hängt sich daran
         return {"text": "", "pending": True}
+
+
+@router.get("/stt/cloud")
+async def cloud_models():
+    """Cloudflare-Modelle für die Einstellungen (aus IDA): {available, models: [{id, name, cost, description}]}."""
+    url = get_settings().ida_url.rstrip("/")
+    if not url:
+        return {"available": False, "models": []}
+    try:
+        r = await _client().get(f"{url}/api/v1/voice/stt/models", timeout=5)
+        d = r.json() if r.status_code == 200 else {}
+    except (httpx.HTTPError, ValueError):
+        d = {}
+    return {"available": bool(d.get("cloudflare")), "models": d.get("models") or []}
 
 
 @router.get("/stt/local")

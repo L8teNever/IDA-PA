@@ -21,11 +21,13 @@ Browser (chats.example.com, Cloudflare Access) ──> chats :8000 ──MCP─�
 * **Medien:** Bilder, Sprachnachrichten und Videos holt der Dienst über `get_attachment_image` (liefert die Datei als Binärteil) und reicht
   sie unter `/api/v1/media` mit Range-Unterstützung (Spulen, iPhone) weiter; bis 60 MB je Datei, im Speicher zwischengehalten (120 MB).
   Nur Bild-, Audio- und Videotypen werden angezeigt, alles andere (HTML, SVG …) nur als Download.
-* **Sprachnachrichten:** eigener Player (Wellenform, Tempo 1×/1,5×/2×, Spulen). Den Text liefert Beeper oft schon mit; sonst wandelt ihn je nach Einstellung Beeper
-  oder das **lokale Whisper-Modell** (Dienst `whisper`, large-v3-turbo, docs/WHISPER.md) um (`/api/v1/transcript`). Einstellungen → **Sprachnachrichten als Text**: „Umwandeln mit“ (Beeper oder Lokal) und
+* **Sprachnachrichten:** eigener Player (Wellenform, Tempo 1×/1,5×/2×, Spulen). Den Text liefert Beeper oft schon mit; sonst wandelt ihn je nach Einstellung Beeper,
+  das **lokale Whisper-Modell** (Dienst `whisper`, large-v3-turbo, docs/WHISPER.md) oder **Cloudflare Workers AI** (Whisper large-v3-turbo, Deepgram Nova-3,
+  Whisper alt – dieselben Modelle wie bei IDA Voice; ffmpeg macht daraus 16-kHz-WAV, IDA schickt es mit seinen Cloudflare-Zugangsdaten über
+  `POST /api/v1/voice/stt/datei`) um (`/api/v1/transcript`). Einstellungen → **Sprachnachrichten als Text**: „Umwandeln mit“ (Beeper, Lokal oder ein Cloudflare-Modell; Pref `stt_cf`) und
   „Automatisch umwandeln“ (neue Sprachnachrichten von selbst, sonst erst beim Antippen des Text-Symbols; bei „Automatisch“ steht der Text gleich unter der Nachricht). **Jeder Text wird einmal
   umgewandelt und in `chats.db` gesichert** (Tabelle `transcripts`, Volume `chats-data`; `stt.py`, `store.sync_transcripts()`), bleibt also bei Updates erhalten und gilt auf allen Geräten.
-  Texte, die Beeper schon mitliefert, werden beim Laden gleich mitgesichert. Dauert die Umwandlung über 50 s, antwortet `/transcript` mit `pending` und die Seite fragt weiter an (Cloudflare-Limit ~100 s). Die Automatik läuft auf dem Server (auch bei geschlossener App) nur für neue, höchstens einen Tag alte Nachrichten anderer.
+  Texte, die Beeper schon mitliefert, werden beim Laden gleich mitgesichert. Dauert die Umwandlung über 50 s, antwortet `/transcript` mit `pending` und die Seite fragt weiter an (Cloudflare-Limit ~100 s). Verlässt man den Chat oder geht die App in den Hintergrund, rechnet der Dienst weiter (`&chat=` beim ersten Anstoß): die Seite fragt nicht mehr nach, die Nachrichten tragen solange `busy` („Wird umgewandelt …“), und am Ende kommt das Ereignis `stt`, das den offenen Chat neu lädt. Die Automatik läuft auf dem Server (auch bei geschlossener App) nur für neue, höchstens einen Tag alte Nachrichten anderer.
 * **Bedienung:** Fremde Nachrichten nach rechts, eigene nach links wischen (oder Pfeil am PC) antwortet darauf; langes Drücken am Handy bzw. Rechtsklick am PC öffnet das
   Menü (Antworten, Text kopieren, Datei öffnen); Tippen aufs Bild öffnet die Vollansicht.
 * **Adressen für Bild und Video:** Ein geöffnetes Bild bekommt `/chat/<id>/foto/<Nachricht>` (bei mehreren Bildern in einer Nachricht `/<Nr>`),
@@ -65,7 +67,7 @@ Browser (chats.example.com, Cloudflare Access) ──> chats :8000 ──MCP─�
   (Knopf oben im Chat, „Ab hier ungelesen“ im Menü einer Nachricht) über `/v1/chats/{id}/unread`. Öffnen und Lesen allein markiert nichts.
   **Sammelchats von Beeper** (mehrere Chats in Beeper zu einem verbunden, REST-Feld `merge.chatIDs`; nicht zu verwechseln mit dem Zusammenführen nur in IDA Chats): Auf dem Sammelchat selbst
   lehnt Beeper `/read` ab (500, ohne Ungelesenes 404). Der Dienst markiert deshalb die Chats dahinter als gelesen (nur die mit Ungelesenem; ein Chat, den Beeper nicht mehr kennt, wird
-  übersprungen). Geht einer nicht, kommen die übrigen trotzdem dran und erst danach kommt der Fehler – so auch bei in IDA Chats zusammengeführten Chats. Der Knopf „Als gelesen markieren“ sitzt wie in Beeper als Pille unten über dem Eingabefeld, über der ersten ungelesenen Nachricht steht eine Trennlinie „N ungelesen“. Umfragen sind noch nicht eingebaut.
+  übersprungen). Geht einer nicht, kommen die übrigen trotzdem dran und erst danach kommt der Fehler – so auch bei in IDA Chats zusammengeführten Chats. Der Knopf „Als gelesen markieren“ sitzt wie in Beeper als Pille unten über dem Eingabefeld, über der ersten ungelesenen Nachricht steht eine Trennlinie „N ungelesen“. Umfragen erscheinen als Karte mit Hinweis (siehe unten).
   **Netzwerk eines Sammelchats:** Er hat selbst keins (Konto `matrix`, in der Liste leer – die App hätte „Chat“ gezeigt). Der Dienst (`beeper_nets`, 1 h gemerkt) setzt bei Chats ohne Netzwerk die Konten der Chats dahinter als `konto1|konto2` ein (Liste, Pins, Chat-Info, Zusammenführungen). Die App nimmt das erste Konto fürs Abzeichen und nennt alle („Instagram + WhatsApp“); App-Regeln („Automatisch als gelesen“, „Auf der Startseite“ pro App) gelten für solche Chats nicht. Chats, die Beeper nicht mehr kennt, bleiben bei „Chat“.
 * **Schnell laden:** Nachrichten kommen über die REST-API (`GET /v1/chats/{id}/messages`, ~100 ms), nur wenn die nicht geht über MCP.
   Ältere Seiten hält der Dienst 10 Minuten im Speicher; die Seite holt die nächste ältere Seite schon im Hintergrund („Ältere laden“ ist sofort da)
@@ -113,7 +115,9 @@ Browser (chats.example.com, Cloudflare Access) ──> chats :8000 ──MCP─�
   nur Leerzeichen/Bindestriche dürfen anders stehen) – Erfundenes fliegt raus. Das Ergebnis ist die Vereinigung beider (Haikus Namen zuerst, gleiche Werte nur einmal, höchstens 20), eine Stunde gemerkt;
   ein Fehler wird nicht gemerkt. Ist Haiku nicht erreichbar oder am Limit, bleibt die einfache Erkennung („Einfache Erkennung – Haiku war gerade nicht erreichbar“). Die Nachricht geht dafür an Claude.
 * **Umfragen:** Beeper liefert von einer Umfrage nur die Frage als Text, ohne Typ, ohne Optionen und ohne Stimmen (REST-`Message` hat keine Umfragefelder, der Chat nur die Fähigkeit `poll`;
-  die Matrix-Ereignisse sind verschlüsselt und lassen sich Beepers Nachrichten-IDs nicht zuordnen). Eine Umfrage ist darum von einer gewöhnlichen Nachricht nicht zu unterscheiden und erscheint als Text.
+  die Matrix-Ereignisse sind verschlüsselt und lassen sich Beepers Nachrichten-IDs nicht zuordnen). Erkannt wird sie trotzdem: Sie kommt ohne `type`, aber mit `isHidden` (`is_poll` in `api.py`) und erscheint als Karte „Umfrage“ mit der Frage, dem Hinweis, dass sie hier nicht richtig angezeigt werden kann, und dem Knopf „In WhatsApp/Signal … öffnen“.
+* **Nicht anzeigbare Nachrichten** (leer angekommen: Standort, Kontakt, neue Nachrichtenarten) zeigen einen Hinweis und denselben Knopf.
+* **In App öffnen** (`appUrl`/`openApp` in `app.js`, auch in der Kontaktinfo, bei zusammengeführten Chats je App ein Knopf): bei Einzelchats direkt der Chat bzw. das Profil (WhatsApp/Signal über die Nummer, Instagram/Telegram/Snapchat/Messenger/X über den Benutzernamen), sonst nur die App. Am Handy als `intent://` mit Paketname; passt der Link nicht, startet `android/kotlin/Links.kt` die App einfach so. Am PC die Web-Version.
 * **Zusammenführen:** Langes Drücken auf einen Chat → „Mit anderem Chat zusammenführen“. Das passiert nur in IDA Chats (Tabelle `merges` in
   `chats.db`), Beeper bleibt unberührt. Die Gruppe heißt nach dem ersten Chat, ihre ID ist dessen ID. `GET /api/v1/chats/{gruppe}/messages` liefert
   alle Chats als einen Verlauf; jede Nachricht hat `chat` und `mid` (echte ID), `id` ist `chat~mid`, der Cursor merkt sich pro Chat den Stand.
@@ -125,6 +129,7 @@ Browser (chats.example.com, Cloudflare Access) ──> chats :8000 ──MCP─�
   **Nachladen und Abgleich rechnen je Chat:** Die neueste Seite eines zusammengeführten Chats besteht aus der neuesten Seite *jedes* Chats der Gruppe, und die reichen verschieden weit zurück. Darum gelten der
   Zeitraum, in dem Fehlendes als gelöscht zählt (`staleTest()` in `loadMsgs()`), und die Frage, ob der Verlauf schon tiefer geladen ist als die neueste Seite (`deeper()`), pro Chat (`m.chat`) – sonst warf der Abgleich alle 5 s
   den nachgeladenen Verlauf des regen Chats heraus und schob beim Hochwischen nach unten. Beim Nachladen älterer Seiten wird nie etwas entfernt.
+  **Speicher nach Zusammenführen/Aufheben:** Die Gruppe trägt die ID ihres ersten Chats, im Gerät liegt unter dieser ID aber noch der Verlauf des einzelnen Chats (IDs `id` statt `chat~id`). `fitMsgs()` wirft beim Öffnen, Vorladen und Abgleich alles heraus, was nicht zur Form passt (`grpMode()`: was der Dienst schickt, sonst `MERGES`), samt dessen „Ältere laden“-Stand – sonst stand jede Nachricht doppelt da.
   Der Knopf ist hervorgehoben, solange gefiltert wird. Einstellungen → „Filter im Chat“ → „Filter merken“ (nur auf diesem Gerät, `localStorage` `chats-filter-keep`/`chats-filter`):
   aus (Standard) = beim Verlassen des Chats springt der Filter auf „Alle Apps“ zurück, an = er bleibt pro Chat, bis man ihn ändert.
   Aufheben bzw. einen Chat herausnehmen fragt vorher nach (eigenes Blatt `sure()`, kein `confirm()` – das zeigt die WebView der APK nicht sicher).
@@ -202,7 +207,7 @@ beim Scrollen stehen. Ohne View Transitions im Browser oder bei „Bewegung redu
 ## Videos und Alben
 
 - **Snaps von anderen als Bild:** Beeper liefert einen Snap nur mit Datei (`SNAP-….jpg`), nachdem er in Beeper Desktop geöffnet wurde –
-  das macht der Dienst beim Lesen eines Snapchat-Chats über die App, wenn `SNAP_OPEN=true` (Standard vorerst aus, Snapchat ist in Beeper nicht verbunden) (siehe oben, `/v1/focus`) – auch beim Antippen von „Neuer Snap – antippen zum Öffnen“ (die App lädt danach nach 7, 15 und 27 s nach). Wurde er vorher am Handy in Snapchat geöffnet,
+  das macht der Dienst beim Lesen eines Snapchat-Chats über die App, wenn `SNAP_OPEN` an ist (Standard; `SNAP_OPEN=false` schaltet es ab) (siehe oben, `/v1/focus`) – auch beim Antippen von „Neuer Snap – antippen zum Öffnen“ (die App lädt danach nach 7, 15 und 27 s nach). Wurde er vorher am Handy in Snapchat geöffnet,
   bekommt Beeper ihn nicht mehr. Sobald der Dienst einen Snap mit Datei sieht (beim Laden, im Hintergrund und direkt nach dem Öffnen in Beeper,
   sofort und noch einmal nach 20 s), sichert er die Datei in `chats.db` (Tabelle `files`, bis 25 MB). Löscht Beeper sie später, zeigt die App
   weiter das gesicherte Bild.
@@ -213,6 +218,29 @@ beim Scrollen stehen. Ohne View Transitions im Browser oder bei „Bewegung redu
   Tipp aufs oberste Bild/Video öffnet es, Tipp daneben (Rand, Zahl, Kachel-Knopf) öffnet die Übersicht mit allen als Kacheln
   (eigene Adresse `…/chat/<id>/album/<Nachricht>`, Zurück schließt sie). Tipp auf eine Kachel öffnet das Bild bzw. Video.
 
+
+## Entwürfe
+
+- Was im Eingabefeld steht und nicht gesendet ist, bleibt pro Chat liegen: Chat verlassen und wieder öffnen, App schließen – der Text ist wieder da. In der Chatliste steht dann **Entwurf: …** (außer beim gerade offenen Chat).
+- Sparsam gebaut: Beim Tippen geht nichts übers Netz. Die App schreibt den Entwurf 1,5 s nach der letzten Taste in den Gerätespeicher (`localStorage`, `chats-drafts`). Zum Dienst gehen nur geänderte Entwürfe, gesammelt in einer Anfrage (`POST /drafts`, `keepalive`), wenn man den Chat verlässt oder die App in den Hintergrund geht.
+- Andere Geräte holen die Entwürfe beim Start und beim Zurückholen der App (`GET /drafts`). Kein Timer, keine Live-Verbindung. Der neuere Stand gewinnt; Gesendet oder Geleert bleibt als leerer Eintrag 30 Tage stehen, damit ein anderes Gerät seinen alten Entwurf nicht zurückbringt. Gespeichert in `chats.db` (Tabelle `drafts`).
+- Beim Bearbeiten einer Nachricht wird nichts als Entwurf gespeichert; nach dem Bearbeiten steht der Entwurf wieder im Feld.
+
+## Gemerkte Nachrichten (Lesezeichen)
+
+- Lange auf eine Nachricht drücken → **Merken** (Text, Foto, Video, Datei, Sprachnachricht, auch eigene). Gemerkte Nachrichten tragen in der Blase ein kleines Lesezeichen. Im selben Menü: **Notiz hinzufügen/bearbeiten** und **Nicht mehr merken**; nach dem Merken führt ein Tipp auf den Hinweis direkt zur Notiz.
+- **Notiz** (z. B. „Arbeitszeiten“): Die Suche im Chat findet die Nachricht auch über ihre Notiz – solche Treffer stehen ganz oben, die Notiz steht unter dem Text.
+- **Info-Seite** (oben auf den Namen tippen): Karte „Gemerkte Nachrichten“ mit Anzahl, den neuesten drei und „Alle ansehen“. Antippen springt zur Nachricht im Verlauf.
+- **Suche**: Filter **Gemerkt** (auch zusammen mit Fotos/Videos/Links/Dateien, Tag und App). Suchwörter müssen in Text, Dateiname oder Notiz stehen.
+- Nur in IDA Chats, Beeper weiß davon nichts. Gespeichert in `chats.db` (Tabelle `bookmarks`: Chat, ID, Notiz und eine Kopie der Nachricht, damit Liste und Suche ohne Beeper-Abfrage gehen). Bei zusammengeführten Chats zählt der echte Chat der Nachricht.
+- Sparsam: Das Gerät hält nur „Chat|ID → Notiz“ (`localStorage`, `chats-bm`) und holt die Liste beim Start und beim Zurückholen der App (`GET /bookmarks`). Kein Timer, kein Live. API: `PUT/DELETE /bookmarks/{chat}/{id}`, `GET /chats/{id}/bookmarks`, Suche mit `bm=1`.
+
+## Sticker und Sticker-Favoriten
+
+- Beeper markiert Sticker (`isSticker`, meist WebP). Die App zeigt sie ohne Blase, höchstens 160 px groß, wie WhatsApp.
+- Sticker lange drücken (am PC Rechtsklick) → **Zu Sticker-Favoriten**. Der Dienst holt die Datei einmal und sichert sie in `chats.db` (Tabelle `stickers`, Volume `chats-data`). Gleiche Datei = gleiche ID (SHA-256), doppelt gibt es also nichts. Bei einem Favoriten steht dort **Aus Sticker-Favoriten**.
+- Plus-Menü → **Sticker** zeigt alle Favoriten. Antippen sendet den Sticker mit 3 Sekunden Rückgängig (Upload mit `sticker=true` → Beeper-Typ `sticker`). Über **Bearbeiten**, langes Drücken oder Rechtsklick lassen sich Favoriten entfernen.
+- API: `GET/POST /stickers`, `GET/DELETE /stickers/{id}`. Bei Ida und WebUntis gibt es das nicht.
 
 ## Chat „Ida“
 
@@ -274,6 +302,9 @@ Beeper bleibt unberührt – außer beim Archivieren. Benachrichtigungen ändert
 - **Verzeichnis** (`chats-dir`, bis 1500 Chats): Name und Netzwerk jedes Chats, der einmal geladen war. Die Suche zeigt daraus
   sofort beim Tippen Treffer (ohne Groß/klein, Akzente und Schnörkel wie „꧁☬…“), Beepers Antwort kommt kurz danach dazu.
   Auch Listen, „Ausgeblendet“ und aus einer Meldung geöffnete Chats haben damit gleich Namen und Bild.
+  **Tote Chats:** Treffer, die nur das Gerät kennt, aber genauso heißen wie ein Treffer von Beeper (gleicher Name, gleiche App),
+  zeigt die Suche nicht. Die App fragt außerdem mit `POST /api/v1/chats/alive` (`{ids}` → `{gone}`) nach, welche Beeper nicht mehr
+  kennt (404, 1 h gemerkt), und löscht sie aus dem Verzeichnis. Bei Fehlern von Beeper bleibt alles stehen.
 - **Suchergebnisse** merkt sich die Seite für die Sitzung, der Dienst 30 s (nur Suchen, die normale Liste ist immer frisch).
 - Nachrichten pro Chat, Profilbilder und die nächste ältere Seite waren schon zwischengespeichert bzw. vorab geladen.
 

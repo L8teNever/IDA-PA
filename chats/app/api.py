@@ -161,11 +161,16 @@ def is_system(m: dict) -> bool:
     return bool((m.get("text") or "").strip()) and (t == "NOTICE" or (not t and "isDeleted" not in m))
 
 
+def is_poll(m: dict) -> bool:
+    """Umfrage (WhatsApp/Signal): Beeper liefert nur die Frage – ohne Typ, ohne Antworten und Stimmen, aber mit isHidden, das normale Nachrichten nicht haben."""
+    return not m.get("type") and "isHidden" in m and "isDeleted" in m and bool((m.get("text") or "").strip())
+
+
 def message(m: dict, me: set[str] | None = None, names: dict[str, str] | None = None) -> dict:
     return {
         "read_by": seen_by(m, me or set(), names or {}), "sender_id": m.get("senderID") or "",
         "id": m.get("id"), "at": m.get("timestamp"), "mine": bool(m.get("isSender")), "sender": m.get("senderName") or "",
-        "type": (m.get("type") or "TEXT").upper(), "sys": is_system(m), "text": plain(m.get("text") or ""), "deleted": bool(m.get("isDeleted")), "edited": bool(m.get("editedTimestamp")),
+        "type": (m.get("type") or "TEXT").upper(), "sys": is_system(m), "poll": is_poll(m), "text": plain(m.get("text") or ""), "deleted": bool(m.get("isDeleted")), "edited": bool(m.get("editedTimestamp")),
         "reply_to": m.get("linkedMessageID") or None, "reactions": reactions(m, me),
         # Erwähnungen: wen (IDs) – und ob du gemeint bist (auch @room = alle)
         "mentions": [x for x in m.get("mentions") or [] if isinstance(x, str)][:50],
@@ -241,6 +246,43 @@ async def build_first_page() -> dict:
     return out
 
 
+# Tote Chats: Das Gerät merkt sich jeden Chat, der einmal in der Liste stand (Verzeichnis für die Suche). Löscht oder ersetzt
+# Beeper einen Chat (z. B. Signal neu verbunden), stünde der alte bei der Suche weiter doppelt da und ließe sich nicht öffnen.
+# Die App fragt hier nach, welche ihrer gemerkten Chats Beeper nicht mehr kennt (404), und wirft sie raus.
+_alive_cache: dict[str, tuple[float, bool]] = {}
+ALIVE_TTL = 3600
+
+
+class Alive(BaseModel):
+    ids: list[str] = Field(default_factory=list, max_length=100)
+
+
+async def chat_alive(cid: str) -> bool:
+    """False nur, wenn Beeper den Chat sicher nicht mehr kennt (404) – bei Fehlern lieber behalten."""
+    hit = _alive_cache.get(cid)
+    if hit and time.monotonic() - hit[0] < ALIVE_TTL:
+        return hit[1]
+    try:
+        async with _nets_sem:
+            r = await rest_get(f"/v1/chats/{quote(cid, safe='')}")
+    except HTTPException:
+        return True
+    if r.status_code >= 500:
+        return True
+    ok = r.status_code != 404
+    if len(_alive_cache) > 3000:
+        _alive_cache.clear()
+    _alive_cache[cid] = (time.monotonic(), ok)
+    return ok
+
+
+@router.post("/chats/alive")
+async def chats_alive(body: Alive):
+    ids = list(dict.fromkeys(str(i)[:300] for i in body.ids if i and str(i) != "ida" and not str(i).startswith("untis:")))
+    alive = await asyncio.gather(*(chat_alive(i) for i in ids))
+    return {"gone": [i for i, ok in zip(ids, alive) if not ok]}
+
+
 @router.get("/chats")
 async def chats(q: str = "", unread: bool = False, inbox: str = "primary", cursor: str = ""):
     first = not q.strip() and not unread and inbox == "primary" and not cursor
@@ -282,6 +324,7 @@ async def build_list(q: str = "", unread: bool = False, inbox: str = "primary", 
     await fill_nets(items)
     if push.snaps_quiet():
         items = await quiet_snaps(items)
+    await fill_kinds(items)
     if unread:
         items = [c for c in items if c["unread"]]
     return {"items": items, "next": nxt}
@@ -540,8 +583,62 @@ def preview(p, group: bool) -> dict | None:
     if not isinstance(p, dict):
         return None
     text = re.sub(r"\s+", " ", plain(p.get("text") or "")).strip()[:140]
-    return {"text": text, "mine": bool(p.get("isSender")), "sender": "" if p.get("isSender") or not group else (p.get("senderName") or "").split(" ")[0][:40],
-            "at": p.get("timestamp") or ""}
+    out = {"text": text, "mine": bool(p.get("isSender")), "sender": "" if p.get("isSender") or not group else (p.get("senderName") or "").split(" ")[0][:40],
+           "at": p.get("timestamp") or ""}
+    if not text and p.get("id"):
+        out["_mid"] = str(p["id"])   # für fill_kinds: Reaktion/Sprachnachricht/Foto statt nur „Anhang“
+        if p.get("type"):
+            out["kind"] = _KINDS.get(str(p["type"]).upper(), "")
+    return out
+
+
+# Vorschau ohne Text: Beeper sagt in der Chatliste nicht, was es ist (Reaktionen kommen als leere Nachricht). Einmal die Nachricht
+# nachschlagen und merken (Nachrichten-ID ändert sich nicht): Art der Nachricht, bei Reaktionen Emoji und worauf.
+_KINDS = {"VOICE": "Sprachnachricht", "AUDIO": "Audio", "IMAGE": "Foto", "VIDEO": "Video", "FILE": "Datei", "STICKER": "Sticker", "LOCATION": "Standort"}
+_kind_cache: dict[tuple[str, str], dict] = {}
+
+
+async def _kind_of(chat_id: str, mid: str) -> dict:
+    if (hit := _kind_cache.get((chat_id, mid))) is not None:
+        return hit
+    try:
+        async with _nets_sem:
+            d = await fetch_messages(chat_id, "", "before")
+    except HTTPException:
+        return {}
+    by = {str(m.get("id")): m for m in d.get("items", []) if isinstance(m, dict)}
+    m = by.get(mid)
+    if not m:
+        return {}   # nicht merken: steckt vielleicht im nächsten Abruf
+    t = (m.get("type") or "").upper()
+    out: dict = {"kind": _KINDS.get(t, "")}
+    if t == "REACTION":
+        to = by.get(str(m.get("linkedMessageID") or ""))
+        out = {"kind": "reaction", "emoji": "", "to": ""}
+        if to:
+            out["to"] = re.sub(r"\s+", " ", plain(to.get("text") or "")).strip()[:60] or _KINDS.get((to.get("type") or "").upper(), "")
+            who = m.get("senderID")
+            for r in to.get("reactions") or []:
+                if isinstance(r, dict) and r.get("participantID") == who and r.get("emoji", True):
+                    out["emoji"] = str(r.get("reactionKey") or "")[:16]
+    if len(_kind_cache) > 2000:
+        _kind_cache.clear()
+    _kind_cache[(chat_id, mid)] = out
+    return out
+
+
+async def fill_kinds(items: list[dict]) -> list[dict]:
+    """Vorschauen ohne Text ergänzen (kind, bei Reaktionen emoji/to) – siehe _kind_of."""
+    todo = [c for c in items if isinstance(c.get("last"), dict) and c["last"].get("_mid")]
+    got = await asyncio.gather(*(_kind_of(str(c["id"]), c["last"]["_mid"]) for c in todo), return_exceptions=True)
+    for c, g in zip(todo, got):
+        c["last"] = {k: v for k, v in c["last"].items() if k != "_mid"}
+        if isinstance(g, dict):
+            c["last"].update({k: v for k, v in g.items() if v})
+    for c in items:   # übrige (z. B. Sammelchats) ohne interne ID ausliefern
+        if isinstance(c.get("last"), dict):
+            c["last"].pop("_mid", None)
+    return items
 
 
 @router.get("/chats/{chat_id}/messages")
@@ -595,6 +692,7 @@ def shape_messages(d: dict, chat_id: str = "") -> dict:
         items = keep_deleted(chat_id, items)
         from . import stt   # erst hier: stt braucht api
         stt.auto(chat_id, items)   # „Automatisch umwandeln“: neue Sprachnachrichten im Hintergrund
+        stt.mark_busy(items)   # was gerade umgewandelt wird, zeigt die Seite als „Wird umgewandelt …“ – auch nach Verlassen oder Neustart
     return {"items": items, "more": bool(d.get("hasMore")), "oldest": d.get("oldestCursor"), "newest": d.get("newestCursor")}
 
 
@@ -725,9 +823,11 @@ ISO = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\
 
 
 @router.get("/chats/{chat_id}/search")
-async def search_chat(chat_id: str, q: str = "", media: str = "", start: str = "", end: str = "", only: str = "", cursor: str = ""):
+async def search_chat(chat_id: str, q: str = "", media: str = "", start: str = "", end: str = "", only: str = "", cursor: str = "", bm: str = ""):
     """Nachrichten eines Chats suchen. media: image/video/link/file (Komma), start/end: ISO-Zeit (z. B. ein Tag), only: ein Chat
-    der Zusammenführung. Pro Chat höchstens 20 je Seite; cursor gilt pro Chat (bei Zusammenführung zusammen kodiert)."""
+    der Zusammenführung. Pro Chat höchstens 20 je Seite; cursor gilt pro Chat (bei Zusammenführung zusammen kodiert).
+    bm=1: nur gemerkte Nachrichten (aus dem eigenen Speicher, Suchbegriff in Text oder Notiz). Ohne bm findet ein Suchbegriff gemerkte
+    Nachrichten zusätzlich über ihre Notiz – die stehen dann ganz oben."""
     check_ids(chat_id)
     ids = group_members(chat_id) or [chat_id]
     if only:
@@ -735,6 +835,11 @@ async def search_chat(chat_id: str, q: str = "", media: str = "", start: str = "
             raise HTTPException(400, "Chat gehört nicht dazu")
         ids = [only]
     kinds = [k for k in media.split(",") if k in MEDIA_KINDS]
+    for v in (start, end):
+        if v and not ISO.match(v):
+            raise HTTPException(400, "Ungültiges Datum")
+    if bm in ("1", "true"):
+        return {"items": bookmark_hits(ids, q, kinds, start, end), "next": ""}
     base: dict = {"limit": 20, "excludeLowPriority": "false"}
     if q.strip():
         base["query"] = q.strip()[:100]
@@ -793,7 +898,78 @@ async def search_chat(chat_id: str, q: str = "", media: str = "", start: str = "
         if d.get("hasMore") and d.get("oldestCursor"):
             nxt[c] = d["oldestCursor"]
     items.sort(key=lambda x: x["at"] or "", reverse=True)   # neueste zuerst
+    if q.strip() and not cursor:   # gemerkte, die nur über ihre Notiz passen, vorne dazu (nur auf der ersten Seite)
+        have = {(x.get("chat"), x.get("id")) for x in items}
+        extra = [x for x in bookmark_hits(ids, q, kinds, start, end, notes_only=True) if (x["chat"], x["id"]) not in have]
+        items = extra + items
     return {"items": items, "next": _enc(nxt) if nxt else ""}
+
+
+# ---------------- Gemerkte Nachrichten (Lesezeichen, nur hier in IDA Chats) ----------------
+def _kind_ok(m: dict, kinds: list[str]) -> bool:
+    fs = m.get("files") or []
+    return not kinds or (
+        ("image" in kinds and any(f.get("kind") == "image" for f in fs))
+        or ("video" in kinds and any(f.get("kind") == "video" for f in fs))
+        or ("file" in kinds and any(f.get("kind") not in ("image", "video") for f in fs))
+        or ("link" in kinds and bool(m.get("links") or "http" in (m.get("text") or ""))))
+
+
+def bookmark_hits(ids: list[str], q: str, kinds: list[str], start: str = "", end: str = "", notes_only: bool = False) -> list[dict]:
+    """Gemerkte Nachrichten dieser Chats als Suchtreffer (wie /search: id = echte ID, chat daneben), mit `bookmark` (Notiz).
+    Jedes Wort des Suchbegriffs muss in Text, Dateiname oder Notiz vorkommen; notes_only: mindestens eins nur in der Notiz."""
+    words = [w for w in q.lower().split() if w][:10]
+    out = []
+    for b in store.bookmarks(ids):
+        m = dict(b["msg"] or {})
+        m.setdefault("files", [])
+        m.setdefault("reactions", [])
+        m.update({"chat": b["chat"], "id": b["id"], "at": m.get("at") or b["at"], "bookmark": {"note": b["note"], "saved": b["saved"]}})
+        m.pop("mid", None)
+        note = b["note"].lower()
+        body = " ".join([str(m.get("text") or "")] + [str(f.get("name") or "") for f in m["files"] if isinstance(f, dict)]).lower()
+        if words and not all(w in body or w in note for w in words):
+            continue
+        if notes_only and not any(w in note and w not in body for w in words):
+            continue
+        if not _kind_ok(m, kinds) or (start and (m["at"] or "") < start) or (end and (m["at"] or "") > end):
+            continue
+        out.append(m)
+    return out
+
+
+class Bookmark(BaseModel):
+    msg: dict | None = None            # Kopie der Nachricht (beim Merken); fehlt sie, bleibt die gespeicherte
+    note: str | None = Field(None, max_length=store.MAX_NOTE)
+
+
+@router.get("/bookmarks")
+async def bookmark_list():
+    """Alle gemerkten Nachrichten ohne Kopie (Chat, ID, Notiz) – das Gerät holt das beim Start und beim Zurückholen der App."""
+    return {"items": store.bookmarks(full=False)}
+
+
+@router.get("/chats/{chat_id}/bookmarks")
+async def chat_bookmarks(chat_id: str):
+    """Gemerkte Nachrichten eines Chats (bei Zusammenführung aller Chats darin), neueste zuerst – für die Info-Seite."""
+    check_ids(chat_id)
+    return {"items": bookmark_hits(group_members(chat_id) or [chat_id], "", [])}
+
+
+@router.put("/bookmarks/{chat_id}/{msg_id}")
+async def bookmark_save(chat_id: str, msg_id: str, body: Bookmark):
+    check_ids(chat_id, msg_id)
+    if body.msg is None and body.note is None:
+        raise HTTPException(400, "Nichts zu speichern")
+    msg = {k: v for k, v in (body.msg or {}).items() if k not in ("pending", "pendingFile", "progress", "bookmark")} if body.msg is not None else None
+    return store.save_bookmark(chat_id, msg_id, msg, body.note)
+
+
+@router.delete("/bookmarks/{chat_id}/{msg_id}")
+async def bookmark_delete(chat_id: str, msg_id: str):
+    check_ids(chat_id, msg_id)
+    store.del_bookmark(chat_id, msg_id)
+    return {"ok": True}
 
 
 # ---------------- Zusammengeführte Chats (nur hier in IDA Chats, Beeper weiß davon nichts) ----------------
@@ -1108,6 +1284,35 @@ async def korrektur(body: Fix):
         if d is not None:
             return d
     return {"changed": False}
+
+
+class StilReq(BaseModel):
+    text: str = Field(max_length=8000)
+    stil: str = Field(max_length=20)
+    name: str = Field(default="", max_length=120)
+    me: str = Field(default="", max_length=80)
+    context: list[FixCtx] = Field(default_factory=list, max_length=20)
+
+
+@router.post("/korrektur/stil")
+async def korrektur_stil(body: StilReq):
+    """KI-Knopf im Eingabefeld: die Nachricht förmlich, verbessert oder nur in Rechtschreibung korrigiert (über IDA, günstiges Modell)."""
+    global _fix
+    url = get_settings().ida_url.rstrip("/")
+    if not url:
+        raise HTTPException(409, "IDA ist nicht verbunden")
+    if not body.text.strip():
+        return {"text": ""}
+    if _fix is None:
+        _fix = httpx.AsyncClient(timeout=20)
+    try:
+        r = await _fix.post(f"{url}/api/v1/korrektur/stil", json=body.model_dump(), timeout=60)
+        d = r.json() if r.status_code == 200 else {}
+    except (httpx.HTTPError, ValueError) as e:
+        raise HTTPException(502, "IDA nicht erreichbar") from e
+    if not d.get("ok") or not (d.get("text") or "").strip():
+        raise HTTPException(503, "Gerade kein KI-Modell frei")
+    return {"text": d["text"].strip()}
 
 
 def is_local(src: str) -> bool:
@@ -1489,7 +1694,7 @@ async def read_chat(chat_id: str) -> None:
     erst als geöffnet, wenn der Chat in Beeper Desktop wirklich aufgeht, und zwar solange er noch ungelesen ist. Deshalb
     öffnet open_in_beeper den Chat ZUERST und markiert erst danach als gelesen."""
     mid, net = await newest_incoming(chat_id)
-    if mid and get_settings().snap_open and any(n in net for n in OPEN_NETS):   # SNAP_OPEN, vorerst aus
+    if mid and get_settings().snap_open and any(n in net for n in OPEN_NETS):   # SNAP_OPEN (Standard an)
         t = asyncio.create_task(open_in_beeper(chat_id, mid))
         _open_tasks.add(t)
         t.add_done_callback(_open_tasks.discard)
@@ -1624,7 +1829,7 @@ async def pinned() -> list[dict]:
         b_pins = []
     b_pins = await split_merged(b_pins, with_last=True, sort=False, extra={"pinned": True})
     seen = {x["id"] for x in loc}
-    out = await fill_nets((loc + [x for x in b_pins if x["id"] not in seen])[:PIN_MAX])
+    out = await fill_kinds(await fill_nets((loc + [x for x in b_pins if x["id"] not in seen])[:PIN_MAX]))
     _pins = (time.monotonic(), out)
     return out
 
@@ -1729,7 +1934,7 @@ def att_type(mime: str, voice: bool) -> str:
 
 @router.post("/chats/{chat_id}/upload")
 async def upload(chat_id: str, file: UploadFile = File(...), text: str = Form(""), reply_to: str = Form(""),
-                 voice: bool = Form(False), duration: float = Form(0)):
+                 voice: bool = Form(False), duration: float = Form(0), sticker: bool = Form(False)):
     """Bild, Video, Datei oder Sprachnachricht senden: erst zu Beeper hochladen, dann als Anhang verschicken."""
     check_ids(chat_id)
     if reply_to:
@@ -1750,8 +1955,9 @@ async def upload(chat_id: str, file: UploadFile = File(...), text: str = Form(""
         else:
             # Rohes WebM/MP4 als Sprachnachricht würde bei WhatsApp & Co. ankommen (Häkchen!), sich aber nicht abspielen lassen
             raise HTTPException(422, "Die Aufnahme ließ sich nicht umwandeln – bitte nochmal aufnehmen")
-    out = await send_attachment(chat_id, data, name, mime, att_type(mime, voice), duration=duration, text=text, reply_to=reply_to)
-    return {"ok": True, "id": out.get("pendingMessageID"), "type": att_type(mime, voice)}
+    kind_ = "sticker" if sticker and mime.startswith("image/") else att_type(mime, voice)   # Favoriten-Sticker: kommt als Sticker an, nicht als Foto
+    out = await send_attachment(chat_id, data, name, mime, kind_, duration=duration, text=text, reply_to=reply_to)
+    return {"ok": True, "id": out.get("pendingMessageID"), "type": kind_}
 
 
 async def send_attachment(chat_id: str, data: bytes, name: str, mime: str, kind_: str, duration: float = 0, text: str = "", reply_to: str = "") -> dict:
@@ -1779,6 +1985,62 @@ async def send_attachment(chat_id: str, data: bytes, name: str, mime: str, kind_
     if reply_to:
         body["replyToMessageID"] = reply_to
     return await rest_call("POST", f"/v1/chats/{quote(chat_id, safe='')}/messages", body)
+
+
+# ---------------- Sticker-Favoriten ----------------
+STICKER_ID = re.compile(r"^[0-9a-f]{32}$")
+
+
+class StickerAdd(BaseModel):
+    src: str = Field(max_length=4000)
+    mime: str = Field("", max_length=120)
+
+
+class Drafts(BaseModel):
+    items: dict[str, dict] = Field(default_factory=dict, max_length=200)
+
+
+@router.get("/drafts")
+async def draft_list():
+    return {"items": store.drafts()}
+
+
+@router.post("/drafts")
+async def draft_save(body: Drafts):
+    """Entwürfe gesammelt sichern (beim Verlassen eines Chats oder wenn die App in den Hintergrund geht). Neuer gewinnt."""
+    return {"items": store.save_drafts(body.items)}
+
+
+@router.get("/stickers")
+async def sticker_list():
+    return {"items": store.stickers()}
+
+
+@router.post("/stickers")
+async def sticker_add(body: StickerAdd):
+    """Sticker aus einer Nachricht zu den Favoriten: die Datei wird einmal geholt und im Volume gesichert."""
+    check_src(body.src)
+    data, ct = await media_bytes(body.src, body.mime)
+    if not ct.startswith("image/"):
+        raise HTTPException(415, "Das ist kein Bild-Sticker")
+    if len(data) > store.MAX_STICKER:
+        raise HTTPException(413, "Sticker zu groß")
+    return {"ok": True, "id": store.add_sticker(data, ct, body.src)}
+
+
+@router.get("/stickers/{sid}")
+async def sticker_file(request: Request, sid: str):
+    if not STICKER_ID.match(sid) or not (got := store.sticker(sid)):
+        raise HTTPException(404, "Sticker nicht gefunden")
+    return bytes_response(request, *got)
+
+
+@router.delete("/stickers/{sid}")
+async def sticker_del(sid: str):
+    if not STICKER_ID.match(sid):
+        raise HTTPException(404, "Sticker nicht gefunden")
+    store.del_sticker(sid)
+    return {"ok": True}
 
 
 # ---------------- Bearbeiten und Weiterleiten ----------------

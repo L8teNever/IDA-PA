@@ -38,8 +38,15 @@ object Links {
             i.addCategory(Intent.CATEGORY_BROWSABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             try {
                 ctx.startActivity(i)
-            } catch (e: Exception) {   // keine App dafür: Ersatzadresse aus intent:// (z. B. die Webseite), sonst nichts
-                i.getStringExtra("browser_fallback_url")?.let {
+            } catch (e: Exception) {
+                // „In WhatsApp öffnen“ ohne passenden Link (Gruppe, keine Nummer): die App mit diesem Paket einfach starten
+                val started = i.`package`?.let { pkg ->
+                    try {
+                        ctx.startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
+                    } catch (e2: Exception) { false }
+                } ?: false
+                // keine App dafür: Ersatzadresse aus intent:// (z. B. die Webseite), sonst nichts
+                if (!started) i.getStringExtra("browser_fallback_url")?.let {
                     ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
             }

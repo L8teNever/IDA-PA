@@ -122,6 +122,38 @@ def test_dauert_es_laenger_heisst_es_noch_in_arbeit(client, whisper, monkeypatch
         set_pref(client, stt_local=False)
 
 
+def test_umwandeln_laeuft_nach_verlassen_des_chats_weiter(client, fake, whisper, monkeypatch):
+    """Chat verlassen, während umgewandelt wird: der Dienst rechnet weiter, die Nachrichten zeigen „busy“, am Ende kommt „stt“ für den Chat."""
+    from app import bus, stt, store
+    monkeypatch.setattr(stt, "WAIT_S", 0.2)
+    set_pref(client, stt_local=True)
+    whisper.delay = 1.0
+    fake.msgs = {**MSGS, "items": [voice_msg("40", "mxc://x/voiceleave?encryptedFileInfoJSON=a", at="2026-01-01T10:00:00Z"), *MSGS["items"]]}
+    q = bus.subscribe()
+    try:
+        src = {"src": "mxc://x/voiceleave?encryptedFileInfoJSON=a", "chat": "1"}
+        assert client.get(f"{API}/transcript", params=src).json() == {"text": "", "pending": True}
+        # die Seite fragt nicht mehr nach (Chat verlassen); beim Wiederöffnen steht die Nachricht als „wird umgewandelt“ da
+        f = next(m for m in client.get(f"{API}/chats/1/messages").json()["items"] if m["id"] == "40")["files"][0]
+        assert f.get("busy") is True and not f["transcript"]
+        deadline, evt = time.time() + 5, None
+        while time.time() < deadline and not evt:
+            try:
+                e = q.get_nowait()
+                evt = e if e["type"] == "stt" else None
+            except Exception:
+                time.sleep(0.1)
+        assert evt == {"type": "stt", "id": "1"}
+        assert store.transcripts(["mxc://x/voiceleave"]) == {"mxc://x/voiceleave": "Hallo aus Whisper"}
+        f = next(m for m in client.get(f"{API}/chats/1/messages").json()["items"] if m["id"] == "40")["files"][0]
+        assert f["transcript"] == "Hallo aus Whisper" and "busy" not in f
+    finally:
+        bus.unsubscribe(q)
+        fake.msgs = MSGS
+        whisper.delay = 0.0
+        set_pref(client, stt_local=False)
+
+
 def test_lokal_ohne_dienst_nicht_waehlbar(client, monkeypatch):
     from app.config import get_settings
     monkeypatch.setattr(get_settings(), "whisper_url", "")
@@ -213,4 +245,4 @@ def test_automatisch_fehler_wird_nicht_gesichert_und_nicht_gehaemmert(client, fa
 
 
 def test_stt_prefs_standard(client):
-    assert client.get(f"{API}/prefs").json() == {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "snap_open": False}
+    assert client.get(f"{API}/prefs").json() == {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "stt_cf": "", "snap_open": True}

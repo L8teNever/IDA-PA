@@ -7,7 +7,7 @@ const BASE = "/";
 const COLORS = ["rot", "orange", "gelb", "salbei", "gruen", "tuerkis", "blau", "lavendel", "lila", "koralle"];
 let AUTOREAD = new Map();   // automatisch gelesen: ID → "open" (beim Öffnen), "always" (sofort, ohne Öffnen) oder "off" (trotz App-Regel aus)
 let ARNET = {};             // dasselbe pro App (z. B. gmessages = SMS): Netzwerk → "open" oder "always"
-let PREFS = { snaps_quiet: false, snap_join: true, stt_local: false, stt_auto: false, snap_open: false };   // Einstellungen für alle Geräte (im Dienst gespeichert)
+let PREFS = { snaps_quiet: false, snap_join: true, stt_local: false, stt_auto: false, stt_cf: "", snap_open: false };   // Einstellungen für alle Geräte (im Dienst gespeichert)
 let MUTES = new Map();   // stummgeschaltete Chats: ID → bis (ms, 0 = bis du es aufhebst)
 const S = { chats: [], next: null, q: "", f: "all", id: null, only: "", pins: [], pinI: 0, pinNote: "", msgs: [], more: false, oldest: null, seq: 0, sending: false, reply: null, edit: null, voice: {}, vopen: {}, vbusy: {} };
 
@@ -150,11 +150,14 @@ function routeNow() {
   if (id === S.id) return drawList();
   const c = id && MC.get(id);
   TS.open = false; TS.sx = 0;
-  S.id = id; S.msgs = c ? c.msgs.slice() : []; S.more = c ? c.more : false; S.oldest = c ? c.oldest : null; S.reply = null; S.edit = null; S.to = null;
+  const was = S.id, hadDraft = !!was && (drDirty.has(was) || !!draftOf(was));
+  if (was) flushDrafts();
+  const cm = c ? fitMsgs(c.msgs, isGrp(id)) : [], cOk = c && cm.length === c.msgs.length;   // passt der Speicher nicht mehr, gilt auch sein „Ältere laden“ nicht
+  S.id = id; S.msgs = cm; S.more = cOk ? c.more : false; S.oldest = cOk ? c.oldest : null; S.reply = null; S.edit = null; S.to = null;
   S.pins = []; S.pinI = 0; S.pinNote = ""; $("#conv")?.classList.remove("haspin");
   S.only = id && filterKeep() ? FILT[id] || "" : "";   // Filter: gemerkt oder – beim Verlassen des Chats – zurückgesetzt
   document.querySelectorAll("#list .row").forEach((r) => r.classList.toggle("sel", r.dataset.id === id));
-  if (!$("#list .row")) drawList();
+  if (!$("#list .row") || hadDraft) drawList();
   if (id) { openChat(); clearNotes(id); } else $("#conv").innerHTML = `<div class="conv-empty"><span class="ms">forum</span><p>Wähle einen Chat aus.</p></div>`;
 }
 
@@ -163,6 +166,11 @@ function routeNow() {
 const MC_KEY = "chats-msgs", MC_CHATS = 40, MC_MSGS = 150;
 const MC = (() => { try { return new Map(Object.entries(JSON.parse(localStorage.getItem(MC_KEY) || "{}"))); } catch { return new Map(); } })();
 let mcT;
+// Zusammenführen/Aufheben ändert die Form der IDs: im gemeinsamen Verlauf heißt jede Nachricht „chat~id“, im einzelnen Chat nur „id“.
+// Die Gruppe trägt die ID ihres ersten Chats – ohne diesen Abgleich stünde der alte Speicher neben dem neuen Verlauf, also alles doppelt.
+const grpShaped = (m) => !!m.mid && String(m.id).includes("~");
+const fitMsgs = (msgs, grp) => msgs.filter((m) => grp ? m.pending || m.typing || grpShaped(m) : !grpShaped(m));
+const grpMode = (id, items) => items.length ? items.some(grpShaped) : isGrp(id);   // was der Dienst schickt, zählt mehr als der Stand am Gerät
 function cacheMsgs() {
   if (!S.id) return;
   const msgs = S.msgs.filter((m) => !m.pending).slice(-MC_MSGS);
@@ -184,7 +192,8 @@ function pfPump() {
     const id = pfQ.shift(); pfRun++;
     api(`/chats/${encodeURIComponent(id)}/messages`).then((d) => {
       if (id === S.id || !Array.isArray(d?.items)) return;   // inzwischen offen: loadMsgs kümmert sich
-      const old = MC.get(id), stale = staleTest(d.items, false), keep = new Map((old?.msgs || []).filter((m) => !m.pending && !stale(m)).map((m) => [m.id, m]));
+      const old0 = MC.get(id), om = old0 ? fitMsgs(old0.msgs || [], grpMode(id, d.items)) : [], old = old0 && om.length === (old0.msgs || []).length ? old0 : null;
+      const stale = staleTest(d.items, false), keep = new Map(om.filter((m) => !m.pending && !stale(m)).map((m) => [m.id, m]));
       for (const m of d.items) keep.set(m.id, m);
       const all = [...keep.values()].sort((a, b) => (a.at || "").localeCompare(b.at || "")), msgs = all.slice(-MC_MSGS);
       const deep = old && deeper(old.msgs, d.items);   // im Speicher liegt schon Älteres: dessen Stand für „Ältere laden“ behalten
@@ -229,8 +238,11 @@ async function loadChats({ more = false, quiet = false, keep = quiet } = {}) {
     const d = await api(`/chats?${p}`);
     if (seq !== listSeq) return;
     if (S.q && !more) {   // Suche: Beepers Treffer zuerst, dahinter, was nur das Gerät kennt (z. B. ältere Chats)
-      const ids = new Set(d.items.map((c) => c.id));
-      d.items = d.items.concat(localFind(S.q).filter((c) => !ids.has(c.id)));
+      const ids = new Set(d.items.map((c) => c.id)), same = new Set(d.items.map(dupKey));
+      // Was nur das Gerät kennt und wie ein Treffer von Beeper heißt (gleicher Name, gleiche App), ist ein alter, ersetzter Chat – weg damit
+      const local = localFind(S.q).filter((c) => !ids.has(c.id));
+      d.items = d.items.concat(local.filter((c) => !same.has(dupKey(c))));
+      dropDead(local.map((c) => c.id));
       SQ.set(`${S.f}|${S.q}`, { items: d.items }); if (SQ.size > 100) SQ.delete(SQ.keys().next().value);
     }
     S.busyQ = false;
@@ -395,6 +407,123 @@ async function loadIda() {
   } catch { /* letzter Stand bleibt */ }
 }
 // WebUntis-Nachrichten (chats/app/untis.py): pro Lehrkraft ein Chat „untis:<name>“; alle Lehrkräfte findet die Suche (neuer Chat)
+// Entwürfe: Was im Eingabefeld steht und nicht gesendet ist, bleibt pro Chat liegen. Sparsam: Beim Tippen geht nichts übers Netz, nur einmal
+// kurz nach der letzten Taste in den Gerätespeicher. Zum Server (für andere Geräte) gehen die geänderten Entwürfe gesammelt in einer Anfrage,
+// wenn man den Chat verlässt oder die App in den Hintergrund geht. Abgeholt wird beim Start und beim Zurückholen der App – kein Timer, kein Live.
+const DR_KEY = "chats-drafts";
+const DRAFTS = (() => { try { return new Map(Object.entries(JSON.parse(localStorage.getItem(DR_KEY) || "{}"))); } catch { return new Map(); } })();
+const drDirty = new Set();
+let drT = null;
+const draftOf = (id) => (id && DRAFTS.get(id)?.t) || "";
+function drStore() { clearTimeout(drT); drT = null; try { localStorage.setItem(DR_KEY, JSON.stringify(Object.fromEntries(DRAFTS))); } catch { /* voll: nur im Speicher */ } }
+function setDraft(id, text) {
+  if (!id) return;
+  const t = String(text || "").trim() ? String(text) : "";   // nur Leerzeichen = kein Entwurf
+  const old = DRAFTS.get(id);
+  if (old ? old.t === t : !t) return;   // unverändert (oder schon leer)
+  DRAFTS.set(id, { t, at: Date.now() }); drDirty.add(id);   // leer bleibt als „gelöscht“ stehen, bis der Server es kennt
+  clearTimeout(drT); drT = setTimeout(drStore, 1500);
+}
+function flushDrafts() {
+  if (drT) drStore();
+  if (!drDirty.size) return;
+  const items = Object.fromEntries([...drDirty].map((id) => [id, DRAFTS.get(id)]).filter(([, v]) => v));
+  drDirty.clear();
+  // keepalive: kommt auch noch an, wenn die Seite gerade zugeht
+  fetch(`${API}/drafts`, { method: "POST", credentials: "same-origin", keepalive: true, headers: { "content-type": "application/json" }, body: JSON.stringify({ items }) })
+    .then((r) => {
+      if (!r.ok) throw new Error();
+      let gone = false;   // gelöschte, die der Server jetzt kennt, brauchen wir hier nicht mehr
+      for (const [id, v] of Object.entries(items)) if (!v.t && DRAFTS.get(id) === v) { DRAFTS.delete(id); gone = true; }
+      if (gone) drStore();
+    })
+    .catch(() => { for (const id in items) drDirty.add(id); });   // nicht angekommen: beim nächsten Mal noch einmal
+}
+async function loadDrafts() {
+  let d; try { d = await api("/drafts"); } catch { return; }
+  const ta = $("#txt"), open = S.id, before = draftOf(open);
+  let changed = false;
+  for (const [id, v] of Object.entries(d.items || {})) {
+    const mine = DRAFTS.get(id);
+    if (mine && mine.at >= v.at) continue;   // hier neuer (oder gleich)
+    if (!v.t) { if (mine) { DRAFTS.delete(id); drDirty.delete(id); changed = true; } continue; }
+    DRAFTS.set(id, { t: v.t, at: v.at }); drDirty.delete(id); changed = true;
+  }
+  if (!changed) return;
+  drStore(); drawList();
+  // offener Chat: nur übernehmen, wenn hier seitdem nichts getippt wurde
+  if (ta && open && S.id === open && !S.edit && ta.value === before && document.activeElement !== ta) { ta.value = draftOf(open); fitTxt(ta); sendMode(); }
+}
+// Gemerkte Nachrichten (Lesezeichen, wie „Markieren“ bei WhatsApp): lange drücken → Merken, dazu eine eigene Notiz, über die die Suche die
+// Nachricht auch findet. Der Dienst hebt eine Kopie der Nachricht auf (Liste auf der Info-Seite ohne Beeper-Abfrage). Am Gerät liegt nur, was
+// gemerkt ist (Chat|ID → Notiz). Sparsam wie die Entwürfe: abgeholt beim Start und beim Zurückholen der App, kein Timer, kein Live.
+const BM_KEY = "chats-bm";
+const BM = (() => { try { return new Map(Object.entries(JSON.parse(localStorage.getItem(BM_KEY) || "{}"))); } catch { return new Map(); } })();
+const BMP = new Map();   // Info-Seite: Chat → gemerkte Nachrichten mit Kopie (kurz gemerkt)
+const bmKey = (m) => `${cid(m)}|${mid(m)}`;
+const isBm = (m) => !!m && BM.has(bmKey(m));
+const bmIds = (c) => (c?.merged || (c ? [c] : [])).map((x) => x.id);
+const bmCount = (c) => { const ids = new Set(bmIds(c)); let n = 0; for (const k of BM.keys()) if (ids.has(k.slice(0, k.indexOf("|")))) n++; return n; };
+function bmStore() { try { localStorage.setItem(BM_KEY, JSON.stringify(Object.fromEntries(BM))); } catch { /* voll: nur im Speicher */ } }
+async function loadBm() {
+  let d; try { d = await api("/bookmarks"); } catch { return; }
+  const next = new Map((d.items || []).map((x) => [`${x.chat}|${x.id}`, { note: x.note || "" }]));
+  if (JSON.stringify([...next]) === JSON.stringify([...BM])) return;
+  BM.clear(); for (const [k, v] of next) BM.set(k, v);
+  bmStore(); BMP.clear();
+  if ($("#msgs") && S.msgs.length) drawMsgs();
+  if ($("#info")) redrawInfo();
+}
+function bmCopy(m) {   // was der Dienst aufhebt: die Nachricht so, wie die Suche sie liefert (echte ID, Chat daneben)
+  const x = { ...m, id: mid(m), chat: cid(m) };
+  for (const k of ["mid", "pending", "pendingFile", "pendingFwd", "progress", "typing", "options"]) delete x[k];
+  if (x.reply_to) x.reply_to = String(x.reply_to).split("~").pop();
+  return x;
+}
+async function toggleBm(m) {
+  const k = bmKey(m), had = BM.get(k);
+  if (had) BM.delete(k); else BM.set(k, { note: "" });
+  bmStore(); BMP.delete(S.id); drawMsgs(); buzz(10);
+  const path = `/bookmarks/${encodeURIComponent(cid(m))}/${encodeURIComponent(mid(m))}`;
+  try {
+    if (had) { await api(path, { method: "DELETE" }); toast("Nicht mehr gemerkt", () => toggleBm(m)); }
+    else { await api(path, { method: "PUT", body: JSON.stringify({ msg: bmCopy(m) }) }); toast("Gemerkt – tippen für eine Notiz", () => bmNote(m)); }
+  } catch (e) {
+    if (had) BM.set(k, had); else BM.delete(k);
+    bmStore(); drawMsgs(); toast(`${had ? "Entfernen" : "Merken"} ging nicht: ${e.message}`);
+  }
+}
+function bmNote(m, done = null) {   // Notiz zur gemerkten Nachricht (z. B. „Arbeitszeiten“) – die Suche findet die Nachricht dann auch darüber
+  closeMenu();
+  const k = bmKey(m), old = BM.get(k)?.note || "";
+  const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
+  d.innerHTML = `<div class="ctx-back"></div><form class="sheet namesheet bmsheet"><b>Notiz zur Nachricht</b>
+    <p class="bmq">${esc((m.text || (m.files[0] ? (m.files[0].name || "Datei") : "Nachricht")).slice(0, 140))}</p>
+    <textarea maxlength="2000" rows="3" placeholder="z. B. Arbeitszeiten – darüber findest du sie in der Suche">${esc(old)}</textarea>
+    <div class="sure-btns">${old ? '<button class="btn ghost" data-n="del" type="button">Notiz löschen</button>' : ""}<button class="btn" type="submit">Speichern</button></div></form>`;
+  const ta = d.querySelector("textarea");
+  const save = async (note) => {
+    closeMenu();
+    const before = BM.get(k);
+    BM.set(k, { note }); bmStore(); BMP.delete(S.id);
+    try {
+      await api(`/bookmarks/${encodeURIComponent(cid(m))}/${encodeURIComponent(mid(m))}`, { method: "PUT", body: JSON.stringify(before ? { note } : { note, msg: bmCopy(m) }) });
+      toast(note ? "Notiz gespeichert" : "Notiz gelöscht");
+    } catch (e) { if (before) BM.set(k, before); else BM.delete(k); bmStore(); toast(`Notiz ging nicht: ${e.message}`); }
+    if ($("#msgs")) drawMsgs();
+    if ($("#info")) redrawInfo();
+    done?.();
+  };
+  d.querySelector("form").onsubmit = (e) => { e.preventDefault(); save(ta.value.trim()); };
+  d.querySelector("[data-n=del]")?.addEventListener("click", () => save(""));
+  d.querySelector(".ctx-back").onclick = closeMenu;
+  document.body.append(d); setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 60);
+}
+async function loadBmFull(c) {   // Info-Seite: die gemerkten Nachrichten dieses Chats mit Kopie
+  if (!c || !bmCount(c)) { BMP.delete(c?.id); return; }
+  try { BMP.set(c.id, (await api(`/chats/${encodeURIComponent(c.id)}/bookmarks`)).items || []); if ($("#info") && cur()?.id === c.id) redrawInfo(); } catch { /* ohne Vorschau */ }
+}
+function fitTxt(ta) { ta.style.height = "auto"; if (ta.value) ta.style.height = `${Math.min(ta.scrollHeight, 140)}px`; }
 let UNTIS = (() => { try { return { on: false, items: [], teachers: [], ...JSON.parse(localStorage.getItem("chats-untis") || "{}") }; } catch { return { on: false, items: [], teachers: [] }; } })();
 const isUntis = (id) => String(id || "").startsWith("untis:");
 const saveUntis = () => { try { localStorage.setItem("chats-untis", JSON.stringify(UNTIS)); } catch { /* egal */ } };
@@ -446,6 +575,24 @@ function localFind(q) {
   for (const g of MERGES) if (hit(`${g.name || ""} ${g.chats.map((c) => c.title).join(" ")}`)) g.chats.forEach((c) => ids.add(c.id));
   for (const c of [...DIR.values(), ...S.chats]) if (hit(`${c.title} ${netName(c.network)}`)) ids.add(c.id);
   return [...ids].map((id) => S.chats.find((x) => x.id === id) || DIR.get(id)).filter(Boolean).sort((a, b) => (b.at || "").localeCompare(a.at || "")).slice(0, 60);
+}
+const dupKey = (c) => `${norm(c.title || "").replace(/[\u2066-\u2069\s]/g, "")}|${String(c.network || "").toLowerCase().split("|")[0].split(".")[0]}`;
+// Tote Chats: Was das Gerät sich gemerkt hat, Beeper aber nicht mehr kennt (gelöscht, Konto neu verbunden), fliegt aus dem
+// Verzeichnis – sonst steht es bei der Suche doppelt da und lässt sich nicht öffnen. Pro Chat höchstens einmal je Sitzung gefragt.
+const ALIVE = new Set();
+async function dropDead(ids) {
+  ids = ids.filter((id) => id && !ALIVE.has(id) && !isGrp(id) && !isIda(id) && !isUntis(id) && !PINS.some((p) => p.id === id)).slice(0, 100);
+  if (!ids.length) return;
+  ids.forEach((id) => ALIVE.add(id));
+  let gone = [];
+  try { gone = (await api("/chats/alive", { method: "POST", body: JSON.stringify({ ids }) })).gone || []; } catch { ids.forEach((id) => ALIVE.delete(id)); return; }
+  if (!gone.length) return;
+  const g = new Set(gone);
+  gone.forEach((id) => DIR.delete(id));
+  try { localStorage.setItem(DIR_KEY, JSON.stringify([...DIR.values()])); } catch { /* egal */ }
+  for (const [k, v] of SQ) SQ.set(k, { ...v, items: v.items.filter((c) => !g.has(c.id)) });
+  const n = S.chats.length; S.chats = S.chats.filter((c) => !g.has(c.id));
+  if (S.chats.length !== n) drawList();
 }
 // Zuletzt geladene Startseite: beim Öffnen der App sofort da, Frisches kommt gleich danach
 const LIST_KEY = "chats-list";
@@ -581,6 +728,7 @@ async function openInfo() {
   const draw = (d) => { if (el.isConnected) el.innerHTML = infoHtml(c, d); };
   const hit = ABOUT.get(c.id);
   draw(hit?.d || null);
+  loadBmFull(c);
   if (hit && Date.now() - hit.t < 60000) return;
   try { const d = await api(`/chats/${encodeURIComponent(c.id)}/about`); ABOUT.set(c.id, { t: Date.now(), d }); draw(d); }
   catch (e) { if (!hit) draw({ error: e.message }); }
@@ -608,6 +756,7 @@ function infoHtml(c, d) {
         <button data-i="pin"><span class="ms">push_pin</span>${pinned ? "Gelöst" : "Anpinnen"}</button>
         <button data-i="search"><span class="ms">search</span>Suchen</button>
         ${phone ? `<a href="tel:${esc(phone.replace(/[^\d+]/g, ""))}"><span class="ms">call</span>Anrufen</a>` : ""}
+        ${ida || untis ? "" : (c.merged || [c]).filter((x) => canOpenApp(netKey(x.network))).map((x) => `<button data-i="openapp" data-chat="${esc(x.id)}"><span class="ms">open_in_new</span>${esc(NET_NAME[netKey(x.network)] || "App")}</button>`).join("")}
         ${ida && one?.ida_url ? `<a href="${esc(one.ida_url)}" target="_blank" rel="noopener"><span class="ms">open_in_new</span>IDA</a>` : ""}
         ${untis && untisCh?.web_url ? `<a href="${esc(untisCh.web_url)}" target="_blank" rel="noopener"><span class="ms">open_in_new</span>WebUntis</a>` : ""}
       </div></div>
@@ -624,6 +773,7 @@ function infoHtml(c, d) {
     ${media.length || nLinks || nFiles ? `<div class="icard"><div class="ich"><small>Medien, Links und Dateien</small><small>${media.length} · ${nLinks} · ${nFiles}</small></div>
       ${media.length ? `<div class="igrid">${media.slice(0, 9).map((f) => `<button class="ithumb" data-i="media" data-src="${esc(f.src || "")}" data-kind="${f.kind}">${f.kind === "image" ? `<img loading="lazy" alt="" src="${mediaUrl(f)}">` : f.poster ? `<img loading="lazy" alt="" src="${mediaUrl({ src: f.poster })}">` : ""}${f.kind === "video" ? '<span class="ms">play_circle</span>' : ""}</button>`).join("")}</div>` : ""}
       <p class="ihint">Aus den geladenen Nachrichten</p></div>` : ""}
+    ${bmCard(c)}
     ${c.merged ? `<div class="icard"><small>Zusammengeführte Chats</small>${c.merged.map((x) => { const a = chats.find((y) => y.id === x.id), p = other(a);
         return `<div class="iperson">${netAv(x, true)}<span class="it"><b>${esc(clean(x.title))}</b><small>${esc([netName(x.network), a?.untis && (a.subjects || []).join(", "), p?.phone, p?.username && "@" + p.username].filter(Boolean).join(" · "))}</small></span></div>`; }).join("")}
       ${row("tune", "Name, Profilbild, Standard", "", 'data-i="gset"')}</div>` : ""}
@@ -642,6 +792,18 @@ function infoHtml(c, d) {
       ${!ida ? row("call_merge", "Mit anderem Chat zusammenführen", "", 'data-i="merge"') : ""}
       ${c.merged ? `<button class="irow danger" data-i="split"><span class="ms">call_split</span><span class="it"><b>Zusammenführung aufheben</b></span></button>` : ""}
     </div>
+  </div>`;
+}
+function bmLine(m) {   // eine Zeile für gemerkte Nachrichten (Info-Seite, Suche): Text oder Art der Datei
+  const f = m.files?.[0];
+  return m.text ? esc(m.text.length > 160 ? `${m.text.slice(0, 160)}…` : m.text) : f ? `<i>${f.kind === "image" ? "📷 Foto" : f.kind === "video" ? "🎥 Video" : f.kind === "audio" ? "🎤 Sprachnachricht" : `📎 ${esc(f.name || "Datei")}`}</i>` : "<i>Nachricht</i>";
+}
+function bmCard(c) {
+  const n = bmCount(c); if (!n) return "";
+  const items = (BMP.get(c.id) || []).slice(0, 3);
+  return `<div class="icard"><div class="ich"><small>Gemerkte Nachrichten</small><small>${n}</small></div>
+    ${items.map((m, i) => `<button class="shit bmrow" data-i="bm-hit" data-k="${i}"><span class="it"><b>${m.mine ? "Du" : esc(clean(m.sender) || clean(c.title || ""))}<small>${m.at ? `${fmtShort.format(new Date(m.at))} ${fmtTime.format(new Date(m.at))}` : ""}</small></b><span class="stx">${bmLine(m)}</span>${m.bookmark?.note ? `<span class="snote"><span class="ms">sticky_note_2</span>${esc(m.bookmark.note)}</span>` : ""}</span></button>`).join("")}
+    ${(() => { const r = (icon, main, small, attrs) => `<button class="irow" ${attrs}><span class="ms">${icon}</span><span class="it"><b>${main}</b>${small ? `<small>${small}</small>` : ""}</span></button>`; return r("bookmarks", n > items.length ? `Alle ${n} ansehen` : "In der Suche öffnen", "Suchen und filtern, auch nach Notizen", 'data-i="bm-all"'); })()}
   </div>`;
 }
 function refreshAv(id) {
@@ -674,6 +836,9 @@ document.addEventListener("click", (e) => {
   if (a === "close" || a === "chat") return closeInfo();
   if (a === "pin") { togglePin(c); setTimeout(() => { const el = $("#info"); if (el) el.innerHTML = infoHtml(cur(), ABOUT.get(c.id)?.d); }, 50); return; }
   if (a === "search") return openSearch();
+  if (a === "bm-all") return openSearch({ bm: true });
+  if (a === "bm-hit") return openHit((BMP.get(c.id) || [])[+e.target.closest("[data-k]").dataset.k], e.target.closest("[data-k]"));
+  if (a === "openapp") return openApp(e.target.closest("[data-chat]")?.dataset.chat, true);
   if (a === "av-up") return uploadIdaAvatar();
   if (a === "av-del") return deleteIdaAvatar();
   if (a === "media") { const t = e.target.closest("[data-src]"); if (t.dataset.kind === "image") return gallery(t.dataset.src); closeInfo(); const el = [...document.querySelectorAll("#msgs .vid")].find((v) => v.dataset.src === t.dataset.src); el?.scrollIntoView({ block: "center" }); return; }
@@ -697,18 +862,18 @@ function closeSrch() {
   if (readSrch()) { if (history.state?.srch) history.back(); else history.replaceState(history.state, "", $("#info") ? `${urlFor(S.id)}/info` : urlFor(S.id)); }
   dropSrch();
 }
-const SR = { q: "", media: "", day: "", only: "", items: [], next: "", busy: false, seq: 0 };
+const SR = { q: "", media: "", day: "", only: "", bm: false, items: [], next: "", busy: false, seq: 0 };
 const SR_KINDS = [["", "Alles", "chat"], ["image", "Fotos", "image"], ["video", "Videos", "movie"], ["link", "Links", "link"], ["file", "Dateien", "description"]];
-function openSearch() {
+function openSearch({ bm = false } = {}) {
   const c = cur(); if (!c || $("#srch")) return;
-  Object.assign(SR, { q: "", media: "", day: "", only: "", items: [], next: "", busy: false });
+  Object.assign(SR, { q: "", media: "", day: "", only: "", bm, items: [], next: "", busy: false });
   const el = document.createElement("div");
   el.className = "info srch"; el.id = "srch";
   const nets = c.merged ? `<div class="schips">${[{ id: "", network: "" }, ...c.merged].map((x) => `<button class="chip ${x.id === "" ? "on" : ""}" data-only="${esc(x.id)}"${x.id ? ` data-net="${netKey(x.network)}"` : ""}>${x.id ? esc(netName(x.network)) : "Alle Apps"}</button>`).join("")}</div>` : "";
   el.innerHTML = `<div class="ihead"><button class="icon-btn" data-s="close" aria-label="Zurück"><span class="ms">arrow_back</span></button>
       <label class="sfield"><span class="ms">search</span><input id="sq" type="search" placeholder="In ${esc(clean(c.title || "Chat"))} suchen" enterkeyhint="search" autocomplete="off"></label></div>
     <div class="sfilters"><div class="schips">${SR_KINDS.map(([k, t, ic]) => `<button class="chip ${k === "" ? "on" : ""}" data-kind="${k}"><span class="ms">${ic}</span>${t}</button>`).join("")}</div>${nets}
-      <div class="schips"><label class="chip sday"><span class="ms">calendar_today</span><span id="sdayt">Datum</span><input id="sday" type="date" max="${new Date().toLocaleDateString("sv")}"></label>
+      <div class="schips"><button class="chip ${bm ? "on" : ""}" data-s="bm"><span class="ms">bookmark</span>Gemerkt</button><label class="chip sday"><span class="ms">calendar_today</span><span id="sdayt">Datum</span><input id="sday" type="date" max="${new Date().toLocaleDateString("sv")}"></label>
       <button class="chip" data-s="noday" hidden><span class="ms">close</span>Tag entfernen</button></div></div>
     <div class="ibody" id="sres"><div class="empty sempty"><span class="ms">manage_search</span>Suchbegriff eingeben, Medienart oder Tag wählen</div></div>`;
   $("#conv").append(el);
@@ -726,10 +891,12 @@ function openSearch() {
     if (o) { SR.only = o.dataset.only; el.querySelectorAll("[data-only]").forEach((b) => b.classList.toggle("on", b === o)); return runSearch(); }
     if (a === "close") return closeSrch();
     if (a === "noday") { SR.day = ""; el.querySelector("#sday").value = ""; return runSearch(); }
+    if (a === "bm") { SR.bm = !SR.bm; e.target.closest("[data-s=bm]").classList.toggle("on", SR.bm); return runSearch(); }
     if (a === "more") return runSearch(true);
     const hit = e.target.closest("[data-hit]"); if (hit) return openHit(SR.items[+hit.dataset.hit], hit);
   });
-  if (matchMedia("(pointer: fine)").matches) q.focus();
+  if (bm) runSearch();
+  else if (matchMedia("(pointer: fine)").matches) q.focus();
 }
 async function runSearch(more = false) {
   const el = $("#srch"), c = cur(); if (!el || !c) return;
@@ -737,13 +904,14 @@ async function runSearch(more = false) {
   el.querySelector("#sdayt").textContent = dl ? fmtShort.format(dl) + (dl.getFullYear() !== new Date().getFullYear() ? `.${dl.getFullYear()}` : "") : "Datum";
   el.querySelector(".sday").classList.toggle("on", !!dl);
   el.querySelector("[data-s=noday]").hidden = !dl;
-  if (!SR.q && !SR.media && !dl) { SR.items = []; SR.next = ""; return drawSearch(); }
+  if (!SR.q && !SR.media && !dl && !SR.bm) { SR.items = []; SR.next = ""; return drawSearch(); }
   const seq = ++SR.seq;
   const p = new URLSearchParams();
   if (SR.q) p.set("q", SR.q);
   if (SR.media) p.set("media", SR.media);
   if (dl) { p.set("start", new Date(dl.getTime() - 1).toISOString()); p.set("end", new Date(dl.getTime() + 864e5).toISOString()); }
   if (SR.only) p.set("only", SR.only);
+  if (SR.bm) p.set("bm", "1");
   if (more && SR.next) p.set("cursor", SR.next);
   SR.busy = true; if (!more) { SR.items = []; drawSearch(); }
   try {
@@ -756,7 +924,8 @@ async function runSearch(more = false) {
 function drawSearch(err = "") {
   const box = $("#sres"); if (!box) return;
   if (err) { box.innerHTML = `<div class="empty"><span class="ms">cloud_off</span>${esc(err)}</div>`; return; }
-  if (!SR.items.length) { box.innerHTML = SR.busy ? '<div class="skel"></div><div class="skel"></div>' : `<div class="empty sempty"><span class="ms">${SR.q || SR.media || SR.day ? "search_off" : "manage_search"}</span>${SR.q || SR.media || SR.day ? "Nichts gefunden" : "Suchbegriff eingeben, Medienart oder Tag wählen"}</div>`; return; }
+  const any = SR.q || SR.media || SR.day || SR.bm;
+  if (!SR.items.length) { box.innerHTML = SR.busy ? '<div class="skel"></div><div class="skel"></div>' : `<div class="empty sempty"><span class="ms">${any ? (SR.bm && !SR.q && !SR.media && !SR.day ? "bookmark" : "search_off") : "manage_search"}</span>${any ? (SR.bm && !SR.q && !SR.media && !SR.day ? "Noch nichts gemerkt – lange auf eine Nachricht drücken und „Merken“ wählen" : "Nichts gefunden") : "Suchbegriff eingeben, Medienart oder Tag wählen"}</div>`; return; }
   const c = cur(), netOf = (m) => c?.merged ? netKey((c.merged.find((x) => x.id === m.chat) || {}).network) : null;
   const visual = SR.media === "image" || SR.media === "video";
   const hl = (t) => { let h = esc(t.length > 220 ? `${t.slice(0, 220)}…` : t); for (const w of SR.q.split(/\s+/).filter((x) => x.length > 1)) h = h.replace(new RegExp(`(${esc(w).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`, "gi"), "<mark>$1</mark>"); return h; };
@@ -769,9 +938,10 @@ function drawSearch(err = "") {
     html = SR.items.map((m, i) => {
       const day = m.at ? (new Date(m.at).getFullYear() === new Date().getFullYear() ? fmtDay : fmtDayY).format(new Date(m.at)) : "", head = day !== last ? `<div class="sday-h">${esc(day)}</div>` : ""; last = day;
       const f = m.files[0], net = netOf(m);
+      const note = m.bookmark?.note || (isBm(m) ? BM.get(bmKey(m))?.note : "");
       const what = m.text ? hl(m.text) : f ? `<i>${f.kind === "image" ? "📷 Foto" : f.kind === "video" ? "🎥 Video" : f.kind === "audio" ? "🎤 Sprachnachricht" : `📎 ${esc(f.name || "Datei")}`}</i>` : "<i>Nachricht</i>";
       const thumb = f && (f.kind === "image" || f.poster) ? `<img class="sthumb" loading="lazy" alt="" src="${mediaUrl(f.kind === "image" ? f : { src: f.poster })}">` : "";
-      return `${head}<button class="shit" data-hit="${i}"${net !== null ? ` data-net="${net}"` : ""}><span class="it"><b>${m.mine ? "Du" : esc(clean(m.sender) || clean(c?.title || ""))}${net ? ` <span class="snet">${esc(netName((c.merged.find((x) => x.id === m.chat) || {}).network))}</span>` : ""}<small>${m.at ? fmtTime.format(new Date(m.at)) : ""}</small></b><span class="stx">${what}</span></span>${thumb}</button>`;
+      return `${head}<button class="shit" data-hit="${i}"${net !== null ? ` data-net="${net}"` : ""}><span class="it"><b>${m.mine ? "Du" : esc(clean(m.sender) || clean(c?.title || ""))}${net ? ` <span class="snet">${esc(netName((c.merged.find((x) => x.id === m.chat) || {}).network))}</span>` : ""}<small>${m.at ? fmtTime.format(new Date(m.at)) : ""}</small></b><span class="stx">${what}</span>${note ? `<span class="snote"><span class="ms">sticky_note_2</span>${hl(note)}</span>` : m.bookmark || isBm(m) ? '<span class="snote"><span class="ms">bookmark</span>Gemerkt</span>' : ""}</span>${thumb}</button>`;
     }).join("");
   }
   box.innerHTML = html + (SR.next ? `<button class="btn smore" data-s="more">${SR.busy ? "Lädt …" : "Mehr laden"}</button>` : "");
@@ -850,10 +1020,17 @@ $("#list").addEventListener("contextmenu", (e) => {
   const c = rowChat(r.dataset.id); if (c && !$("#ctx")) rowMenu(c);
 });
 function lastLine(c) {   // "Du: …" / in Gruppen "Name: …" / sonst nur der Text; ohne Text ein Hinweis aufs Netzwerk
+  const dt = c.id !== S.id && draftOf(c.id);   // Entwurf (wie bei WhatsApp), außer im gerade offenen Chat
+  if (dt) return `<b class="drft">Entwurf: </b>${esc(clean(dt).replace(/\s+/g, " ").slice(0, 120))}`;
   const l = c.last;
   if (!l) return `<i>${esc(c.merged ? c.merged.map((x) => netName(x.network)).join(" · ") : netName(c.network))}</i>`;
+  if (!l.text && l.kind === "reaction") {   // „Du hast auf „Hi“ mit 👍 reagiert“
+    const to = l.to ? ` auf „${esc(clean(l.to))}“` : "", emo = l.emoji ? ` mit ${esc(l.emoji)}` : "";
+    const who = l.mine ? "Du hast" : l.sender ? `${esc(clean(l.sender))} hat` : "Hat";
+    return `<i>${who}${to}${emo} reagiert</i>`;
+  }
   const who = l.mine ? "Du: " : l.sender ? `${clean(l.sender)}: ` : "";
-  return `${who ? `<b>${esc(who)}</b>` : ""}${l.text ? esc(clean(l.text)) : "<i>Anhang</i>"}`;
+  return `${who ? `<b>${esc(who)}</b>` : ""}${l.text ? esc(clean(l.text)) : `<i>${esc(l.kind || "Anhang")}</i>`}`;
 }
 const moreObs = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) { moreObs.disconnect(); loadChats({ more: true }); } }, { root: $("#list"), rootMargin: "0px 0px 400px 0px" });
 function drawList() {
@@ -1005,6 +1182,41 @@ function target() {
 }
 const NET_NAME = { snapchat: "Snapchat", instagram: "Instagram", whatsapp: "WhatsApp", signal: "Signal", telegram: "Telegram", discord: "Discord", messenger: "Messenger",
   ida: "Ida", untis: "WebUntis", gmessages: "SMS", googlechat: "Google Chat", slack: "Slack", linkedin: "LinkedIn", x: "X", imessage: "iMessage" };
+// „In App öffnen“: die echte App (WhatsApp, Instagram …), wenn möglich gleich im Chat bzw. Profil der Person.
+// Am Handy als intent:// mit Paketname – das öffnet genau diese App (geht ohne Antippen-Geste, also auch nach dem Laden der Kontaktinfo);
+// klappt der Link nicht, startet die App-Hülle die App einfach so (Links.kt). Am PC die Webseite bzw. Web-Version.
+const ANDROID = /Android/i.test(navigator.userAgent);
+const APP_PKG = { whatsapp: "com.whatsapp", signal: "org.thoughtcrime.securesms", instagram: "com.instagram.android", telegram: "org.telegram.messenger",
+  snapchat: "com.snapchat.android", messenger: "com.facebook.orca", discord: "com.discord", gmessages: "com.google.android.apps.messaging",
+  googlechat: "com.google.android.apps.dynamite", slack: "com.Slack", linkedin: "com.linkedin.android", x: "com.twitter.android" };
+const APP_WEB = { whatsapp: "https://web.whatsapp.com/", signal: "https://signal.org/download/", instagram: "https://www.instagram.com/direct/inbox/",
+  telegram: "https://web.telegram.org/", snapchat: "https://web.snapchat.com/", messenger: "https://www.messenger.com/", discord: "https://discord.com/channels/@me",
+  gmessages: "https://messages.google.com/web/", googlechat: "https://chat.google.com/", slack: "https://app.slack.com/", linkedin: "https://www.linkedin.com/messaging/", x: "https://x.com/messages" };
+function appUrl(net, p, profile = false) {
+  const tel = (p?.phone || "").replace(/\D/g, ""), u = encodeURIComponent((p?.username || "").replace(/^@/, ""));
+  const deep = net === "whatsapp" && tel ? `https://wa.me/${tel}` : net === "signal" && tel ? `https://signal.me/#p/+${tel}`
+    : net === "instagram" && u ? (profile ? `https://www.instagram.com/${u}/` : `https://ig.me/m/${u}`) : net === "telegram" && u ? `https://t.me/${u}`
+    : net === "snapchat" && u ? `https://www.snapchat.com/add/${u}` : net === "messenger" && u ? `https://m.me/${u}` : net === "x" && u ? `https://x.com/${u}` : "";
+  const web = deep || APP_WEB[net] || "", pkg = APP_PKG[net];
+  if (!ANDROID || !pkg) return web;
+  const fb = web ? `S.browser_fallback_url=${encodeURIComponent(web)};` : "";
+  return deep ? `intent://${deep.slice(8)}#Intent;scheme=https;package=${pkg};${fb}end` : `intent://open#Intent;scheme=idaopen;package=${pkg};${fb}end`;
+}
+const canOpenApp = (net) => !!(APP_PKG[net] || APP_WEB[net]);
+async function openApp(chatId, profile = false) {
+  const c = cur(), id = chatId || S.id;
+  const net = netKey((c?.merged ? c.merged.find((x) => x.id === id) : c)?.network);
+  let p = null;
+  if (c && c.type !== "group" && !isIda(id) && !isUntis(id)) {
+    let d = ABOUT.get(c.id)?.d;
+    if (!d) try { d = await api(`/chats/${encodeURIComponent(c.id)}/about`); ABOUT.set(c.id, { t: Date.now(), d }); } catch { /* ohne Kontakt: dann nur die App */ }
+    const one = (d?.chats || []).find((x) => x.id === id) || d?.chats?.[0];
+    p = (one?.people || []).find((x) => !x.self && !x.bot) || null;
+  }
+  const url = appUrl(net, p, profile);
+  if (!url) return toast?.("Für diese App gibt es keinen Link");
+  if (url.startsWith("intent:")) location.href = url; else window.open(url, "_blank", "noopener");
+}
 const netName = (n) => [...new Set(String(n || "").split("|").map((p) => NET_NAME[netKey(p)] || p || "Chat"))].join(" + ");
 // Kleine Logos der Apps fürs Abzeichen (eigene vereinfachte Zeichnungen, Farbe kommt aus [data-net] in app.css)
 const BUBBLE = "M12 3a9 9 0 0 0-7.8 13.5L3 21l4.6-1.2A9 9 0 1 0 12 3z";
@@ -1175,7 +1387,8 @@ async function openChat() {
     <div class="dock" id="dock">${readBar(cur())}<div class="fixbar float" id="fixbar" hidden></div><div class="replybar float" id="replybar" hidden></div><form class="composer" id="form">
     <button class="icon-btn attach" id="attachBtn" type="button" aria-label="Anhängen" title="Foto, Video oder Datei"><span class="ms">add</span></button>
     <div class="inwrap"><button class="tochip" id="toBtn" type="button" aria-label="Senden an …" hidden></button>
-    <textarea id="txt" rows="1" placeholder="Nachricht" enterkeyhint="send"></textarea></div>
+    <textarea id="txt" rows="1" placeholder="Nachricht" enterkeyhint="send"></textarea>
+    <button class="aibtn" id="aiBtn" type="button" aria-label="Mit KI umschreiben" title="Mit KI umschreiben" hidden><span class="ms">auto_awesome</span></button></div>
     <button class="send mic" id="sendBtn" type="submit" aria-label="Sprachnachricht aufnehmen"><span class="ms">mic</span></button></form>
     <div class="recbar" id="recbar" hidden><button class="icon-btn" type="button" data-rec="cancel" aria-label="Verwerfen"><span class="ms">delete</span></button>
       <span class="recdot"></span><span class="rectime" id="rectime">0:00</span><div class="recwave" id="recwave"></div>
@@ -1185,7 +1398,8 @@ async function openChat() {
   const ro = new ResizeObserver(() => { const cv = $("#conv"), d = $("#dock"); if (cv && d) { cv.style.setProperty("--dockh", `${d.offsetHeight}px`); const b = $("#msgs"); if (b && atBottom) b.scrollTop = b.scrollHeight; } });
   ro.observe($("#dock"));
   const ta = $("#txt");
-  ta.addEventListener("input", () => { ta.style.height = "auto"; ta.style.height = `${Math.min(ta.scrollHeight, 140)}px`; sendMode(); fixLater(); mentionPick(); });
+  ta.addEventListener("input", () => { ta.style.height = "auto"; ta.style.height = `${Math.min(ta.scrollHeight, 140)}px`; sendMode(); fixLater(); mentionPick(); if (!S.edit) setDraft(S.id, ta.value); });
+  { const dt = draftOf(S.id); if (dt) { ta.value = dt; requestAnimationFrame(() => fitTxt(ta)); } }   // Entwurf wieder da
   ta.addEventListener("paste", (e) => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); pickFiles(f); } });
   $("#fixbar").addEventListener("click", (e) => {
     const t = S.fix?.text; if (!t) return;
@@ -1193,8 +1407,9 @@ async function openChat() {
     ta.value = t; ta.dispatchEvent(new Event("input")); hideFix(); ta.focus();   // Text antippen: Vorschlag ins Feld übernehmen
   });
   $("#attachBtn").onclick = attachMenu;
+  $("#aiBtn").onclick = aiSheet;
   if (ownChat(S.id)) { ta.placeholder = isIda(S.id) ? "Nachricht an Ida" : `Nachricht an ${clean(cur()?.title || "")} (WebUntis)`; sendMode(); }
-  $("#toBtn").onclick = toMenu; toChip();
+  $("#toBtn").onclick = toMenu; toChip(); sendMode();
   $("#recbar").addEventListener("click", (e) => { const a = e.target.closest("[data-rec]")?.dataset.rec; if (a) recAction(a); });
   const conv = $("#conv");
   conv.ondragover = (e) => { if (e.dataTransfer?.types?.includes("Files")) { e.preventDefault(); conv.classList.add("drop"); } };
@@ -1242,17 +1457,21 @@ async function loadMsgs({ first = false, quiet = false, older = false } = {}) {
     const d = await (PRE.get(pk) || api(`/chats/${encodeURIComponent(id)}/messages${pk ? `?cursor=${encodeURIComponent(S.oldest)}&direction=before` : ""}`));
     if (pk) PRE.delete(pk);
     if (id !== S.id || seq !== S.seq) return;
+    let refit = false;
+    if (!older) { const n = S.msgs.length; S.msgs = fitMsgs(S.msgs, grpMode(id, d.items)); if ((refit = S.msgs.length < n)) { S.oldest = null; S.more = d.more; } }   // gerade zusammengeführt oder aufgehoben
     // Liegen aus dem Speicher schon ältere Nachrichten vor als die neueste Seite, bleibt deren Stand für "Ältere laden"
     const keepOld = !older && S.oldest && deeper(S.msgs, d.items);
     const box = $("#msgs"), atEnd = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 120;
     const keep = new Map(S.msgs.map((m) => [m.id, m]));
     for (const m of d.items) keep.set(m.id, m);
+    for (const m of OUTBOX) if (m.chatId === S.id && !m.cancelled) keep.set(m.id, m);   // nach Chatwechsel wieder da
     const sig = (l) => l.map((m) => `${m.id}|${m.text}|${m.edited ? 1 : 0}${(m.prev || []).length}|${(m.read_by || []).length}|${(m.reactions || []).map((r) => r.key + r.n).join()}|${m.deleted}${m.was ? 1 : 0}|${m.pending ? 1 : 0}|${(m.options || []).join(",")}`).join(";");
-    const before = sig(S.msgs);
+    const before = refit ? "" : sig(S.msgs);   // Speicher passte nicht: auf jeden Fall neu zeichnen
     const landed = (m) => m.pendingFile ? m.sentAt && d.items.some((x) => x.mine && x.files.length && Date.parse(x.at) >= Date.parse(m.at) - 10000)
       : m.pendingFwd ? d.items.some((x) => x.mine && x.ida_kind === "forward" && Date.parse(x.at) >= Date.parse(m.at) - 15000)
-      : d.items.some((x) => x.mine && x.text === m.text);
+      : m.sentAt && d.items.some((x) => x.mine && x.text === m.text);
     const stale = staleTest(d.items, older);
+    for (const m of OUTBOX.filter((m) => m.sentAt && (landed(m) || Date.now() - m.sentAt > 60000))) unhold(m);
     S.msgs = [...keep.values()].filter((m) => !stale(m) && (!m.pending || !landed(m)) && (!m.typing || got.has(m.id))).sort((a, b) => (a.at || "").localeCompare(b.at || ""));
     if (!keepOld) { S.more = d.more; S.oldest = d.oldest; }
     cacheMsgs();
@@ -1286,11 +1505,12 @@ function fileHtml(f, clips = null) {
     return `<img class="pic ${f.sticker ? "stk" : ""}" loading="lazy" data-a="zoom" data-src="${src}" alt="${esc(f.name || "Bild")}"${r} src="${mediaUrl(f)}">`;
   }
   if (f.kind === "audio") {
-    const t = f.transcript || S.voice[f.src], open = S.vopen[f.src] ?? (PREFS.stt_auto && !!t), busy = !t && S.vbusy[f.src];   // bei „Automatisch umwandeln“ steht der Text gleich da, bis man ihn zuklappt
-    return `<div class="voice" data-src="${src}" data-mime="${esc(f.mime)}" data-dur="${f.duration || 0}"><button class="play" data-a="play" aria-label="Abspielen"><span class="ms">play_arrow</span></button>
-      <div class="wave" role="slider" aria-label="Position in der Sprachnachricht" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">${bars(f.src).map((h) => `<i style="height:${h.toFixed(0)}%"></i>`).join("")}<b class="knob"></b></div>
-      <span class="dur">${f.duration ? mmss(f.duration) : ""}</span><button class="spd" data-a="speed" aria-label="Tempo">1×</button>
-      <button class="vtbtn ${t ? "has" : ""} ${busy ? "busy" : ""}" data-a="vtext" data-src="${src}" aria-label="Als Text" title="Als Text anzeigen"${busy ? " disabled" : ""}><span class="ms">${busy ? "progress_activity" : "notes"}</span></button></div>${open && t ? `<div class="vtext">${esc(t)}</div>` : busy ? `<div class="vtext vwait"><span class="ms" aria-hidden="true">progress_activity</span>${PREFS.stt_local ? "Wird lokal umgewandelt – kann etwa eine Minute dauern …" : "Wird umgewandelt …"}</div>` : ""}`;
+    const t = f.transcript || S.voice[f.src], busy = !t && (S.vbusy[f.src] || f.busy), open = S.vopen[f.src] ?? ((PREFS.stt_auto || f.busy) && !!t);   // f.busy: der Dienst rechnet noch (auch nach Verlassen des Chats oder Neustart)   // bei „Automatisch umwandeln“ steht der Text gleich da, bis man ihn zuklappt
+    const vs = vState(f.src, f.duration || 0), bs = bars(f.src);   // Zustand gleich mitzeichnen: beim Neuzeichnen springt und blinkt nichts
+    return `<div class="voice ${vs.cls}" data-src="${src}" data-mime="${esc(f.mime)}" data-dur="${f.duration || 0}"><button class="play" data-a="play" aria-label="${vs.playing ? "Pause" : "Abspielen"}"><span class="ms">${vs.playing ? "pause" : "play_arrow"}</span></button>
+      <div class="wave" role="slider" aria-label="Position in der Sprachnachricht" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(vs.p * 100)}">${bs.map((h, i) => `<i${barOn(i, bs.length, vs.p) ? ' class="on"' : ""} style="height:${h.toFixed(0)}%"></i>`).join("")}<b class="knob" style="left:${(vs.p * 100).toFixed(2)}%"></b></div>
+      <span class="dur">${vs.time}</span><button class="spd" data-a="speed" aria-label="Tempo">${speedTxt()}</button>
+      <button class="vtbtn ${t ? "has" : ""} ${busy ? "busy" : ""}" data-a="vtext" data-src="${src}" aria-label="Als Text" title="Als Text anzeigen"${busy ? " disabled" : ""}><span class="ms">${busy ? "progress_activity" : "notes"}</span></button></div>${open && t ? `<div class="vtext">${esc(t)}</div>` : busy ? `<div class="vtext vwait"><span class="ms" aria-hidden="true">progress_activity</span>${!PREFS.stt_cf && PREFS.stt_local ? "Wird lokal umgewandelt – kann etwa eine Minute dauern …" : "Wird umgewandelt …"}</div>` : ""}`;
   }
   if (f.kind === "video") {
     const r = f.w && f.h ? ` style="aspect-ratio:${f.w}/${f.h}"` : "";
@@ -1326,8 +1546,8 @@ function replyHead(m, net = null) {   // net: im gemeinsamen Verlauf die Farbe d
 }
 function tmLine(m) {   // klein in der Blase: "bearbeitet", Häkchen – das Netzwerk zeigt die Farbe, die Uhrzeit kommt beim Wischen nach links
   const bits = m.edited && !m.deleted ? (m.prev?.length ? `<button class="edtog" data-a="edits" data-id="${esc(m.id)}">bearbeitet${S.openEdits?.has(m.id) ? " ▴" : " ▾"}</button>` : "bearbeitet") : "";
-  const t = ticks(m);
-  return bits || t ? `<span class="tm">${bits}${t}</span>` : "";
+  const t = ticks(m), bk = isBm(m) ? `<span class="ms bmk" title="${esc(BM.get(bmKey(m))?.note || "Gemerkt")}">bookmark</span>` : "";
+  return bits || t || bk ? `<span class="tm">${bk}${bits}${t}</span>` : "";
 }
 // Mehrere Bilder hintereinander (Album) als Stapel wie in Beeper: oben das erste, dahinter leicht verdreht die nächsten
 // Snapchat teilt Videos in ~10-Sekunden-Stücke: aufeinanderfolgende reine Videos vom selben Absender werden ein Video
@@ -1337,6 +1557,7 @@ const CLIPS = new Map();   // ID der ersten Nachricht → alle Stücke
 const msgNet = (m) => { const c = cur(); return netKey((c?.merged ? c.merged.find((x) => x.id === (m.chat || target())) : c)?.network); };
 const snapClip = (m) => PREFS.snap_join && vidOnly(m) && msgNet(m) === "snapchat";
 // Album: mehrere Bilder und/oder Videos hintereinander vom selben Absender
+const stkOnly = (m) => !!m && !m.deleted && !m.text && m.files.length > 0 && m.files.every((f) => f.kind === "image" && f.sticker);   // nur Sticker: ohne Blase, wie bei WhatsApp
 const picOnly = (m) => m && !m.deleted && !m.pending && !m.text && !m.reply_to && m.files.length && m.files.every((f) => (f.kind === "image" || f.kind === "video") && !f.sticker && f.src) && !snapClip(m);
 const ALBUMS = new Map();   // ID der ersten Nachricht → alle Dateien des Albums (für die Übersicht)
 const thumbOf = (f) => f.kind === "image" ? mediaUrl(f) : f.poster ? mediaUrl({ src: f.poster }) : "";
@@ -1454,7 +1675,14 @@ function bubble(m, tail = true, stack = null, head = true) {
     ? m.mine || !PREFS.snap_open ? `<span class="snapph"><span class="ms">${m.type === "VIDEO" ? "videocam" : "photo_camera"}</span>${m.mine ? "Snap gesendet" : `Neuer Snap${m.type === "VIDEO" ? " (Video)" : ""} – öffnen in Snapchat`}</span>`
       // fremder Snap: Antippen öffnet ihn in Beeper Desktop (über „gelesen“) – erst dann liefert Beeper das Bild, der Dienst sichert es
       : `<button type="button" class="snapph" data-a="snapopen"><span class="ms">${m.type === "VIDEO" ? "videocam" : "photo_camera"}</span>Neuer Snap${m.type === "VIDEO" ? " (Video)" : ""} – antippen zum Öffnen</button>` : "";
-  const body = snapPh ? snapPh : m.deleted ? `<span class="gone"><span class="ms">block</span>${m.mine ? "Du hast diese Nachricht gelöscht" : "Diese Nachricht wurde gelöscht"}</span>${was}` : m.text && !onlyLink ? `<span class="tx">${mentionHtml(autolink(esc(m.text)))}</span>${prevHtml}` : "";
+  // Umfrage: Beeper liefert nur die Frage (keine Antworten, keine Stimmen) – Karte mit Hinweis auf die App
+  const appN = NET_NAME[msgNet(m)] || "der App";
+  const openBtn = canOpenApp(msgNet(m)) ? `<button type="button" class="openapp" data-a="openapp" data-chat="${esc(m.chat || "")}"><span class="ms">open_in_new</span>In ${esc(appN)} öffnen</button>` : "";
+  const poll = !m.deleted && m.poll ? `<div class="poll"><span class="poll-h"><span class="ms">ballot</span>Umfrage</span><span class="poll-q">${mentionHtml(autolink(esc(m.text)))}</span><span class="poll-n">Kann hier nicht richtig angezeigt werden. Antworten und Abstimmen in ${esc(appN)}.</span>${openBtn}</div>` : "";
+  // Leer angekommen (Standort, Kontakt, neue Nachrichtenart …): wie bei WhatsApp Web ein Hinweis statt einer leeren Blase
+  const nodisp = !snapPh && !m.deleted && !m.pending && !m.pendingFile && !m.text && !m.files.length && !(m.links || []).length && !ownChat(S.id)
+    ? `<span class="nodisp-w"><span class="nodisp"><span class="ms">info</span>Diese Nachricht kann hier nicht angezeigt werden. Öffne ${esc(appN)}, um sie zu sehen.</span>${openBtn}</span>` : "";
+  const body = snapPh ? snapPh : poll ? poll : nodisp ? nodisp : m.deleted ? `<span class="gone"><span class="ms">block</span>${m.mine ? "Du hast diese Nachricht gelöscht" : "Diese Nachricht wurde gelöscht"}</span>${was}` : m.text && !onlyLink ? `<span class="tx">${mentionHtml(autolink(esc(m.text)))}</span>${prevHtml}` : "";
   const links = m.deleted ? "" : igOn ? igHtml(m, ig, igFile) : share ? lpHtml(prev.find((l) => lk(l.url) === lk(sole)) || { url: sole }, share) : prev.map((l) => lpHtml(l)).join("");
   const ikind = isIda(S.id) ? (m.ida_kind || (m.notice ? "notice" : "chat")) : "";
   const itag = ikind === "notice" ? `<span class="ikind-tag"><span class="ms">notifications</span>${esc(m.sender && m.sender !== "Ida" ? `Mitteilung · ${clean(m.sender)}` : "Mitteilung von Ida")}</span>`
@@ -1470,7 +1698,7 @@ function bubble(m, tail = true, stack = null, head = true) {
   const face = cur()?.type === "group" && !m.mine ? (tail ? avatar(clean(m.sender), cid(m), m.sender_id) : '<span class="av gap"></span>') : "";
   const prog = m.pendingFile ? `<div class="prog"><i style="width:${Math.round((m.progress || 0) * 100)}%"></i></div>` : "";
   const mc = cur()?.merged, net = mc ? netKey((mc.find((x) => x.id === (m.chat || target())) || {}).network) : null;
-  return `${name}${m.reply_to && !m.deleted ? replyHead(m, net) : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${m.reply_to && !m.deleted ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""}">${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${more}</div><span class="st">${m.at && !m.pending ? fmtTime.format(new Date(m.at)) : ""}</span></div>`;
+  return `${name}${m.reply_to && !m.deleted ? replyHead(m, net) : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${m.reply_to && !m.deleted ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""}">${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${undoBtn(m)}${more}</div><span class="st">${m.at && !m.pending ? fmtTime.format(new Date(m.at)) : ""}</span></div>`;
 }
 const NETS = [["ida", "ida"], ["untis", "untis"], ["snapchat", "snapchat"], ["instagram", "instagram"], ["whatsapp", "whatsapp"], ["signal", "signal"], ["telegram", "telegram"], ["discord", "discord"],
   ["messenger", "messenger"], ["facebook", "messenger"], ["gmessages", "gmessages"], ["google messages", "gmessages"], ["googlechat", "googlechat"], ["google chat", "googlechat"],
@@ -1579,7 +1807,9 @@ $("#conv").addEventListener("click", (e) => {
   if (a.dataset.a === "sched") return schedMenu(a.dataset.id);
   if (a.dataset.a === "older") return loadMsgs({ older: true });
   if (a.dataset.a === "snapopen") return openSnaps();
+  if (a.dataset.a === "openapp") return openApp(a.dataset.chat || null);
   if (a.dataset.a === "reply") return setReply(S.msgs.find((m) => m.id === a.dataset.id));
+  if (a.dataset.a === "undo") return OUTBOX.find((m) => m.id === a.dataset.id)?.abort?.();
   if (a.dataset.a === "ida-opt") {
     const m = bubbleMsg(a); if (m) m.options = [];
     return send(a.dataset.opt);
@@ -1614,24 +1844,36 @@ let cur$ = null, speed = 1;   // cur$ = Adresse der laufenden Nachricht
 const voiceEl = (src) => [...document.querySelectorAll(".voice")].find((v) => v.dataset.src === src);
 // Verschieben: Wellenbild antippen oder ziehen (wie in WhatsApp). Beim Ziehen zeigen Balken, Griff und Zeit die Stelle, losgelassen wird dorthin gesprungen –
 // läuft die Nachricht, spielt sie von dort weiter. Senkrechtes Wischen scrollt weiter den Chat (touch-action: pan-y), das bricht das Verschieben ab.
-const SCRUB = { v: null, id: 0, p: 0 };
-function paint() {   // Zustand der Player nach jedem Neuzeichnen und bei jedem Tick
+// SCRUB merkt sich die Adresse (nicht das Element): wird der Chat währenddessen neu gezeichnet, zieht man am neuen Player weiter.
+const SCRUB = { src: null, id: 0, p: 0 };
+const speedTxt = () => `${speed}×`.replace("1.5", "1,5");
+const barOn = (i, n, p) => p > 0 && (i + 0.5) / n <= p;   // Balken gilt als gespielt, sobald der Griff über seiner Mitte steht – Farbe und Strich passen zusammen
+function vState(src, dur) {   // {p, time, playing, cls} eines Players – für fileHtml (beim Zeichnen) und paint (bei jedem Tick)
+  const on = src === cur$, scrub = src === SCRUB.src, d = on && isFinite(audio.duration) && audio.duration > 0 ? audio.duration : +dur || 0;
+  const hold = SCRUB.hold?.src === src ? SCRUB.hold.p : null;
+  const t = on ? audio.currentTime || 0 : 0, p = scrub ? SCRUB.p : hold !== null ? hold : on && d ? Math.min(1, t / d) : 0, playing = on && !audio.paused && !audio.ended;
+  const time = d ? mmss(scrub || hold !== null ? p * d : on && t > 0 ? t : d) : on && t > 0 ? mmss(t) : "";
+  return { p, time, playing, cls: [playing && "playing", scrub && "scrub", p > 0 && "pos"].filter(Boolean).join(" ") };
+}
+function paint() {   // Zustand der Player bei jedem Tick (nur was sich ändert, damit nichts flackert)
   document.querySelectorAll(".voice").forEach((v) => {
-    const on = v.dataset.src === cur$, scrub = v === SCRUB.v, d = on && isFinite(audio.duration) ? audio.duration : +v.dataset.dur || 0;
-    const p = scrub ? SCRUB.p : on && d ? audio.currentTime / d : 0;
-    v.classList.toggle("playing", on && !audio.paused);
-    v.querySelector(".play .ms").textContent = on && !audio.paused ? "pause" : "play_arrow";
-    v.querySelectorAll(".wave i").forEach((b, i, all) => b.classList.toggle("on", i / all.length < p));
-    const kn = v.querySelector(".knob"); if (kn) kn.style.left = `${(p * 100).toFixed(1)}%`;
-    v.querySelector(".dur").textContent = d ? mmss(scrub ? p * d : on && audio.currentTime > 0 ? audio.currentTime : d) : "";
-    v.querySelector(".spd").textContent = `${speed}×`.replace("1.5", "1,5");
+    const s = vState(v.dataset.src, v.dataset.dur);
+    for (const c of ["playing", "scrub", "pos"]) v.classList.toggle(c, s.cls.split(" ").includes(c));
+    const ic = v.querySelector(".play .ms"), icon = s.playing ? "pause" : "play_arrow"; if (ic && ic.textContent !== icon) { ic.textContent = icon; ic.parentElement.setAttribute("aria-label", s.playing ? "Pause" : "Abspielen"); }
+    const all = v.querySelectorAll(".wave i"); all.forEach((b, i) => b.classList.toggle("on", barOn(i, all.length, s.p)));
+    const kn = v.querySelector(".knob"); if (kn) kn.style.left = `${(s.p * 100).toFixed(2)}%`;
+    v.querySelector(".wave")?.setAttribute("aria-valuenow", Math.round(s.p * 100));
+    const du = v.querySelector(".dur"); if (du && du.textContent !== s.time) du.textContent = s.time;
+    const sp = v.querySelector(".spd"); if (sp && sp.textContent !== speedTxt()) sp.textContent = speedTxt();
   });
 }
 audio.addEventListener("timeupdate", paint);
 audio.addEventListener("play", paint);
 audio.addEventListener("pause", paint);
-audio.addEventListener("ended", () => { audio.currentTime = 0; paint(); });
-audio.addEventListener("error", () => { toast("Sprachnachricht konnte nicht geladen werden"); paint(); });
+audio.addEventListener("ended", () => { audio.pause(); audio.currentTime = 0; paint(); });
+audio.addEventListener("seeked", paint);
+audio.addEventListener("loadedmetadata", paint);
+audio.addEventListener("error", () => { SCRUB.hold = null; toast("Sprachnachricht konnte nicht geladen werden"); paint(); });
 function togglePlay(v) {
   const src = v.dataset.src;
   if (cur$ !== src) {
@@ -1646,38 +1888,45 @@ function cycleSpeed(btn) {
   speed = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1;
   audio.playbackRate = speed; paint();
 }
-function seekTo(v, p) {   // zu einem Anteil (0–1) der Nachricht springen; gehört sie nicht zur laufenden, wird sie geladen und gespielt
-  if (v.dataset.src !== cur$) togglePlay(v);
-  const go = () => { if (isFinite(audio.duration)) audio.currentTime = audio.duration * p; };
-  isFinite(audio.duration) && audio.readyState >= 1 ? go() : audio.addEventListener("loadedmetadata", go, { once: true });
+function seekTo(v, p) {   // zu einem Anteil (0–1) springen; eine andere Nachricht wird geladen und gespielt, die laufende/pausierte bleibt wie sie ist
+  const src = v.dataset.src;
+  if (src !== cur$) togglePlay(v);
+  SCRUB.hold = { src, p };   // bis das Audio dort steht, zeigt der Player die Zielstelle (kein Zurückspringen auf 0 beim Laden)
+  const go = () => { if (cur$ !== src) return; if (isFinite(audio.duration) && audio.duration > 0) audio.currentTime = Math.min(audio.duration * p, Math.max(0, audio.duration - 0.05)); SCRUB.hold = null; paint(); };
+  isFinite(audio.duration) && audio.duration > 0 && audio.readyState >= 1 ? go() : audio.addEventListener("loadedmetadata", go, { once: true });
 }
-const wavePos = (v, e) => { const r = v.querySelector(".wave").getBoundingClientRect(); return r.width ? Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) : 0; };
+const wavePos = (v, e) => { const r = v?.querySelector(".wave")?.getBoundingClientRect(); return r?.width ? Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) : SCRUB.p; };
 document.addEventListener("pointerdown", (e) => {
   const w = e.target.closest?.("#msgs .voice .wave"); if (!w || e.button) return;
   const v = w.closest(".voice");
-  Object.assign(SCRUB, { v, id: e.pointerId, p: wavePos(v, e) });
+  Object.assign(SCRUB, { src: v.dataset.src, id: e.pointerId, p: 0 }); SCRUB.p = wavePos(v, e);
   try { w.setPointerCapture(e.pointerId); } catch { /* ältere WebView */ }
-  v.classList.add("scrub"); buzz(8); paint();
+  buzz(8); paint();
 });
-document.addEventListener("pointermove", (e) => { if (SCRUB.v && e.pointerId === SCRUB.id) { SCRUB.p = wavePos(SCRUB.v, e); paint(); } });
+document.addEventListener("pointermove", (e) => { if (SCRUB.src && e.pointerId === SCRUB.id) { SCRUB.p = wavePos(voiceEl(SCRUB.src), e); paint(); } });
 function scrubEnd(e, commit) {
-  if (!SCRUB.v || e.pointerId !== SCRUB.id) return;
-  const v = SCRUB.v, p = SCRUB.p;
-  SCRUB.v = null; v.classList.remove("scrub");
-  try { v.querySelector(".wave")?.releasePointerCapture(e.pointerId); } catch { /* egal */ }
-  if (commit) seekTo(v, p);
+  if (!SCRUB.src || e.pointerId !== SCRUB.id) return;
+  const src = SCRUB.src, p = SCRUB.p, v = voiceEl(src);
+  SCRUB.src = null;
+  try { v?.querySelector(".wave")?.releasePointerCapture(e.pointerId); } catch { /* egal */ }
+  if (commit && v) seekTo(v, p);
   paint();
 }
 document.addEventListener("pointerup", (e) => scrubEnd(e, true));
 document.addEventListener("pointercancel", (e) => scrubEnd(e, false));   // z. B. wenn der Chat zu scrollen beginnt
 // Lokal auf dem Prozessor dauert eine Nachricht eine Weile: der Dienst antwortet nach ~50 s mit „pending“ (sonst bricht Cloudflare bei ~100 s ab) – dann einfach noch einmal fragen
-async function transcript(src, mime) {
+// Der Dienst rechnet auch weiter, wenn man den Chat verlässt oder die App zugeht; ist er fertig, meldet er „stt“ und der Chat lädt den Text.
+// Nachgefragt wird nur, solange der Chat offen ist und die App vorne – sonst kostet das Warten nichts.
+async function transcript(src, mime, chat) {
   const until = Date.now() + 10 * 60000;
-  for (;;) {
-    const r = await api(`/transcript?src=${encodeURIComponent(src)}&mime=${encodeURIComponent(mime)}`);
+  for (let first = true; ; first = false) {
+    let r;
+    try { r = await api(`/transcript?src=${encodeURIComponent(src)}&mime=${encodeURIComponent(mime)}${first && chat ? `&chat=${encodeURIComponent(chat)}` : ""}`); }
+    catch (e) { if (first) throw e; r = { pending: true }; }   // Netz kurz weg (App im Hintergrund): weiter warten, der Dienst rechnet ja
     if (!r.pending) return r.text;
     if (Date.now() > until) throw new Error("Das Umwandeln dauert gerade zu lange – gleich noch einmal versuchen");
     await new Promise((ok) => setTimeout(ok, 3000));
+    if (S.id !== chat || document.hidden) return null;   // Chat verlassen: nicht weiter nachfragen, das Ende kommt als Ereignis
   }
 }
 async function voiceText(btn) {
@@ -1686,8 +1935,8 @@ async function voiceText(btn) {
   if (S.vopen[src] && !have) {
     if (S.vbusy[src]) return;   // läuft schon
     S.vbusy[src] = true; buzz(10); drawMsgs();   // sofort zeigen, dass der Tipp angekommen ist und gerade umgewandelt wird
-    toast(PREFS.stt_local ? "Sprachnachricht wird lokal umgewandelt …" : "Sprachnachricht wird umgewandelt …");
-    try { S.voice[src] = (await transcript(src, f?.mime || "")) || "(kein Text erkannt)"; } catch (e) { S.vopen[src] = false; toast(e.message); }
+    toast(PREFS.stt_cf ? "Sprachnachricht wird mit Cloudflare umgewandelt …" : PREFS.stt_local ? "Sprachnachricht wird lokal umgewandelt …" : "Sprachnachricht wird umgewandelt …");
+    try { const t = await transcript(src, f?.mime || "", S.id); if (t !== null) S.voice[src] = t || "(kein Text erkannt)"; } catch (e) { S.vopen[src] = false; toast(e.message); }
     finally { delete S.vbusy[src]; }
   }
   drawMsgs();
@@ -1855,6 +2104,7 @@ function inset(side) {
 }
 function menu(m) {
   closeMenu();
+  if (stkFile(m) && !STK.items) stkLoad().then(() => { if ($("#ctx")) { closeMenu(); menu(m); } });   // Favoriten noch nicht geladen: Menü gleich danach mit dem richtigen Knopf
   if (matchMedia("(pointer: coarse)").matches) getSelection()?.removeAllRanges();   // langes Drücken: keine Markierung stehen lassen
   const src = document.getElementById(`m-${m.id}`)?.querySelector(".b");
   if (!src) return;
@@ -1869,6 +2119,7 @@ function menu(m) {
       ${un && !m.mine && m.can_reply !== false ? '<button data-c="reply"><span class="ms">reply</span>Antworten</button>' : ""}
       ${m.text ? '<button data-c="copy" title="Gedrückt halten: Smart Copy"><span class="ms">content_copy</span>Text kopieren<span class="ms sc-hint" aria-hidden="true">auto_awesome</span></button>' : ""}
       ${!m.pending && (m.text || m.files.length) ? '<button data-c="fwd"><span class="ms">forward</span>Weiterleiten</button>' : ""}
+      ${!m.pending && !m.typing ? (isBm(m) ? '<button data-c="bmnote"><span class="ms">edit_note</span>' + (BM.get(bmKey(m))?.note ? "Notiz bearbeiten" : "Notiz hinzufügen") + '</button><button data-c="bm"><span class="ms">bookmark_remove</span>Nicht mehr merken</button>' : '<button data-c="bm"><span class="ms">bookmark_add</span>Merken</button>') : ""}
       ${un && IDA ? '<button data-c="ida"><span class="ms">auto_awesome</span>An Ida schicken</button>' : ""}
       ${m.files[0] ? '<button data-c="open"><span class="ms">open_in_new</span>Datei öffnen</button>' : ""}</div></div>`;
   } else d.innerHTML = `<div class="ctx-back"></div><div class="ctx-stack ${m.mine ? "me" : ""}">
@@ -1881,7 +2132,9 @@ function menu(m) {
       ${m.text ? '<button data-c="copy" title="Gedrückt halten: Smart Copy"><span class="ms">content_copy</span>Text kopieren<span class="ms sc-hint" aria-hidden="true">auto_awesome</span></button>' : ""}
       ${m.mine && m.text && !m.files.length && !m.pending && !m.deleted ? '<button data-c="edit"><span class="ms">edit</span>Bearbeiten</button>' : ""}
       ${!m.pending && !m.deleted && (m.text || m.files.length) ? '<button data-c="fwd"><span class="ms">forward</span>Weiterleiten</button>' : ""}
+      ${!m.pending && !m.typing ? (isBm(m) ? '<button data-c="bmnote"><span class="ms">edit_note</span>' + (BM.get(bmKey(m))?.note ? "Notiz bearbeiten" : "Notiz hinzufügen") + '</button><button data-c="bm"><span class="ms">bookmark_remove</span>Nicht mehr merken</button>' : '<button data-c="bm"><span class="ms">bookmark_add</span>Merken</button>') : ""}
       ${IDA && !m.pending && (m.text || m.files.length || m.was) ? '<button data-c="ida"><span class="ms">auto_awesome</span>An Ida schicken</button>' : ""}
+      ${stkFile(m) ? (stkHas(stkFile(m)) ? '<button data-c="stkdel"><span class="ms">heart_minus</span>Aus Sticker-Favoriten</button>' : '<button data-c="stkfav"><span class="ms">favorite</span>Zu Sticker-Favoriten</button>') : ""}
       ${m.files[0] ? '<button data-c="open"><span class="ms">open_in_new</span>Datei öffnen</button>' : ""}
       ${m.mine || m.pending ? "" : '<button data-c="unread"><span class="ms">mark_chat_unread</span>Ab hier ungelesen</button>'}
       ${m.deleted && m.was?.text ? '<button data-c="copywas"><span class="ms">content_copy</span>Text kopieren</button>' : ""}
@@ -1904,6 +2157,8 @@ function menu(m) {
     if (c === "info") msgInfo(m);
     if (c === "edit") setEdit(m);
     if (c === "fwd") forwardPick(m);
+    if (c === "bm") toggleBm(m);
+    if (c === "bmnote") bmNote(m);
     if (c === "ida") toIda(m);
     if (c === "copy") navigator.clipboard?.writeText(m.text).then(() => toast("Kopiert"), () => toast("Kopieren nicht möglich"));
     if (c === "unread") markUnread(m.chat ? { ...(known(m.chat) || { id: m.chat }), id: m.chat } : cur(), mid(m));
@@ -1911,6 +2166,8 @@ function menu(m) {
     if (c === "delall") deleteMsg(m, true);
     if (c === "delme") deleteMsg(m, false);
     if (c === "open") window.open(mediaUrl(m.files[0]), "_blank", "noopener");
+    if (c === "stkfav") stkAdd(stkFile(m));
+    if (c === "stkdel") stkRemove(STK.items.find((x) => x.src === stkFile(m).src)?.id);
   });
   // „Text kopieren“ gedrückt halten (am PC Rechtsklick) → Smart Copy. Das Blatt ignoriert Klicks, solange der Finger noch unten ist und kurz danach – sonst schließt das Loslassen es gleich wieder.
   const copyBtn = d.querySelector('[data-c="copy"]');
@@ -2166,7 +2423,7 @@ function setEdit(m) {
   bar.hidden = !m;
   const mc = cur()?.merged;   // gemeinsamer Verlauf: Leiste in der Farbe des Netzwerks, auf das geantwortet wird
   if (m && mc) bar.dataset.net = netKey((mc.find((x) => x.id === (m.chat || target())) || {}).network); else delete bar.dataset.net;
-  ta.value = m ? m.text : ""; ta.dispatchEvent(new Event("input"));
+  ta.value = m ? m.text : draftOf(S.id); ta.dispatchEvent(new Event("input"));
   if (m) { bar.innerHTML = `<span class="ms">edit</span><div><b>Bearbeiten</b>${esc(m.text.slice(0, 100))}</div><button class="icon-btn" data-a="cancel" aria-label="Abbrechen"><span class="ms">close</span></button>`; ta.focus(); }
 }
 async function saveEdit() {
@@ -2347,30 +2604,98 @@ async function send(override) {
   const ta = $("#txt"), text = (typeof override === "string" ? override : ta.value).trim();
   hideFix();
   if (S.edit) return saveEdit();
-  if (!text || S.sending) return;
-  S.sending = true; $("#sendBtn").disabled = true;
-  const tmp = { id: `tmp${Date.now()}`, text, reply_to: S.reply?.id || null, reactions: [], mine: true, pending: true, at: new Date().toISOString(), files: [], type: "TEXT", sender: "" };
+  if (!text) return;
+  const tmp = { id: `tmp${Date.now()}${Math.random()}`, text, reply_to: S.reply?.id || null, reactions: [], mine: true, pending: true, at: new Date().toISOString(), files: [], type: "TEXT", sender: "" };
+  const id = S.id, rep = S.reply, to = rep?.chat || target();
+  const body = JSON.stringify({ text, reply_to: rep ? mid(rep) : null, mentions: (S.ments || []).filter((x) => text.includes(`@${x.name}`)) });
+  S.ments = [];
+  const go = hold(tmp, id, outQ, () => { if (!ta.value.trim() && id === S.id) { ta.value = text; ta.dispatchEvent(new Event("input")); setReply(rep); ta.focus(); } });
   S.msgs.push(tmp); drawMsgs({ stick: true });
-  ta.value = ""; ta.style.height = "auto"; sendMode(); if ($("#mentbox")) $("#mentbox").hidden = true;
-  const rep = S.reply; setReply(null);
-  try {
-    await api(`/chats/${encodeURIComponent(rep?.chat || target())}/send`, { method: "POST", body: JSON.stringify({ text, reply_to: rep ? mid(rep) : null, mentions: (S.ments || []).filter((x) => text.includes(`@${x.name}`)) }) });
-    S.ments = [];
-    setTimeout(() => loadMsgs({ quiet: true }), 600);
-    const c = cur(); if (c) { c.at = new Date().toISOString(); c.unread = 0; unSeen(c); refreshReadBar(); drawList(); }
-    loadChats({ quiet: true });
-  } catch (e) {
-    S.msgs = S.msgs.filter((m) => m !== tmp); drawMsgs(); ta.value = text;
-    setReply(rep); toast(`Nicht gesendet: ${e.message}`);
-  }
-  S.sending = false; $("#sendBtn").disabled = false; ta.focus();
+  ta.value = ""; ta.style.height = "auto"; sendMode(); if ($("#mentbox")) $("#mentbox").hidden = true; setDraft(id, "");
+  setReply(null); ta.focus();
+  const run = (async () => {   // go wartet auch auf die Texte davor: so gehen sie in der Reihenfolge raus, in der du sie abgeschickt hast
+    if (!(await go)) return;
+    try {
+      await api(`/chats/${encodeURIComponent(to)}/send`, { method: "POST", body });
+      tmp.sentAt = Date.now();
+      setTimeout(() => { if (id === S.id) loadMsgs({ quiet: true }); }, 600);
+      const c = id === S.id ? cur() : null; if (c) { c.at = new Date().toISOString(); c.unread = 0; unSeen(c); refreshReadBar(); drawList(); }
+      loadChats({ quiet: true });
+    } catch (e) {
+      unhold(tmp); S.msgs = S.msgs.filter((m) => m !== tmp);
+      if (id === S.id) { drawMsgs(); if (!ta.value.trim()) { ta.value = text; ta.dispatchEvent(new Event("input")); setReply(rep); } }
+      toast(`Nicht gesendet: ${e.message}`);
+    }
+  })();
+  outQ = run.catch(() => {});
 }
+// Senden mit Rückgängig: jede Nachricht wartet erst HOLD ms und lässt sich so lange abbrechen (Dateien zusätzlich, bis sie hochgeladen sind).
+// Im Ida-Chat geht es sofort raus. Wartende Nachrichten stehen in OUTBOX und bleiben beim Chatwechsel sichtbar.
+const HOLD = 3000, OUTBOX = [];
+let outQ = Promise.resolve();
+function hold(tmp, chatId, after, onUndo) {   // → Promise: true = jetzt senden, false = abgebrochen; after = was vorher raus muss
+  tmp.chatId = chatId; tmp.holdAt = Date.now(); OUTBOX.push(tmp);
+  if (ownChat(chatId)) return after.then(() => true);
+  return new Promise((ok) => {
+    tmp.abort = () => { tmp.abort = null; tmp.cancelled = true; unhold(tmp); S.msgs = S.msgs.filter((m) => m !== tmp); if (chatId === S.id) drawMsgs(); onUndo?.(); ok(false); };
+    // erst nach der Wartezeit UND wenn die Nachrichten davor raus sind, ist es zu spät (bis dahin bleibt Rückgängig)
+    setTimeout(() => after.then(() => { if (tmp.cancelled) return; tmp.abort = null; if (chatId === S.id) drawMsgs(); ok(true); }), HOLD);
+  });
+}
+function unhold(tmp) { const i = OUTBOX.indexOf(tmp); if (i >= 0) OUTBOX.splice(i, 1); }
+const undoBtn = (m) => m.abort ? `<button class="undo" data-a="undo" data-id="${esc(m.id)}"><span class="ms">undo</span>Rückgängig<i style="animation-delay:-${Math.min(HOLD, Date.now() - (m.holdAt || 0))}ms"></i></button>` : "";
 function sendMode() {   // leeres Feld: Mikrofon (wie in Beeper), sonst Senden
   const b = $("#sendBtn"), ta = $("#txt"); if (!b || !ta) return;
   const txt = !!ta.value.trim() || ownChat(S.id);   // Ida: immer Senden (keine Sprachnachrichten)
   b.classList.toggle("mic", !txt); b.querySelector(".ms").textContent = txt ? "send" : "mic";
   b.setAttribute("aria-label", txt ? "Senden" : "Sprachnachricht aufnehmen");
   b.title = txt && !ownChat(S.id) ? "Senden – gedrückt halten für „Später senden“" : "";
+  const ai = $("#aiBtn"); if (ai) ai.hidden = !ta.value.trim() || ownChat(S.id);
+}
+
+// ---------------- KI-Knopf: Nachricht umschreiben ----------------
+// Drei Stile, alle gleich beim Öffnen angefragt (IDA, günstiges Modell): Rechtschreibung (nur Fehler), Verbessern (flüssiger, gleicher Sinn und
+// gleiche Perspektive) und Förmlich (wie eine kurze Mail: Anrede, Inhalt, Gruß). Vorschau lässt sich noch ändern, dann Senden oder Übernehmen.
+const STILE = [["rechtschreibung", "spellcheck", "Rechtschreibung"], ["besser", "auto_fix_high", "Verbessern"], ["formell", "mail", "Förmlich"]];
+function aiSheet() {
+  const ta = $("#txt"), text = ta?.value.trim(); if (!text) return;
+  closeMenu(); hideFix();
+  const chatId = S.id, name = clean(cur()?.title || ""), context = fixCtx();
+  const res = {}; let pick = "besser";
+  const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
+  d.innerHTML = `<div class="ctx-back"></div><div class="sheet fwd aish"><div class="fwd-top"><b>Mit KI umschreiben</b><button class="icon-btn" data-x="close" aria-label="Schließen"><span class="ms">close</span></button></div>
+    <div class="aichips">${STILE.map(([k, ic, t]) => `<button class="aichip" data-st="${k}"><span class="ms">${ic}</span>${t}</button>`).join("")}</div>
+    <div class="aiorig"><small>Dein Text</small>${esc(text)}</div>
+    <div class="aiprev"><textarea class="aiout" rows="4" aria-label="Vorschau"></textarea><div class="aiwait"><span class="ms spin">progress_activity</span>Schreibe um …</div></div>
+    <div class="sugg-btns aibtns"><button class="btn ghost" data-x="take">Übernehmen</button><button class="btn" data-x="send"><span class="ms">send</span>Senden</button></div></div>`;
+  const out = d.querySelector(".aiout"), wait = d.querySelector(".aiwait");
+  const draw = () => {
+    d.querySelectorAll(".aichip").forEach((b) => b.classList.toggle("on", b.dataset.st === pick));
+    const r = res[pick];
+    wait.hidden = !!r; wait.innerHTML = '<span class="ms spin">progress_activity</span>Schreibe um …';
+    if (r?.err) { wait.hidden = false; wait.innerHTML = `<span class="ms">error</span>${esc(r.err)}`; }
+    out.hidden = !r || !!r.err; if (r && !r.err && out.dataset.st !== pick) { out.value = r.text; out.dataset.st = pick; fit(); }
+    d.querySelectorAll("[data-x=take], [data-x=send]").forEach((b) => (b.disabled = !r || !!r.err));
+  };
+  const fit = () => { out.style.height = "auto"; out.style.height = `${Math.min(out.scrollHeight + 2, innerHeight * 0.45)}px`; };
+  out.addEventListener("input", () => { if (res[pick] && !res[pick].err) res[pick].text = out.value; fit(); });
+  for (const [k] of STILE) {
+    api("/korrektur/stil", { method: "POST", body: JSON.stringify({ text, stil: k, name, context }) })
+      .then((r) => { res[k] = { text: r.text }; }, (e) => { res[k] = { err: e.message || "Ging nicht" }; })
+      .then(() => { if (d.isConnected) draw(); });
+  }
+  d.addEventListener("click", (e) => {
+    const st = e.target.closest("[data-st]")?.dataset.st;
+    if (st) { pick = st; return draw(); }
+    const x = e.target.closest("[data-x]")?.dataset.x;
+    if (x === "close" || e.target.classList.contains("ctx-back")) return closeMenu();
+    const v = out.value.trim(); if (!v || (x !== "take" && x !== "send")) return;
+    closeMenu();
+    if (chatId !== S.id || !$("#txt")) return;
+    if (x === "send") return send(v);
+    ta.value = v; ta.dispatchEvent(new Event("input")); ta.focus();
+  });
+  document.body.append(d); draw();
 }
 
 // ---------------- Später senden ----------------
@@ -2443,7 +2768,7 @@ async function scheduleText(w) {   // den Text im Eingabefeld für später vorme
     const x = await api(`/chats/${encodeURIComponent(S.id)}/schedule`, { method: "POST", body: JSON.stringify({ text, at: w.at, silent: w.silent, target: rep?.chat || target(), reply_to: rep ? mid(rep) : null,
       mentions: (S.ments || []).filter((m) => text.includes(`@${m.name}`)) }) });
     SCHED = [...SCHED.filter((s) => s.id !== x.id), x];
-    ta.value = ""; ta.style.height = "auto"; sendMode(); hideFix(); if ($("#mentbox")) $("#mentbox").hidden = true; S.ments = []; setReply(null);
+    ta.value = ""; ta.style.height = "auto"; sendMode(); hideFix(); if ($("#mentbox")) $("#mentbox").hidden = true; S.ments = []; setReply(null); setDraft(S.id, "");
     drawMsgs({ stick: true }); drawList();
     toast(`Geplant für ${whenText(x.at)}${x.silent ? " – falls du nichts schreibst" : ""}`);
   } catch (e) { toast(`Planen ging nicht: ${e.message}`); }
@@ -2498,15 +2823,18 @@ function openAtt() {
   p.innerHTML = `<div class="attchips">
     <button type="button" class="attchip" data-p="media"><span class="ms" style="color:var(--ev-violet, #c6a0ff)">photo_library</span>Galerie</button>
     <button type="button" class="attchip" data-p="camera"><span class="ms" style="color:var(--ev-pink, #ff9ecf)">photo_camera</span>Kamera</button>
-    <button type="button" class="attchip" data-p="file"><span class="ms" style="color:var(--ev-blue, #8ab4ff)">folder_open</span>Dateien</button></div>${native ? '<div class="attgrid" id="attgrid"></div>' : ""}`;
+    <button type="button" class="attchip" data-p="file"><span class="ms" style="color:var(--ev-blue, #8ab4ff)">folder_open</span>Dateien</button>
+    ${ownChat(S.id) ? "" : '<button type="button" class="attchip" data-p="sticker"><span class="ms" style="color:var(--ev-yellow, #ffd479)">sentiment_satisfied</span>Sticker</button>'}</div>${native ? '<div class="attgrid" id="attgrid"></div>' : ""}`;
   dock.append(p);
   b.classList.add("open"); b.querySelector(".ms").textContent = "close"; b.setAttribute("aria-label", "Schließen");
   $("#txt")?.addEventListener("focus", closeAtt, { once: true });   // wer zu tippen anfängt, braucht das Menü nicht mehr
   p.addEventListener("click", (e) => {
+    if (e.target.closest("#stkgrid")) return;   // die Sticker-Ansicht hat eigene Klicks
     const t = e.target.closest("[data-p], [data-id]"); if (!t) return;
     if (t.dataset.id) return pickNative(t);
     const k = t.dataset.p;
     if (k === "allow") return attAllow();
+    if (k === "sticker") return stkPanel(t);
     const inp = document.createElement("input");
     inp.type = "file"; inp.multiple = k !== "camera";
     if (k === "media") inp.accept = "image/*,video/*";
@@ -2575,6 +2903,80 @@ async function pickNative(t) {   // Foto/Video antippen: aus der Galerie holen u
   } catch { toast("Das ließ sich nicht aus der Galerie lesen"); }
   finally { t.classList.remove("busy"); }
 }
+// ---------------- Sticker-Favoriten: lange auf einen Sticker drücken → „Zu Sticker-Favoriten“; im Plus-Menü unter „Sticker“ alle Favoriten ----------------
+// Die Datei liegt im Dienst (Volume), der Favorit bleibt also, auch wenn die Nachricht weg ist. Gesendet wird als echter Sticker (Beeper-Typ „sticker“).
+const STK = { items: null, busy: null, edit: false, held: 0 };
+const stkFile = (m) => (m && !m.pending && !m.deleted ? m.files.find((f) => f.kind === "image" && f.sticker && f.src) : null) || null;
+const stkHas = (f) => !!f && !!STK.items?.some((x) => x.src === f.src);
+function stkLoad(force = false) {
+  if (STK.items && !force) return Promise.resolve(STK.items);
+  return STK.busy ||= api("/stickers").then((d) => (STK.items = d.items || [])).catch(() => (STK.items ||= [])).finally(() => { STK.busy = null; });
+}
+async function stkAdd(f) {
+  if (!f) return;
+  try {
+    const d = await api("/stickers", { method: "POST", body: JSON.stringify({ src: f.src, mime: f.mime || "" }) });
+    await stkLoad(true);
+    if (!STK.items.some((x) => x.id === d.id)) STK.items.unshift({ id: d.id, src: f.src });
+    toast("Zu den Sticker-Favoriten hinzugefügt");
+    stkDraw();
+  } catch (e) { toast(`Ging nicht: ${e.message}`); }
+}
+async function stkRemove(sid) {
+  if (!sid) return;
+  try {
+    await api(`/stickers/${sid}`, { method: "DELETE" });
+    STK.items = (STK.items || []).filter((x) => x.id !== sid);
+    toast("Aus den Sticker-Favoriten entfernt");
+    stkDraw();
+  } catch (e) { toast(`Ging nicht: ${e.message}`); }
+}
+async function stkSend(sid) {
+  const it = STK.items?.find((x) => x.id === sid); if (!it || !S.id || ownChat(S.id)) return;
+  closeAtt();
+  try {
+    const r = await fetch(`${API}/stickers/${sid}`, { credentials: "same-origin" });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const b = await r.blob(), type = b.type || it.ct || "image/webp";
+    sendFile(new File([b], `sticker.${(type.split("/")[1] || "webp").replace("jpeg", "jpg")}`, { type }), { sticker: true });   // wie ein Foto: wartend, mit Rückgängig
+  } catch (e) { toast(`Sticker ließ sich nicht senden: ${e.message}`); }
+}
+function stkPanel(chip) {   // Sticker-Chip im Plus-Menü: statt der Fotos die Favoriten zeigen (nochmal antippen = wieder weg)
+  const p = $("#attpanel"); if (!p) return;
+  const on = !chip.classList.contains("on");
+  chip.classList.toggle("on", on);
+  $("#stkgrid")?.remove();
+  const ag = $("#attgrid"); if (ag) ag.hidden = on;
+  if (!on) return;
+  STK.edit = false;
+  const g = document.createElement("div"); g.className = "stkgrid"; g.id = "stkgrid";
+  p.append(g);
+  stkDraw();
+  stkLoad(true).then(stkDraw);
+  g.addEventListener("click", (e) => {
+    if (e.target.closest("[data-s=edit]")) { STK.edit = !STK.edit; return stkDraw(); }
+    const t = e.target.closest(".stile"); if (!t) return;
+    if (performance.now() - STK.held < 700) return;   // das Loslassen nach langem Drücken sendet oder entfernt nichts
+    if (STK.edit) return stkRemove(t.dataset.sid);
+    stkSend(t.dataset.sid);
+  });
+  // gedrückt halten (am PC Rechtsklick): Bearbeiten an, dann entfernt ein Klick den Sticker
+  let tm = 0;
+  g.addEventListener("pointerdown", (e) => { const t = e.target.closest(".stile"); if (!t || e.button) return; clearTimeout(tm); tm = setTimeout(() => { STK.held = performance.now(); buzz(15); STK.edit = true; stkDraw(); }, 450); });
+  for (const ev of ["pointerup", "pointercancel", "pointerleave"]) g.addEventListener(ev, () => clearTimeout(tm));
+  g.addEventListener("contextmenu", (e) => { if (!e.target.closest(".stile")) return; e.preventDefault(); clearTimeout(tm); STK.edit = true; stkDraw(); });
+}
+function stkDraw() {
+  const g = $("#stkgrid"); if (!g) return;
+  const items = STK.items;
+  const head = `<div class="stkhead"><b>Sticker-Favoriten</b>${items?.length ? `<button type="button" class="chip" data-s="edit">${STK.edit ? "Fertig" : "Bearbeiten"}</button>` : ""}</div>`;
+  if (!items) { g.innerHTML = `${head}<div class="stknone"><span class="ms spin">progress_activity</span></div>`; return; }
+  if (!items.length) { g.innerHTML = `${head}<div class="stknone"><span class="ms">sentiment_satisfied</span><b>Noch keine Lieblings-Sticker</b><small>Halte im Chat einen Sticker gedrückt (am PC Rechtsklick) und tippe auf „Zu Sticker-Favoriten“.</small></div>`; return; }
+  const keep = new Map([...g.querySelectorAll(".stile")].map((t) => [t.dataset.sid, t.querySelector("img")]));   // Bilder nicht neu laden
+  g.innerHTML = `${head}<div class="stkitems ${STK.edit ? "edit" : ""}">${items.map((x) => `<button type="button" class="stile" data-sid="${esc(x.id)}" aria-label="${STK.edit ? "Sticker entfernen" : "Sticker senden"}" title="${STK.edit ? "Entfernen" : "Senden"}"><img alt="" loading="lazy" draggable="false" src="${API}/stickers/${esc(x.id)}">${STK.edit ? '<span class="ms stkx">close</span>' : ""}</button>`).join("")}</div>`;
+  for (const t of g.querySelectorAll(".stile")) { const im = keep.get(t.dataset.sid); if (im) t.querySelector("img").replaceWith(im); }
+}
+setTimeout(() => stkLoad(), 1500);   // einmal vorab: dann weiß das Menü gleich, ob ein Sticker schon Favorit ist
 const MAX_UP = 95 * 1024 * 1024;
 function pickFiles(files) {
   files = files.filter((f) => f.size > 0);
@@ -2603,28 +3005,38 @@ function pickFiles(files) {
     e.preventDefault();
     const text = cap.value.trim();
     done();
-    if ($("#txt")) { $("#txt").value = ""; sendMode(); }
-    files.reduce((p, f, i) => p.then(() => sendFile(f, { text: i === 0 ? text : "" })), Promise.resolve());
+    if ($("#txt")) { $("#txt").value = ""; fitTxt($("#txt")); sendMode(); setDraft(S.id, ""); }
+    const runs = files.map((f, i) => prepFile(f, { text: i === 0 ? text : "" }));   // alle gleich als wartend zeigen, dann nacheinander hochladen
+    runs.reduce((p, r) => p.then(r), Promise.resolve());
   });
   document.body.append(d);
   if (matchMedia("(pointer: fine)").matches) cap.focus();
 }
 const size = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1).replace(".", ",")} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 function kindOf(t) { return t.startsWith("image/") ? "image" : t.startsWith("video/") ? "video" : t.startsWith("audio/") ? "audio" : "file"; }
-function sendFile(file, { text = "", voice = false, duration = 0 } = {}) {
+const sendFile = (file, o) => prepFile(file, o)();
+function prepFile(file, { text = "", voice = false, duration = 0, sticker = false } = {}) {   // zeigt die Datei sofort als wartend; der Rückgabewert lädt hoch
   const id = S.id, rep = S.reply; setReply(null);
   const local = URL.createObjectURL(file);
   const tmp = { id: `tmp${Date.now()}${Math.random()}`, text, reply_to: rep?.id || null, reactions: [], mine: true, pending: true, pendingFile: true, at: new Date().toISOString(),
-    type: voice ? "VOICE" : "MEDIA", sender: "", progress: 0, files: [{ local, kind: voice ? "audio" : kindOf(file.type), mime: file.type, name: file.name, size: file.size, duration }] };
+    type: voice ? "VOICE" : "MEDIA", sender: "", progress: 0, files: [{ local, kind: voice ? "audio" : kindOf(file.type), mime: file.type, name: file.name, size: file.size, duration, sticker }] };
+  const to = rep?.chat || target(), go = hold(tmp, id, Promise.resolve(), () => URL.revokeObjectURL(local));
   S.msgs.push(tmp); drawMsgs({ stick: true });
+  return () => go.then((ok) => ok && upload(file, { text, voice, duration, sticker, id, rep, to, local, tmp }));
+}
+function upload(file, { text, voice, duration, sticker, id, rep, to, local, tmp }) {
   const fd = new FormData();
   fd.append("file", file, file.name || (voice ? "Sprachnachricht.webm" : "datei"));
   if (text) fd.append("text", text);
   if (rep?.id) fd.append("reply_to", mid(rep));
-  const to = rep?.chat || target();
   if (voice) { fd.append("voice", "true"); fd.append("duration", String(duration)); }
+  if (sticker) fd.append("sticker", "true");
   return new Promise((ok) => {   // XHR statt fetch: so gibt es einen Fortschrittsbalken
     const x = new XMLHttpRequest();
+    // auch beim Hochladen lässt sie sich noch abbrechen – bis die Datei ganz beim Server ist
+    tmp.abort = () => { tmp.abort = null; tmp.cancelled = true; x.abort(); unhold(tmp); S.msgs = S.msgs.filter((m) => m !== tmp); URL.revokeObjectURL(local); if (id === S.id) drawMsgs(); ok(); };
+    tmp.holdAt = Date.now() - HOLD; if (id === S.id) drawMsgs();   // Knopf bleibt (ohne ablaufenden Strich), bis hochgeladen ist
+    x.upload.onload = () => { if (tmp.abort) { tmp.abort = null; if (id === S.id) drawMsgs(); } };
     x.open("POST", `${API}/chats/${encodeURIComponent(to)}/upload`);
     x.upload.onprogress = (e) => { if (e.lengthComputable) { tmp.progress = e.loaded / e.total; const bar = document.querySelector(`#m-${CSS.escape(tmp.id)} .prog i`); if (bar) bar.style.width = `${Math.round(tmp.progress * 100)}%`; } };
     x.onload = () => {
@@ -2640,7 +3052,7 @@ function sendFile(file, { text = "", voice = false, duration = 0 } = {}) {
     };
     x.onerror = () => { fail("Keine Verbindung"); ok(); };
     x.send(fd);
-    function fail(msg) { S.msgs = S.msgs.filter((m) => m !== tmp); URL.revokeObjectURL(local); if (id === S.id) drawMsgs(); toast(`Nicht gesendet: ${msg}`); }
+    function fail(msg) { unhold(tmp); S.msgs = S.msgs.filter((m) => m !== tmp); URL.revokeObjectURL(local); if (id === S.id) drawMsgs(); toast(`Nicht gesendet: ${msg}`); }
   });
 }
 
@@ -2741,9 +3153,9 @@ function poll(on) {
 poll(!document.hidden);
 document.addEventListener("visibilitychange", () => {
   poll(!document.hidden);
-  if (document.hidden) return live(false);
+  if (document.hidden) { flushDrafts(); return live(false); }
   loadChats({ quiet: true }); if (S.id) { loadMsgs({ quiet: true }); clearNotes(S.id); }
-  loadMutes(); loadOrg(); loadSched(); live(true); checkVersion();
+  loadMutes(); loadOrg(); loadSched(); loadDrafts(); loadBm(); live(true); checkVersion();
 });
 // Nach einem Update: ein offener Tab hätte sonst noch den alten Code im Speicher. Beim Zurückholen (höchstens einmal pro Minute)
 // kurz die Version abfragen und neu laden, wenn sie sich geändert hat und gerade nichts getippt wird.
@@ -2873,7 +3285,7 @@ function redrawSett() {
       ${FCM.client || FCM.account ? row("delete", "Firebase-Dateien entfernen", `${FCM.devices} ${FCM.devices === 1 ? "Gerät" : "Geräte"} angemeldet – werden mit abgemeldet`, 'data-s="fcmdel"') : ""}
       <p class="ihint">${FCM.client && FCM.account && FCM.project !== FCM.account_project ? "Achtung: Die beiden Dateien gehören zu verschiedenen Firebase-Projekten. " : ""}Für Benachrichtigungen in der Android-App. Beide Dateien bleiben auf deinem Server – sie stehen weder im Repo noch in der APK, der Schlüssel wird nie wieder ausgegeben.</p></div>
     <div class="icard"><small>Sprachnachrichten als Text</small>
-      ${row("graphic_eq", "Umwandeln mit", PREFS.stt_local ? `Lokal – ${esc(sttLocal())}` : "Beeper – die Umwandlung von Beeper Desktop", 'data-s="sttengine"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
+      ${row("graphic_eq", "Umwandeln mit", PREFS.stt_cf ? `Cloudflare – ${esc(cfName(PREFS.stt_cf))}` : PREFS.stt_local ? `Lokal – ${esc(sttLocal())}` : "Beeper – die Umwandlung von Beeper Desktop", 'data-s="sttengine"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
       ${row("bolt", "Automatisch umwandeln", PREFS.stt_auto ? "An – neue Sprachnachrichten werden von selbst umgewandelt, auch wenn die App zu ist" : "Aus – erst, wenn du auf das Text-Symbol an der Sprachnachricht tippst", 'data-s="sttauto"', `<span class="sw${PREFS.stt_auto ? " on" : ""}" aria-hidden="true"></span>`)}
       <p class="ihint">Jeder Text wird nur einmal umgewandelt und dann auf dem Server gespeichert${STT.saved ? ` (bisher ${STT.saved})` : ""} – er bleibt bei Updates erhalten und steht auf allen Geräten. Automatisch gilt für neue Sprachnachrichten anderer, die nach dem Einschalten kommen (bis 10 Minuten Länge); ältere wandelst du per Antippen um. Lokal läuft auf dem Prozessor und braucht für eine Nachricht einen Moment. Gilt auf allen Geräten.</p></div>
     <div class="icard"><small>Snapchat</small>
@@ -2962,11 +3374,23 @@ async function loadFcm() { try { FCM = await api("/fcm"); redrawSett(); } catch 
 let STT = { configured: false, status: "", model: "", error: "", saved: 0 };
 const STT_STATE = { bereit: "bereit", "lädt": "lädt noch das Modell", fehler: "Fehler beim Modell", offline: "gerade nicht erreichbar", aus: "nicht eingerichtet" };
 const sttLocal = () => `Whisper ${STT.model || "large-v3-turbo"} auf deinem Server${STT.status ? ` · ${STT_STATE[STT.status] || STT.status}` : ""}`;
-async function loadStt() { try { STT = await api("/stt/local"); redrawSett(); } catch { /* bleibt */ } }
+// Cloudflare Workers AI (wie bei IDA Voice): die Modelle kommen aus IDA, dort liegen auch die Zugangsdaten
+let STTCF = { available: false, models: [] };
+const cfName = (id) => (STTCF.models.find((m) => m.id === id) || {}).name || id.replace(/^@cf\/[^/]+\//, "");
+async function loadStt() {
+  const [l, c] = await Promise.allSettled([api("/stt/local"), api("/stt/cloud")]);
+  if (l.status === "fulfilled") STT = l.value;
+  if (c.status === "fulfilled") STTCF = c.value;
+  redrawSett();
+}
 function sttMenu() {
+  const cf = STTCF.models.map((m) => [m.id, "cloud_sync", `Cloudflare · ${m.name}`, STTCF.available ? `${m.description || ""}${m.cost ? ` · ${m.cost}` : ""}` : "Nicht eingerichtet (Cloudflare-Zugang in IDA fehlt)"]);
   sheetPick([["beeper", "cloud", "Beeper", "Die Umwandlung von Beeper Desktop – Beeper schaltet sie bald ab"],
-    ["local", "memory", "Lokal mit Whisper", STT.configured ? sttLocal() : "Nicht eingerichtet (WHISPER_URL im Dienst fehlt)"]],
-  PREFS.stt_local ? "local" : "beeper", (v) => setPref("stt_local", v === "local"));
+    ["local", "memory", "Lokal mit Whisper", STT.configured ? sttLocal() : "Nicht eingerichtet (WHISPER_URL im Dienst fehlt)"], ...cf],
+  PREFS.stt_cf || (PREFS.stt_local ? "local" : "beeper"), (v) => {
+    if (v.startsWith("@cf/") && !STTCF.available) return toast("Cloudflare ist in IDA nicht eingerichtet");
+    setPrefs(v.startsWith("@cf/") ? { stt_cf: v } : { stt_cf: "", stt_local: v === "local" });
+  });
 }
 function fcmUpload(kind) {
   const inp = document.createElement("input"); inp.type = "file"; inp.accept = "application/json,.json";
@@ -3028,6 +3452,12 @@ async function untisOff() {
 }
 async function loadPrefs() {
   try { const was = [PREFS.snap_join, PREFS.stt_auto]; PREFS = { ...PREFS, ...(await api("/prefs")) }; redrawSett(); if ((was[0] !== PREFS.snap_join || was[1] !== PREFS.stt_auto) && $("#msgs") && S.msgs.length) drawMsgs(); } catch { /* bleibt */ }
+}
+async function setPrefs(obj) {   // mehrere auf einmal (z. B. Umwandeln mit: Cloudflare-Modell und lokal aus)
+  const was = PREFS; PREFS = { ...PREFS, ...obj }; redrawSett();
+  try { PREFS = { ...PREFS, ...(await api("/prefs", { method: "PUT", body: JSON.stringify(obj) })) }; }
+  catch (e) { PREFS = was; toast(`Ging nicht: ${e.message}`); }
+  redrawSett();
 }
 async function setPref(k, v) {
   const was = PREFS[k]; PREFS = { ...PREFS, [k]: v }; redrawSett();
@@ -3283,7 +3713,8 @@ if (readLsrch()) showLsrch(true);
 if (readSett()) openSett(false);
 try { const c = JSON.parse(localStorage.getItem(LIST_KEY) || "[]"); if (c.length && !S.chats.length && !S.q) { S.chats = c; S.next = null; drawList(); } } catch { /* egal */ }
 loadChats(S.chats.length ? { quiet: true, keep: false } : {});
-loadOrg();
+loadOrg(); loadDrafts(); loadBm();
+addEventListener("pagehide", flushDrafts);
 live(!document.hidden);
 
 // ---------------- Tastatur am Handy ----------------

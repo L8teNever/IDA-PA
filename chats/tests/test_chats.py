@@ -380,7 +380,7 @@ def test_snap_oeffnen(monkeypatch):
     monkeypatch.setattr(api, "rest_get", rest_get)
     monkeypatch.setattr(api, "rest_call", rest_call)
     monkeypatch.setattr(api, "OPEN_HOLD_S", 0)
-    monkeypatch.setattr(api.get_settings(), "snap_open", True)   # vorerst standardmäßig aus (SNAP_OPEN)
+    monkeypatch.setattr(api.get_settings(), "snap_open", True)   # Standard an (SNAP_OPEN), hier ausdrücklich
     api._park.clear()
 
     async def run():
@@ -523,10 +523,10 @@ def test_snaps_still(client, monkeypatch):
         return msgs
     monkeypatch.setattr(api, "fetch_messages", fake_fetch)
     api._snap_cache.clear()
-    assert client.get(f"{API}/prefs").json() == {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "snap_open": False}
+    assert client.get(f"{API}/prefs").json() == {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "stt_cf": "", "snap_open": True}
     assert [c["id"] for c in client.get(f"{API}/chats").json()["items"]] == ["1", "2"] and not calls   # aus: wie Beeper
-    assert client.put(f"{API}/prefs", json={"snaps_quiet": True}).json() == {"snaps_quiet": True, "snap_join": True, "stt_local": False, "stt_auto": False}
-    assert client.put(f"{API}/prefs", json={"snap_join": False}).json() == {"snaps_quiet": True, "snap_join": False, "stt_local": False, "stt_auto": False}
+    assert client.put(f"{API}/prefs", json={"snaps_quiet": True}).json() == {"snaps_quiet": True, "snap_join": True, "stt_local": False, "stt_auto": False, "stt_cf": ""}
+    assert client.put(f"{API}/prefs", json={"snap_join": False}).json() == {"snaps_quiet": True, "snap_join": False, "stt_local": False, "stt_auto": False, "stt_cf": ""}
     client.put(f"{API}/prefs", json={"snap_join": True})
     items = client.get(f"{API}/chats").json()["items"]
     assert [c["id"] for c in items] == ["2", "1"]   # der Snap schiebt den Chat nicht mehr nach oben
@@ -937,3 +937,102 @@ def test_snap_wird_gesichert_und_bleibt(client, monkeypatch):
     monkeypatch.undo()
     r = client.get(f"{API}/media", params={"src": m["files"][0]["src"], "mime": "image/jpeg"})
     assert r.status_code == 200 and r.content == b"\xff\xd8jpeg"
+
+
+def test_sticker_favorites(client, fake):
+    # Sticker aus einer Nachricht merken: Datei wird geholt und gesichert, doppelt gibt es ihn nicht
+    r = client.post(f"{API}/stickers", json={"src": "mxc://x/img", "mime": "image/png"})
+    assert r.status_code == 200
+    sid = r.json()["id"]
+    assert client.post(f"{API}/stickers", json={"src": "mxc://x/img", "mime": "image/png"}).json()["id"] == sid
+    items = client.get(f"{API}/stickers").json()["items"]
+    assert [x["id"] for x in items] == [sid] and items[0]["src"] == "mxc://x/img"
+    f = client.get(f"{API}/stickers/{sid}")
+    assert f.status_code == 200 and f.headers["content-type"].startswith("image/") and f.content
+    assert client.post(f"{API}/stickers", json={"src": "javascript:alert(1)"}).status_code == 400
+    assert client.get(f"{API}/stickers/../../etc").status_code == 404
+    # als Sticker senden (nicht als Foto)
+    fake.rest.clear()
+    r = client.post(f"{API}/chats/1/upload", files={"file": ("sticker.webp", b"RIFF0000WEBPVP8 ", "image/webp")}, data={"sticker": "true"})
+    assert r.status_code == 200 and r.json()["type"] == "sticker"
+    send = [x for x in fake.rest if x[0] == "POST"][-1]
+    assert send[2]["attachment"]["type"] == "sticker"
+    # entfernen
+    assert client.delete(f"{API}/stickers/{sid}").status_code == 200
+    assert client.get(f"{API}/stickers").json()["items"] == []
+    assert client.get(f"{API}/stickers/{sid}").status_code == 404
+
+
+def test_tote_chats(client, monkeypatch):
+    from app import api
+
+    class R:
+        def __init__(self, code):
+            self.status_code = code
+
+    async def fake(path, **kw):
+        return R(404 if path.endswith("/111") else 503 if path.endswith("/333") else 200)
+    monkeypatch.setattr(api, "rest_get", fake)
+    monkeypatch.setattr(api, "_alive_cache", {})
+    d = client.post("/api/v1/chats/alive", json={"ids": ["111", "222", "333", "ida", "untis:x", "111"]}).json()
+    assert d["gone"] == ["111"]   # nur sicher unbekannte (404); Beeper-Fehler und eigene Chats bleiben
+
+
+def test_entwuerfe(client):
+    import time
+    T = time.time() * 1000
+    # gesammelt speichern; ein älterer Stand (anderes Gerät) überschreibt nichts, ein neuerer schon; leer = gelöscht
+    r = client.post(f"{API}/drafts", json={"items": {"a": {"t": "Hallo", "at": T + 2000}, "b": {"t": "Hi", "at": T + 1000}}})
+    assert r.status_code == 200 and r.json()["items"]["a"]["t"] == "Hallo"
+    client.post(f"{API}/drafts", json={"items": {"a": {"t": "alt", "at": T + 1500}}})
+    assert client.get(f"{API}/drafts").json()["items"]["a"] == {"t": "Hallo", "at": T + 2000}
+    client.post(f"{API}/drafts", json={"items": {"a": {"t": "", "at": T + 3000}}})
+    items = client.get(f"{API}/drafts").json()["items"]
+    assert items["a"]["t"] == "" and items["b"]["t"] == "Hi"
+    client.post(f"{API}/drafts", json={"items": {"a": {"t": "wieder", "at": T + 2500}}})   # älter als das Löschen: bleibt gelöscht
+    assert client.get(f"{API}/drafts").json()["items"]["a"]["t"] == ""
+
+
+def test_poll_erkannt():
+    from app import api
+    poll = {"id": "1", "text": "Welcher Tag?", "isSender": False, "isHidden": False, "isDeleted": False}
+    normal = {"id": "2", "type": "TEXT", "text": "Hi", "isSender": False, "isDeleted": False}
+    hinweis = {"id": "3", "text": "X left the chat"}
+    assert api.message(poll)["poll"] and not api.message(poll)["sys"]
+    assert not api.message(normal)["poll"]
+    assert not api.message(hinweis)["poll"] and api.message(hinweis)["sys"]
+
+
+def test_lesezeichen(client, monkeypatch):
+    """Nachrichten merken (mit Notiz): Liste, Info-Seite, Suche nur Gemerkte und Fund über die Notiz in der normalen Suche."""
+    from app import api
+
+    class R:
+        status_code = 200
+
+        def json(self):
+            return {"items": [{"id": "7", "type": "TEXT", "text": "Montag 8 bis 16 Uhr", "timestamp": "2026-11-10T09:00:00Z", "senderName": "Chef"}]}
+
+    async def rest_get(path, **params):
+        return R()
+    monkeypatch.setattr(api, "rest_get", rest_get)
+    foto = {"id": "8", "at": "2026-11-11T09:00:00Z", "text": "", "files": [{"kind": "image", "src": "mxc://x", "name": "plan.jpg"}], "pending": True}
+    assert client.put(f"{API}/bookmarks/1/7", json={"msg": {"id": "7", "at": "2026-11-10T09:00:00Z", "text": "Montag 8 bis 16 Uhr"}}).json()["note"] == ""
+    assert client.put(f"{API}/bookmarks/1/8", json={"msg": foto, "note": "Schichtplan"}).status_code == 200
+    assert client.put(f"{API}/bookmarks/1/7", json={"note": " Arbeitszeiten "}).json()["msg"]["text"] == "Montag 8 bis 16 Uhr"   # Notiz ändern, Kopie bleibt
+    assert client.put(f"{API}/bookmarks/1/9", json={}).status_code == 400
+    assert client.put(f"{API}/bookmarks/1/a%20b", json={"note": "x"}).status_code == 400
+    lite = client.get(f"{API}/bookmarks").json()["items"]
+    assert [(x["chat"], x["id"], x["note"]) for x in lite] == [("1", "8", "Schichtplan"), ("1", "7", "Arbeitszeiten")] and "msg" not in lite[0]
+    full = client.get(f"{API}/chats/1/bookmarks").json()["items"]
+    assert full[0]["files"][0]["name"] == "plan.jpg" and "pending" not in full[0] and full[1]["bookmark"]["note"] == "Arbeitszeiten"
+    assert client.get(f"{API}/chats/2/bookmarks").json()["items"] == []
+    # nur Gemerkte: Suchbegriff in Text, Dateiname oder Notiz; Medienart
+    s = lambda **p: [x["id"] for x in client.get(f"{API}/chats/1/search", params=p).json()["items"]]
+    assert s(bm="1") == ["8", "7"] and s(bm="1", q="arbeitszeiten") == ["7"] and s(bm="1", q="plan") == ["8"] and s(bm="1", media="image") == ["8"]
+    assert s(bm="1", q="montag arbeit") == ["7"] and s(bm="1", q="dienstag") == []
+    # normale Suche: Beeper findet „Montag“; über die Notiz kommt das Foto vorne dazu, doppelt wird nichts
+    assert s(q="Montag") == ["7"]
+    assert s(q="Schichtplan") == ["8", "7"]
+    client.delete(f"{API}/bookmarks/1/8")
+    assert [x["id"] for x in client.get(f"{API}/bookmarks").json()["items"]] == ["7"]

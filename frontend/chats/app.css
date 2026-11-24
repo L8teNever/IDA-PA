@@ -118,7 +118,7 @@ button { cursor: pointer; font: inherit; }
 /* Abspielstelle als schmaler Strich (wie in Beeper) – nur sichtbar, solange die Nachricht läuft oder gezogen wird */
 .wave .knob { position: absolute; top: 50%; left: 0; width: 3px; height: 30px; margin: -15px 0 0 -1.5px; border-radius: 2px; background: var(--accent); pointer-events: none; opacity: 0; transition: opacity .15s, transform .12s; }
 .b.me .wave .knob { background: var(--on-container); }
-.voice.playing .wave .knob, .voice.scrub .wave .knob { opacity: 1; }
+.voice.playing .wave .knob, .voice.scrub .wave .knob, .voice.pos .wave .knob { opacity: 1; }
 .voice.scrub .wave .knob { transform: scaleY(1.2); }
 .voice.scrub .wave i { transition: none; }
 .wave i { flex: 1; min-width: 2px; border-radius: 2px; background: currentColor; opacity: .3; transition: opacity .15s; }
@@ -128,6 +128,8 @@ button { cursor: pointer; font: inherit; }
 .spd, .vtbtn { height: 28px; min-width: 28px; padding: 0 8px; border: 0; border-radius: 14px; background: rgba(255,255,255,.1); color: inherit; font-size: 12px; font-weight: 600; display: grid; place-items: center; }
 .vtbtn .ms { font-size: 18px; }
 .vtbtn.has { background: rgba(var(--accent-rgb), .25); }
+/* Sprachnachricht mit Text: am PC nicht über die ganze Breite ziehen (Welle bleibt kompakt, Text bricht darunter um) */
+.b:has(.vtext) { max-width: min(420px, 100%); }
 .vtext { font-size: 14px; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,.1); white-space: pre-wrap; }
 .vtext.vwait { display: flex; align-items: center; gap: 8px; opacity: .75; font-style: italic; }   /* „Wird umgewandelt …“, bis der Text da ist */
 .vtext.vwait .ms, .vtbtn.busy .ms { font-size: 18px; font-style: normal; animation: spin 1s linear infinite; }
@@ -471,7 +473,16 @@ body.kb .composer, body.kb .recbar { padding-bottom: 8px; }
 .conv.hascode .msgs { padding-top: calc(env(safe-area-inset-top) + 72px + 50px); }
 .conv.haspin.hascode .msgs { padding-top: calc(env(safe-area-inset-top) + 72px + 96px); }
 .conv.haspin .msgs { padding-top: calc(env(safe-area-inset-top) + 72px + 46px); }
-.dock .attpanel { pointer-events: auto; background: var(--surface); padding: 6px 10px calc(env(safe-area-inset-bottom) + 10px); display: flex; flex-direction: column; gap: 10px; animation: fade .2s ease-out; }
+/* Plus-Menü als Blatt unter der Eingabe: oben rund, mit Griff und weichem Schatten statt harter Kante zum Chat */
+.dock .attpanel { pointer-events: auto; position: relative; background: var(--surface-high); padding: 18px 10px calc(env(safe-area-inset-bottom) + 10px); display: flex; flex-direction: column; gap: 10px;
+  border-radius: 28px 28px 0 0; box-shadow: 0 -10px 30px rgba(0,0,0,.45), inset 0 1px 0 color-mix(in srgb, var(--on-surface) 8%, transparent); animation: attup .24s cubic-bezier(.2,.9,.3,1); }
+.dock .attpanel::before { content: ""; position: absolute; top: 7px; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: color-mix(in srgb, var(--on-surface) 22%, transparent); }
+.dock:has(#attpanel) { gap: 4px; }
+.dock:has(#attpanel) .composer { padding-bottom: 6px; }
+.dock .attpanel .attchip { background: var(--surface-highest); }
+.dock .attpanel .atile { background: var(--surface-highest); }
+@keyframes attup { from { transform: translateY(24px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .dock .attpanel { animation: fade .15s ease-out; } }
 .attchips { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
 .attchips::-webkit-scrollbar { display: none; }
 .attchip { flex: none; min-width: 84px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 12px 14px; border: 0; border-radius: 16px; background: var(--surface-high); color: var(--on-surface); font: inherit; font-size: 14px; cursor: pointer; }
@@ -625,6 +636,7 @@ body.kb .dock .recbar { margin-bottom: 8px; }
 /* ---------------- Liste: neueste Nachricht unter dem Namen ---------------- */
 .rsub .last { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rsub .last b { font-weight: 500; color: var(--on-surface); opacity: .8; }
+.rsub .last b.drft { color: var(--accent); opacity: 1; }
 .row.unread .rsub .last { color: var(--on-surface); }
 .rsub .pin, .rsub .cnt { flex: none; }
 .rsub .pin { margin-left: 0; }
@@ -1023,6 +1035,13 @@ body.setts .ldock { display: none; }
 /* Snaps: leiser Hinweis in der Liste (bei „Snaps nicht als neue Nachricht“) und ungeöffnete Snaps im Chat */
 .snapchip { display: inline-flex; align-items: center; gap: 2px; margin-left: 6px; padding: 1px 7px; border-radius: 10px; background: rgba(255, 252, 0, .16); color: #e8e200; font-size: 12px; font-weight: 600; }
 .snapchip .ms { font-size: 15px; }
+.nodisp { display: inline-flex; align-items: flex-start; gap: 6px; font-style: italic; opacity: .75; }
+.nodisp .ms { font-size: 18px; font-style: normal; margin-top: 1px; }
+.poll { display: flex; flex-direction: column; gap: 4px; min-width: 200px; }
+.poll-h { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; opacity: .7; }
+.poll-h .ms { font-size: 17px; }
+.poll-q { font-weight: 600; white-space: pre-wrap; }
+.poll-n { font-size: 12.5px; opacity: .65; padding-top: 6px; margin-top: 2px; border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent); }
 .snapph { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: #e8e200; }
 button.snapph { padding: 0; border: 0; background: none; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
 .b.me .snapph { color: inherit; opacity: .85; }
@@ -1073,3 +1092,87 @@ button.snapph { padding: 0; border: 0; background: none; font: inherit; font-wei
 
 /* Platzhalter im Eingabefeld immer einzeilig – sonst bricht „… -Nachricht“ um und wird abgeschnitten */
 #txt::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Scrollbar am PC: schmal, abgerundet, ohne Pfeile und ohne Spur. Daumen erst sichtbar, wenn die Maus über der Fläche ist.
+   Chromium/Edge/Safari über ::-webkit-scrollbar (dort darf scrollbar-width/-color nicht gesetzt sein, sonst gilt das Standard-Aussehen),
+   Firefox über scrollbar-width/-color. Handy (pointer: coarse) bleibt beim System-Overlay. Stellen mit scrollbar-width: none bleiben ohne. */
+@media (hover: hover) and (pointer: fine) {
+  ::-webkit-scrollbar { width: 10px; height: 10px; background: transparent; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+  ::-webkit-scrollbar-thumb { background-color: transparent; border: 3px solid transparent; background-clip: padding-box; border-radius: 10px; min-height: 40px; }
+  :hover::-webkit-scrollbar-thumb { background-color: rgba(255,255,255,.14); }
+  ::-webkit-scrollbar-thumb:hover { background-color: rgba(255,255,255,.28); border-width: 2px; }
+  ::-webkit-scrollbar-thumb:active { background-color: rgba(var(--accent-rgb), .55); border-width: 2px; }
+  @supports (-moz-appearance: none) {
+    * { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+    :hover { scrollbar-color: rgba(255,255,255,.18) transparent; }
+  }
+}
+
+/* Senden mit Rückgängig: Knopf unter der wartenden Nachricht, der Strich läuft die Wartezeit (3 s) ab */
+.undo { position: relative; overflow: hidden; display: inline-flex; align-items: center; gap: 6px; height: 30px; margin-top: 4px; padding: 0 12px 0 10px; border: 0; border-radius: 15px;
+  background: var(--surface-high); color: var(--accent); font-size: 13px; font-weight: 600; }
+.undo .ms { font-size: 18px; }
+.undo:hover { background: var(--surface-highest); }
+.undo i { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent); transform-origin: left; animation: undoT 3s linear forwards; }
+@keyframes undoT { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .undo i { animation: none; opacity: .4; } }
+
+/* KI-Knopf im Eingabefeld (rechts, vor Senden) und das Blatt „Mit KI umschreiben“ */
+.composer .aibtn { flex: none; width: 40px; height: 40px; margin: 4px 4px 4px 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--accent); display: grid; place-items: center; cursor: pointer; }
+.composer .aibtn[hidden] { display: none; }
+.composer .aibtn:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.composer .aibtn .ms { font-size: 22px; }
+.sheet.aish { gap: 10px; }
+.aichips { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 4px; }
+.aichip { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 14px 0 10px; border: 0; border-radius: 18px; background: var(--surface-high); color: var(--on-surface); font-size: 14px; }
+.aichip .ms { font-size: 18px; }
+.aichip.on { background: var(--container); color: var(--on-container); }
+.aiorig { padding: 8px 12px; font-size: 13px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 5.5em; overflow-y: auto; }
+.aiorig small { display: block; font-size: 11px; margin-bottom: 2px; }
+.aiprev { position: relative; min-height: 96px; border-radius: 18px; background: var(--surface-high); }
+.aiout { display: block; width: 100%; min-height: 96px; resize: none; border: 0; outline: 0; background: none; color: var(--on-surface); font: inherit; font-size: 15px; line-height: 1.4; padding: 12px 14px; }
+.aiout[hidden] { display: none; }
+.aiwait { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 96px; color: var(--muted); font-size: 14px; padding: 0 14px; text-align: center; }
+.aiwait[hidden] { display: none; }
+.aiwait .ms.spin { animation: spin .8s linear infinite; }
+.aibtns .btn .ms { font-size: 20px; margin-right: 6px; }
+.aibtns .btn:disabled { opacity: .45; }
+
+/* ---------------- Sticker: ohne Blase (wie WhatsApp) und Favoriten im Plus-Menü ---------------- */
+.b.stkb { background: none !important; padding: 0; box-shadow: none; position: relative; }
+.b.stkb .pic.stk { width: auto; max-width: 160px; max-height: 160px; object-fit: contain; border-radius: 0; margin: 0; }
+.b.stkb .tm { position: absolute; right: 4px; bottom: 4px; margin: 0; padding: 2px 8px; border-radius: 10px; background: rgba(0,0,0,.5); color: #fff !important; opacity: 1 !important; }
+.attchip.on, .dock .attpanel .attchip.on { background: var(--on-surface); color: var(--surface); }
+.stkgrid { flex: none; display: flex; flex-direction: column; gap: 8px; height: min(42vh, 380px); min-height: 180px; }
+.stkhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px; min-height: 32px; }
+.stkhead b { font-weight: 500; font-size: 14px; color: var(--muted); }
+.stkitems { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); grid-auto-rows: 92px; gap: 6px; align-content: start; }
+.stile { position: relative; padding: 6px; border: 0; border-radius: 14px; background: transparent; cursor: pointer; display: grid; place-items: center; -webkit-touch-callout: none; user-select: none; }
+.stile img { max-width: 100%; max-height: 100%; object-fit: contain; pointer-events: none; }
+.stile:hover, .stile:focus-visible { background: var(--surface-high); }
+.stkitems.edit .stile { animation: stkwob .35s ease-in-out infinite alternate; }
+.stkitems.edit .stile:hover { background: color-mix(in srgb, var(--error, #ffb4ab) 18%, transparent); }
+.stkx { position: absolute; top: 2px; right: 2px; font-size: 16px; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; background: var(--error, #ffb4ab); color: var(--on-error, #690005); }
+@keyframes stkwob { from { transform: rotate(-2deg); } to { transform: rotate(2deg); } }
+.stknone { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; text-align: center; padding: 16px; color: var(--muted); }
+.stknone .ms { font-size: 34px; color: var(--accent); }
+.stknone b { color: var(--on-surface); font-weight: 500; }
+@media (prefers-reduced-motion: reduce) { .stkitems.edit .stile { animation: none; } }
+/* „In WhatsApp öffnen“ unter Umfragen und Nachrichten, die hier nicht angezeigt werden können */
+.nodisp-w { display: flex; flex-direction: column; gap: 8px; }
+.openapp { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; margin-top: 4px; padding: 6px 12px; border: 0; border-radius: 999px;
+  background: color-mix(in srgb, currentColor 14%, transparent); color: inherit; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.openapp .ms { font-size: 17px; }
+.openapp:active { opacity: .7; }
+
+/* Gemerkte Nachrichten: Lesezeichen in der Blase, Notiz in Treffern und auf der Info-Seite, Notiz-Blatt */
+.b .tm .bmk { font-size: 13px; vertical-align: -2px; margin-right: 3px; color: var(--accent); }
+.b.me .tm .bmk { color: inherit; }
+.snote { display: flex; align-items: center; gap: 4px; margin-top: 2px; font-size: 12.5px; color: var(--accent); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.snote .ms { font-size: 15px; flex: none; }
+.snote mark { background: color-mix(in srgb, var(--accent) 35%, transparent); color: inherit; border-radius: 3px; }
+.icard .bmrow { margin-bottom: 6px; }
+.bmsheet .bmq { margin: -6px 4px 0; font-size: 13px; color: var(--muted); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.bmsheet textarea { width: 100%; box-sizing: border-box; resize: none; padding: 12px 14px; border: 0; border-radius: 16px; background: var(--surface-high); color: var(--on-surface); font: inherit; font-size: 16px; outline: none; }

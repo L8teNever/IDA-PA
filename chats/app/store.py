@@ -157,6 +157,46 @@ def save_file(src: str, data: bytes, ct: str) -> None:
         db().commit()
 
 
+# ---------------- Sticker-Favoriten ----------------
+# Lange auf einen Sticker drücken → „Zu Favoriten“. Die Datei selbst wird hier gesichert (Volume chats-data), damit der Favorit bleibt,
+# auch wenn Beeper die Nachricht oder Datei später nicht mehr hat. Gleiche Datei = gleiche ID (SHA-256), doppelt geht also nicht.
+MAX_STICKER = 2 * 1024 * 1024
+
+
+def _stickers() -> sqlite3.Connection:
+    d = db()
+    d.execute("CREATE TABLE IF NOT EXISTS stickers (id TEXT PRIMARY KEY, data BLOB NOT NULL, ct TEXT NOT NULL, src TEXT DEFAULT '', at REAL)")
+    return d
+
+
+def stickers() -> list[dict]:
+    """Alle Favoriten, zuletzt hinzugefügte zuerst (ohne die Datei)."""
+    with _lock:
+        return [{"id": i, "ct": c, "src": s} for i, c, s in _stickers().execute("SELECT id, ct, src FROM stickers ORDER BY at DESC")]
+
+
+def sticker(sid: str) -> tuple[bytes, str] | None:
+    with _lock:
+        r = _stickers().execute("SELECT data, ct FROM stickers WHERE id=?", (sid,)).fetchone()
+    return (bytes(r[0]), r[1]) if r else None
+
+
+def add_sticker(data: bytes, ct: str, src: str = "") -> str:
+    import hashlib
+    sid = hashlib.sha256(data).hexdigest()[:32]
+    with _lock:
+        _stickers().execute("INSERT INTO stickers (id, data, ct, src, at) VALUES (?,?,?,?,?) ON CONFLICT (id) DO UPDATE SET at=excluded.at",
+                            (sid, data, ct, src, time.time()))
+        db().commit()
+    return sid
+
+
+def del_sticker(sid: str) -> None:
+    with _lock:
+        _stickers().execute("DELETE FROM stickers WHERE id=?", (sid,))
+        db().commit()
+
+
 # ---------------- Zusammengeführte Chats (nur in IDA Chats; Beeper bleibt unberührt) ----------------
 def _merges() -> sqlite3.Connection:
     d = db()
@@ -266,4 +306,108 @@ def split(grp: str, chat: str | None = None) -> None:
             d.execute("DELETE FROM merge_meta WHERE grp=?", (grp,))
         elif chat:   # herausgenommener Chat war Profilbild/Standard: zurück auf automatisch
             d.execute("UPDATE merge_meta SET avatar=CASE WHEN avatar=? THEN '' ELSE avatar END, send=CASE WHEN send=? THEN '' ELSE send END WHERE grp=?", (chat, chat, grp))
+        d.commit()
+
+
+# ---------------- Entwürfe ----------------
+# Was im Eingabefeld steht und noch nicht gesendet ist. Die App schickt Entwürfe nur gesammelt, wenn man einen Chat verlässt oder die App
+# in den Hintergrund geht – nicht beim Tippen. Ein leerer Text bleibt kurz als „gelöscht“ stehen, damit ein anderes Gerät seinen älteren Entwurf
+# nicht wieder hochlädt. Neuer Zeitstempel gewinnt.
+MAX_DRAFT = 8000
+DRAFT_TOMB_DAYS = 30
+
+
+def _drafts() -> sqlite3.Connection:
+    d = db()
+    d.execute("CREATE TABLE IF NOT EXISTS drafts (chat TEXT PRIMARY KEY, text TEXT NOT NULL, at REAL NOT NULL)")
+    return d
+
+
+def drafts() -> dict[str, dict]:
+    """{Chat: {t, at}} – auch gelöschte (t leer), damit Geräte ihren alten Stand verwerfen."""
+    with _lock:
+        return {c: {"t": t, "at": a} for c, t, a in _drafts().execute("SELECT chat, text, at FROM drafts")}
+
+
+def save_drafts(items: dict[str, dict]) -> dict[str, dict]:
+    """Nur übernehmen, was neuer ist als der gespeicherte Stand. Gibt den Stand danach zurück."""
+    rows = [(str(c)[:300], str(v.get("t") or "")[:MAX_DRAFT], float(v.get("at") or 0)) for c, v in items.items() if c]
+    with _lock:
+        d = _drafts()
+        if rows:
+            d.executemany("INSERT INTO drafts (chat, text, at) VALUES (?,?,?) ON CONFLICT (chat) DO UPDATE SET text=excluded.text, at=excluded.at "
+                          "WHERE excluded.at > drafts.at", rows)
+        d.execute("DELETE FROM drafts WHERE text='' AND at < ?", ((time.time() - DRAFT_TOMB_DAYS * 86400) * 1000,))
+        d.commit()
+        return {c: {"t": t, "at": a} for c, t, a in d.execute("SELECT chat, text, at FROM drafts")}
+
+
+# ---------------- Gemerkte Nachrichten (Lesezeichen) ----------------
+# Pro Nachricht (echter Chat + echte ID) eine Kopie der Nachricht, damit die Liste ohne Beeper-Abfrage zeichnet, und eine eigene Notiz,
+# über die die Suche die Nachricht auch findet („Arbeitszeiten“). Nur hier in IDA Chats, Beeper weiß davon nichts.
+MAX_NOTE = 2000
+MAX_BM_MSG = 40000
+
+
+def _bm() -> sqlite3.Connection:
+    d = db()
+    d.execute("CREATE TABLE IF NOT EXISTS bookmarks (chat TEXT, id TEXT, at TEXT DEFAULT '', saved REAL, note TEXT DEFAULT '', msg TEXT DEFAULT '{}', PRIMARY KEY (chat, id))")
+    return d
+
+
+def _bm_row(r) -> dict:
+    chat, mid, at, saved, note, msg = r
+    try:
+        m = json.loads(msg or "{}")
+    except ValueError:
+        m = {}
+    return {"chat": chat, "id": mid, "at": at, "saved": saved, "note": note or "", "msg": m if isinstance(m, dict) else {}}
+
+
+def bookmarks(chats: list[str] | None = None, full: bool = True) -> list[dict]:
+    """Gemerkte Nachrichten, neueste Nachricht zuerst; chats: nur diese Chats. full=False: ohne Nachrichtenkopie (für die Liste am Gerät)."""
+    q = "SELECT chat, id, at, saved, note, " + ("msg" if full else "'{}'") + " FROM bookmarks"
+    args: list = []
+    if chats is not None:
+        if not chats:
+            return []
+        q += f" WHERE chat IN ({','.join('?' * len(chats))})"
+        args = list(chats)
+    with _lock:
+        rows = _bm().execute(q + " ORDER BY at DESC, saved DESC", args).fetchall()
+    out = [_bm_row(r) for r in rows]
+    if not full:
+        for x in out:
+            x.pop("msg", None)
+    return out
+
+
+def save_bookmark(chat: str, mid: str, msg: dict | None, note: str | None) -> dict:
+    """Merken oder Notiz ändern. msg=None lässt die gespeicherte Kopie, note=None die Notiz stehen."""
+    raw = json.dumps(msg, ensure_ascii=False) if isinstance(msg, dict) else None
+    if raw is not None and len(raw) > MAX_BM_MSG:   # z. B. sehr langer Text: Kopie kürzen statt ablehnen
+        m = dict(msg)
+        m["text"] = str(m.get("text") or "")[:8000]
+        m.pop("links", None)
+        raw = json.dumps(m, ensure_ascii=False)[:MAX_BM_MSG]
+        try:
+            json.loads(raw)
+        except ValueError:
+            raw = json.dumps({"id": mid, "text": m["text"][:4000], "at": m.get("at") or ""}, ensure_ascii=False)
+    at = str((msg or {}).get("at") or "")[:40] if isinstance(msg, dict) else None
+    note_v = None if note is None else str(note).strip()[:MAX_NOTE]
+    with _lock:
+        d = _bm()
+        d.execute("INSERT INTO bookmarks (chat, id, at, saved, note, msg) VALUES (?,?,?,?,?,?) ON CONFLICT (chat, id) DO UPDATE SET "
+                  "at = COALESCE(?, bookmarks.at), note = COALESCE(?, bookmarks.note), msg = COALESCE(?, bookmarks.msg)",
+                  (chat, mid, at or "", time.time() * 1000, note_v or "", raw or "{}", at, note_v, raw))
+        d.commit()
+        r = d.execute("SELECT chat, id, at, saved, note, msg FROM bookmarks WHERE chat=? AND id=?", (chat, mid)).fetchone()
+    return _bm_row(r)
+
+
+def del_bookmark(chat: str, mid: str) -> None:
+    with _lock:
+        d = _bm()
+        d.execute("DELETE FROM bookmarks WHERE chat=? AND id=?", (chat, mid))
         d.commit()
