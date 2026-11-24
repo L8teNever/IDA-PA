@@ -238,6 +238,9 @@ a.file small { color: var(--muted); }
 .composer .attach .ms { font-size: 26px; }
 .send.mic { background: var(--surface-high); color: var(--accent); }
 .composer[hidden], .recbar[hidden] { display: none; }
+.keptbar { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 0 12px calc(env(safe-area-inset-bottom) + 10px); padding: 12px 16px; border-radius: 24px; background: var(--surface-high); color: var(--muted); font-size: 14px; }
+.keptbar .ms { font-size: 20px; }
+.sheet button.danger, .sheet button.danger .ms { color: var(--error, #ffb4ab); }
 .recbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px calc(env(safe-area-inset-bottom) + 10px); border-top: 1px solid var(--line); animation: fade .15s ease-out; }
 .recdot { width: 10px; height: 10px; border-radius: 50%; background: #ff5b5b; flex: none; animation: blink 1.2s infinite; }
 .recbar.paused .recdot { animation: none; opacity: .4; }

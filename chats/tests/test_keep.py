@@ -1,0 +1,68 @@
+"""Gesicherte Chats (keep.py): sichern, lesen, suchen, löschen; „Chat löschen“ blendet aus, bis Neues kommt."""
+import asyncio
+
+from app import api, export, keep, store
+
+API = "/api/v1"
+
+
+def test_sichern_lesen_loeschen(client, monkeypatch):
+    raw = [{"id": str(i), "timestamp": f"2026-11-{10 + i:02d}T10:00:00Z", "senderID": "@a:x", "senderName": "Anna", "type": "TEXT",
+            "text": f"Nachricht {i}" + (" Arbeitszeiten" if i == 2 else "")} for i in range(1, 4)]
+    raw.append({"id": "4", "timestamp": "2026-11-14T10:00:00Z", "senderID": "@a:x", "senderName": "Anna", "type": "IMAGE",
+                "attachments": [{"type": "img", "srcURL": "mxc://x/bild", "mimeType": "image/jpeg", "fileName": "b.jpg"}]})
+    async def meta(cid):
+        return {"title": "Anna", "accountID": "signal", "type": "single"}
+    async def all_msgs(cid, since, job):
+        return list(reversed(raw))
+    async def about(cid):
+        return {"chats": [{"id": cid, "title": "Anna", "people": []}]}
+    async def media(src, mime):
+        return b"JPEGDATA", "image/jpeg"
+    async def info(cid):
+        return {"img": ""}
+    monkeypatch.setattr(export, "chat_meta", meta)
+    monkeypatch.setattr(export, "all_messages", all_msgs)
+    monkeypatch.setattr(api, "about", about)
+    monkeypatch.setattr(api, "fetch_media", media)
+    monkeypatch.setattr(api, "chat_info", info)
+
+    job = {"state": "running", "msgs": 0}
+    asyncio.run(keep._save("77", job))
+    assert job["state"] == "done" and job["msgs"] == 4
+    d = client.get(f"{API}/chats/kept:77/messages").json()
+    assert [m["text"] for m in d["items"]][:3] == ["Nachricht 1", "Nachricht 2 Arbeitszeiten", "Nachricht 3"] and not d["more"]
+    assert all(m["kept"] for m in d["items"])
+    src = next(f["src"] for m in d["items"] for f in m["files"])
+    assert store.load_file(src) == (b"JPEGDATA", "image/jpeg")   # Bild geht danach ohne Beeper
+    assert client.get(f"{API}/chats/kept:77/about").json()["chats"][0]["title"] == "Anna"
+    hits = client.get(f"{API}/chats/kept:77/search", params={"q": "arbeitszeit"}).json()["items"]
+    assert [h["text"] for h in hits] == ["Nachricht 2 Arbeitszeiten"]
+    lst = keep.kept_list()
+    assert lst[0]["id"] == "kept:77" and lst[0]["title"] == "Anna" and lst[0]["n"] == 4
+    assert client.delete(f"{API}/kept/kept:77").json()["ok"]
+    assert keep.kept_list() == [] and store.load_file(src) is None
+    assert client.get(f"{API}/chats/kept:77/messages").json()["items"] == []
+
+
+def test_chat_loeschen_blendet_aus():
+    store.hide_chat("5", "2026-11-20T10:00:00Z")
+    items = [{"id": "5", "at": "2026-11-20T10:00:00Z"}, {"id": "6", "at": "2026-11-21T10:00:00Z"}]
+    assert [c["id"] for c in store.drop_hidden(items)] == ["6"]
+    # neue Nachricht: wieder da, und der Eintrag ist weg
+    assert [c["id"] for c in store.drop_hidden([{"id": "5", "at": "2026-11-22T10:00:00Z"}])] == ["5"]
+    assert [c["id"] for c in store.drop_hidden([{"id": "5", "at": "2026-11-19T10:00:00Z"}])] == ["5"]
+
+
+def test_chat_loeschen_api_zusammengefuehrt(client, monkeypatch):
+    calls = []
+    async def rest(method, path, body=None):
+        calls.append(path)
+        return {}
+    monkeypatch.setattr(api, "rest_call", rest)
+    monkeypatch.setattr(api, "group_members", lambda cid: ["a1", "b2"] if cid == "g1" else [])
+    assert client.post(f"{API}/chats/g1/hide", json={}).json()["ok"]
+    assert sorted(calls) == ["/v1/chats/a1/archive", "/v1/chats/b2/archive"]
+    # ohne Zeit: ab jetzt – ältere Chats bleiben weg, eine neue Nachricht holt sie zurück
+    assert store.drop_hidden([{"id": "a1", "at": "2026-01-01T00:00:00Z"}, {"id": "b2", "at": "2999-01-01T00:00:00Z"}]) == [{"id": "b2", "at": "2999-01-01T00:00:00Z"}]
+    assert client.post(f"{API}/chats/kept:1/hide", json={}).status_code == 400

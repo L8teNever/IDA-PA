@@ -235,6 +235,12 @@ beim Scrollen stehen. Ohne View Transitions im Browser oder bei „Bewegung redu
 - Nur in IDA Chats, Beeper weiß davon nichts. Gespeichert in `chats.db` (Tabelle `bookmarks`: Chat, ID, Notiz und eine Kopie der Nachricht, damit Liste und Suche ohne Beeper-Abfrage gehen). Bei zusammengeführten Chats zählt der echte Chat der Nachricht.
 - Sparsam: Das Gerät hält nur „Chat|ID → Notiz“ (`localStorage`, `chats-bm`) und holt die Liste beim Start und beim Zurückholen der App (`GET /bookmarks`). Kein Timer, kein Live. API: `PUT/DELETE /bookmarks/{chat}/{id}`, `GET /chats/{id}/bookmarks`, Suche mit `bm=1`.
 
+## Chat löschen und Chats sichern
+
+- **Chat löschen** (Chat lange drücken oder Chat-Info → „Chat löschen“, mit Rückfrage): Beeper kann Chats über seine Schnittstelle nicht löschen. Der Chat wird deshalb in Beeper archiviert und hier ausgeblendet (Tabelle `hidden_chats` in `chats.db`), bis eine neue Nachricht kommt, wie bei WhatsApp. Die Suche findet ihn weiter, damit man neu schreiben kann. Bei zusammengeführten Chats gilt das für alle Chats dahinter.
+- **Chat sichern** (Chat-Info → „Chat sichern“): Der ganze Verlauf samt Bildern, Videos und Sprachnachrichten (höchstens 1 GB je Chat) landet in `chats.db` (Tabellen `kept`, `kept_msgs`, Dateien in `files`). Das läuft im Hintergrund (`POST /kept/{id}`, Fortschritt `GET /kept/{id}/job`), auch wenn man die Seite verlässt. Nochmal sichern ergänzt Neues.
+- Kennt Beeper den Chat nicht mehr (z. B. Signal nach Nummernwechsel neu verbunden), steht die Sicherung als eigener Chat `kept:<Chat-ID>` in der Liste: nur lesen, mit Suche und Lesezeichen. Sie bleibt, bis man sie selbst löscht („Sicherung löschen“, mit Rückfrage, `DELETE /kept/{id}`). Code: `chats/app/keep.py`.
+
 ## Sticker und Sticker-Favoriten
 
 - Beeper markiert Sticker (`isSticker`, meist WebP). Die App zeigt sie ohne Blase, höchstens 160 px groß, wie WhatsApp.

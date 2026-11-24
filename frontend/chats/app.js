@@ -537,9 +537,17 @@ async function loadUntis() {
   } catch { /* letzter Stand bleibt */ }
 }
 const untisChat = (id) => UNTIS.items.find((x) => x.id === id) || UNTIS.teachers.find((x) => x.id === id) || (isUntis(id) ? { id, title: id.slice(6).replace(/-/g, " "), network: "untis", type: "single", untis: true, unread: 0 } : null);
-const ownChat = (id) => isIda(id) || isUntis(id);   // nicht aus Beeper: nur Text, keine Reaktionen/Anhänge/Bearbeiten
-const extraRows = () => [...(IDA ? [IDA] : []), ...UNTIS.items];   // eigene Chats neben denen aus Beeper
-const known = (id) => isIda(id) ? IDA : isUntis(id) ? untisChat(id) : S.chats.find((x) => x.id === id) || PINS.find((x) => x.id === id) || DIR.get(id) || orgStub(id);
+// Gesicherte Chats (chats/app/keep.py): „kept:<Chat-ID>“, nur lesen. In der Liste stehen sie, sobald Beeper den Chat nicht mehr kennt
+// (z. B. Signal nach Nummernwechsel neu verbunden) – bis man die Sicherung selbst löscht.
+const isKept = (id) => String(id || "").startsWith("kept:");
+let KEPT = (() => { try { return JSON.parse(localStorage.getItem("chats-kept") || "[]"); } catch { return []; } })();
+const KEEPJOB = new Map(), KEEPPOLL = new Set();
+const saveKept = () => { try { localStorage.setItem("chats-kept", JSON.stringify(KEPT)); } catch { /* egal */ } };
+const keptOf = (id) => KEPT.find((k) => k.id === id || k.orig === id);
+const keptRows = () => KEPT.filter((k) => k.gone);
+const ownChat = (id) => isIda(id) || isUntis(id) || isKept(id);   // nicht aus Beeper: nur Text, keine Reaktionen/Anhänge/Bearbeiten
+const extraRows = () => [...(IDA ? [IDA] : []), ...UNTIS.items, ...keptRows()];   // eigene Chats neben denen aus Beeper
+const known = (id) => isIda(id) ? IDA : isUntis(id) ? untisChat(id) : isKept(id) ? keptOf(id) || { id, title: "Gesicherter Chat", network: "", type: "single", kept: true, unread: 0, av: id } : S.chats.find((x) => x.id === id) || PINS.find((x) => x.id === id) || DIR.get(id) || orgStub(id);
 
 // ---------------- Verzeichnis: jeder Chat, der einmal geladen war (Name, Netzwerk), im Browser gemerkt ----------------
 // Damit findet die Suche Leute sofort beim Tippen (Beepers Antwort kommt danach dazu), und Chats, die nicht mehr in der
@@ -581,7 +589,7 @@ const dupKey = (c) => `${norm(c.title || "").replace(/[\u2066-\u2069\s]/g, "")}|
 // Verzeichnis – sonst steht es bei der Suche doppelt da und lässt sich nicht öffnen. Pro Chat höchstens einmal je Sitzung gefragt.
 const ALIVE = new Set();
 async function dropDead(ids) {
-  ids = ids.filter((id) => id && !ALIVE.has(id) && !isGrp(id) && !isIda(id) && !isUntis(id) && !PINS.some((p) => p.id === id)).slice(0, 100);
+  ids = ids.filter((id) => id && !ALIVE.has(id) && !isGrp(id) && !isIda(id) && !isUntis(id) && !isKept(id) && !PINS.some((p) => p.id === id)).slice(0, 100);
   if (!ids.length) return;
   ids.forEach((id) => ALIVE.add(id));
   let gone = [];
@@ -782,16 +790,17 @@ function infoHtml(c, d) {
     ${!isGroup && !c.merged && other(one) && (other(one).username || other(one).email) ? `<div class="icard">${other(one).username ? row("alternate_email", esc(other(one).username), "Benutzername") : ""}${other(one).email ? row("mail", esc(other(one).email), "E-Mail") : ""}</div>` : ""}
     <div class="icard">
       ${expiry ? row("timer", "Selbstlöschende Nachrichten", `Nach ${per(expiry)}`) : ""}
-      ${row(isMuted(c.id) ? "notifications_off" : "notifications", isMuted(c.id) ? "Stummgeschaltet" : "Stummschalten", isMuted(c.id) ? muteText(c.id) : "Keine Benachrichtigungen aufs Handy", 'data-i="mute"')}
+      ${isKept(c.id) ? "" : row(isMuted(c.id) ? "notifications_off" : "notifications", isMuted(c.id) ? "Stummgeschaltet" : "Stummschalten", isMuted(c.id) ? muteText(c.id) : "Keine Benachrichtigungen aufs Handy", 'data-i="mute"')}
       ${!ownChat(c.id) ? row("mark_chat_read", "Automatisch als gelesen", esc(AR_TEXT[arOf(c.id)] + (!arOwn(c.id) && arNet(c.id) ? ` (wie alle ${netName(c.network)}-Chats)` : "")), 'data-i="autoread"') : ""}
       ${row(visOf(c) ? "visibility_off" : "visibility", "Auf der Startseite", esc(VIS_TEXT[visOf(c)] + (!ownVis(c) && netVis(c) ? ` (wie alle ${netName(c.network)}-Chats)` : "")), 'data-i="vis"')}
       ${row("label", "Listen", esc(ORG.labels.filter((l) => inLabel(l, c)).map((l) => l.name).join(", ") || "In keiner Liste"), 'data-i="lists"')}
       ${!ownChat(c.id) ? row("archive", "Archivieren", "In Beeper archivieren – taucht bei einer neuen Nachricht wieder auf", 'data-i="arch"') : ""}
       ${chats.some((x) => x.muted) ? row("notifications_off", "In Beeper stummgeschaltet", "Auch hier keine Benachrichtigungen") : ""}
       ${left(c) ? row("done_all", "Als gelesen markieren", "", 'data-i="read"') : !ownChat(c.id) ? row("mark_chat_unread", "Als ungelesen markieren", "", 'data-i="unread"') : ""}
-      ${!ida ? row("call_merge", "Mit anderem Chat zusammenführen", "", 'data-i="merge"') : ""}
+      ${!ida && !isKept(c.id) ? row("call_merge", "Mit anderem Chat zusammenführen", "", 'data-i="merge"') : ""}
       ${c.merged ? `<button class="irow danger" data-i="split"><span class="ms">call_split</span><span class="it"><b>Zusammenführung aufheben</b></span></button>` : ""}
     </div>
+    ${keepCard(c)}
   </div>`;
 }
 function bmLine(m) {   // eine Zeile für gemerkte Nachrichten (Info-Seite, Suche): Text oder Art der Datei
@@ -848,6 +857,9 @@ document.addEventListener("click", (e) => {
   if (a === "vis") return visMenu(c);
   if (a === "lists") return labelPick(c);
   if (a === "arch") { closeInfo(); return archiveChat(c, true); }
+  if (a === "keep") return keepChat(c);
+  if (a === "del") return deleteChat(c);
+  if (a === "kdel") return deleteKept(keptOf(c.id));
   if (a === "read") { markRead(c); return closeInfo(); }
   if (a === "unread") { markUnread(c); return closeInfo(); }
   if (a === "merge") return chatPick({ title: "Zusammenführen mit …", verb: "Zusammenführen", multi: true, from: c, skip: new Set(["ida", ...(c.merged || [c]).map((x) => x.id)]) }, (to) => { closeInfo(); doMerge(c, to); });
@@ -980,19 +992,23 @@ function rowMenu(c) {
   d.innerHTML = `<div class="ctx-back"></div><div class="sheet">
     <button data-p="pin"><span class="ms">push_pin</span>${on ? "Nicht mehr anpinnen" : "Anpinnen"}</button>
     <button data-p="mute"><span class="ms">${isMuted(c.id) ? "notifications" : "notifications_off"}</span>${isMuted(c.id) ? "Stummschaltung ändern" : "Stummschalten"}</button>
-    ${!ida ? '<button data-p="merge"><span class="ms">call_merge</span>Mit anderem Chat zusammenführen</button>' : ""}
+    ${!ida && !isKept(c.id) ? '<button data-p="merge"><span class="ms">call_merge</span>Mit anderem Chat zusammenführen</button>' : ""}
     ${c.merged ? '<button data-p="gset"><span class="ms">tune</span>Name, Profilbild, Standard</button>' : ""}
     ${c.merged ? '<button data-p="split"><span class="ms">call_split</span>Zusammenführung aufheben</button>' : ""}
     ${left(c) ? '<button data-p="read"><span class="ms">done_all</span>Als gelesen markieren</button>' : !own ? '<button data-p="unread"><span class="ms">mark_chat_unread</span>Als ungelesen markieren</button>' : ""}
     <button data-p="vis"><span class="ms">${visOf(c) ? "visibility_off" : "visibility"}</span>Auf der Startseite<small>${esc(VIS_TEXT[visOf(c)])}</small></button>
     <button data-p="lists"><span class="ms">label</span>Listen<small>${esc(ORG.labels.filter((l) => inLabel(l, c)).map((l) => l.name).join(", "))}</small></button>
-    ${!own ? `<button data-p="arch"><span class="ms">${S.f === "archive" ? "unarchive" : "archive"}</span>${S.f === "archive" ? "Aus dem Archiv holen" : "Archivieren"}</button>` : ""}</div>`;
+    ${!own ? `<button data-p="arch"><span class="ms">${S.f === "archive" ? "unarchive" : "archive"}</span>${S.f === "archive" ? "Aus dem Archiv holen" : "Archivieren"}</button>` : ""}
+    ${!own ? '<button data-p="del" class="danger"><span class="ms">delete</span>Chat löschen</button>' : ""}
+    ${isKept(c.id) ? '<button data-p="kdel" class="danger"><span class="ms">delete_forever</span>Sicherung löschen</button>' : ""}</div>`;
   d.addEventListener("click", (e) => {
     const p = e.target.closest("[data-p]")?.dataset.p;
     closeMenu();
     if (p === "vis") return visMenu(c);
     if (p === "lists") return labelPick(c);
     if (p === "arch") return archiveChat(c, S.f !== "archive");
+    if (p === "del") return deleteChat(c);
+    if (p === "kdel") return deleteKept(keptOf(c.id) || c);
     if (p === "pin") togglePin(c);
     if (p === "read") markRead(c);
     if (p === "unread") markUnread(c);
@@ -1037,7 +1053,7 @@ function drawList() {
   const pinIds = new Set(PINS.map((p) => p.id)), showPins = S.f === "all" && !S.q;
   const pinned = showPins ? collapse(PINS.map((p) => { const c = known(p.id); return c ? { ...c, pinned: true } : p; })) : [];
   const pinGrp = new Set(pinned.map((c) => c.id));
-  const raw = S.q ? [...S.chats, ...(IDA ? [IDA] : []), ...UNTIS.items, ...UNTIS.teachers.filter((t) => !UNTIS.items.some((x) => x.id === t.id)).filter((c) => norm(c.title).includes(norm(S.q)))]
+  const raw = S.q ? [...S.chats, ...(IDA ? [IDA] : []), ...UNTIS.items, ...UNTIS.teachers.filter((t) => !UNTIS.items.some((x) => x.id === t.id)).filter((c) => norm(c.title).includes(norm(S.q))), ...keptRows().filter((c) => norm(c.title).includes(norm(S.q)))]
     : S.f === "archive" ? S.chats : [...S.chats, ...extraRows().filter((x) => !S.chats.some((c) => c.id === x.id))];
   const all = collapse(showPins ? raw.filter((c) => !pinIds.has(c.id)) : raw).filter((c) => !pinGrp.has(c.id));
   const rest = (S.f === "unread" && !S.q ? all.filter(left) : all.filter(shown)).sort((a, b) => S.q ? 0 : (b.at || "").localeCompare(a.at || ""));
@@ -1408,6 +1424,7 @@ async function openChat() {
   });
   $("#attachBtn").onclick = attachMenu;
   $("#aiBtn").onclick = aiSheet;
+  if (isKept(S.id)) { $("#form").hidden = true; $("#dock").insertAdjacentHTML("beforeend", `<div class="keptbar"><span class="ms">inventory_2</span>Gesicherter Chat${keptOf(S.id)?.saved ? ` vom ${new Date(keptOf(S.id).saved * 1000).toLocaleDateString("de-DE")}` : ""} · nur lesen</div>`); }
   if (ownChat(S.id)) { ta.placeholder = isIda(S.id) ? "Nachricht an Ida" : `Nachricht an ${clean(cur()?.title || "")} (WebUntis)`; sendMode(); }
   $("#toBtn").onclick = toMenu; toChip(); sendMode();
   $("#recbar").addEventListener("click", (e) => { const a = e.target.closest("[data-rec]")?.dataset.rec; if (a) recAction(a); });
@@ -3704,6 +3721,76 @@ async function archiveChat(c, on) {
     if (S.id === c.id && on) back();
   } catch (e) { S.chats = before; drawList(); toast(`Ging nicht: ${e.message}`); }
 }
+// ---------------- Chat löschen und Chats sichern (chats/app/keep.py) ----------------
+async function deleteChat(c) {
+  const k = keptOf(c.id);
+  if (!await sure(`${clean(c.title || "Chat")} löschen?`, `Der Chat verschwindet aus der Liste und wird in Beeper archiviert. Schreibt jemand neu, ist er wieder da.${k ? " Die Sicherung bleibt." : ""}`, "Löschen", true)) return;
+  const ids = new Set([c.id, ...(c.merged || []).map((m) => m.id)]), before = S.chats;
+  S.chats = S.chats.filter((x) => !ids.has(x.id)); drawList(); cacheList();
+  try {
+    await api(`/chats/${encodeURIComponent(c.id)}/hide`, { method: "POST", body: JSON.stringify({ at: c.at || "" }) });
+    toast(`${clean(c.title || "Chat")} gelöscht`);
+    if (S.id === c.id) { if ($("#info")) closeInfo(); back(); }
+  } catch (e) { S.chats = before; drawList(); toast(`Löschen ging nicht: ${e.message}`); }
+}
+async function deleteKept(k) {
+  if (!k) return;
+  if (!await sure("Sicherung löschen?", `Der gesicherte Verlauf von ${clean(k.title || "Chat")} (${k.n || 0} Nachrichten) samt Bildern, Videos und Sprachnachrichten ist dann weg. Das lässt sich nicht rückgängig machen.`, "Endgültig löschen", true)) return;
+  try {
+    await api(`/kept/${encodeURIComponent(k.id)}`, { method: "DELETE" });
+    KEPT = KEPT.filter((x) => x.id !== k.id); KEEPJOB.delete(k.orig); saveKept();
+    toast("Sicherung gelöscht"); drawList(); redrawInfo();
+    if (S.id === k.id) { if ($("#info")) closeInfo(); back(); }
+  } catch (e) { toast(`Löschen ging nicht: ${e.message}`); }
+}
+async function loadKept() {
+  try {
+    const d = await api("/kept");
+    KEPT = d.items || []; saveKept();
+    for (const [id, j] of Object.entries(d.jobs || {})) { KEEPJOB.set(id, j); if (j.state === "running" || j.state === "files") pollKeep(id); }
+    drawList(); redrawInfo();
+  } catch { /* letzter Stand bleibt */ }
+}
+async function keepChat(c) {
+  const id = c.id, j = KEEPJOB.get(id);
+  if (j && (j.state === "running" || j.state === "files")) return;
+  try { KEEPJOB.set(id, await api(`/kept/${encodeURIComponent(id)}`, { method: "POST" })); redrawInfo(); toast("Chat wird gesichert – das läuft im Hintergrund weiter"); pollKeep(id); }
+  catch (e) { toast(`Sichern ging nicht: ${e.message}`); }
+}
+async function pollKeep(id) {
+  if (KEEPPOLL.has(id)) return; KEEPPOLL.add(id);
+  try {
+    for (let n = 0, miss = 0; n < 1800 && miss < 20; n++) {   // höchstens eine Stunde
+      await new Promise((ok) => setTimeout(ok, document.hidden ? 10000 : 2000));
+      let j; try { j = await api(`/kept/${encodeURIComponent(id)}/job`); miss = 0; } catch { miss++; continue; }
+      KEEPJOB.set(id, j);
+      if (j.kept) { KEPT = [...KEPT.filter((x) => x.orig !== id), { ...j.kept, gone: keptOf(id)?.gone || false }]; saveKept(); }
+      redrawInfo();
+      if (j.state === "done") { toast(`${clean(j.kept?.title || "Chat")} gesichert: ${j.msgs} Nachrichten`); return; }
+      if (j.state === "error") { toast(`Sichern ging nicht: ${j.error || "Fehler"}`); return; }
+      if (j.state === "none") return;
+    }
+  } finally { KEEPPOLL.delete(id); }
+}
+function keepCard(c) {
+  const row = (icon, main, small, attrs, cls = "") => `<button class="irow ${cls}" ${attrs}><span class="ms">${icon}</span><span class="it"><b>${main}</b>${small ? `<small>${small}</small>` : ""}</span></button>`;
+  const when = (k) => k?.saved ? `${new Date(k.saved * 1000).toLocaleDateString("de-DE")} ${fmtTime.format(new Date(k.saved * 1000))}` : "";
+  if (isKept(c.id)) {
+    const k = keptOf(c.id) || c;
+    return `<div class="icard"><small>Gesicherter Chat</small>
+      ${row("inventory_2", `${k.n || 0} Nachrichten · ${k.files || 0} Dateien`, `Gesichert am ${when(k)} – nur lesen. Beeper kennt den Chat nicht mehr.`, "")}
+      ${row("delete_forever", "Sicherung löschen", "Verlauf und Dateien endgültig löschen", 'data-i="kdel"', "danger")}</div>`;
+  }
+  if (ownChat(c.id)) return "";
+  const k = keptOf(c.id), j = KEEPJOB.get(c.id), busy = j && (j.state === "running" || j.state === "files");
+  const sub = busy ? (j.state === "files" ? `Dateien ${j.files_done || 0} von ${j.files_total || 0} …` : `${j.msgs || 0} Nachrichten gelesen …`)
+    : j?.state === "error" ? `Ging nicht: ${esc(j.error || "Fehler")} – tippen zum Wiederholen`
+    : k ? `${k.n} Nachrichten, gesichert am ${when(k)} – tippen für Neues` : "Ganzen Verlauf samt Bildern hier speichern. Bleibt, auch wenn du das Konto neu verbindest.";
+  return `<div class="icard"><small>Sichern und löschen</small>
+    ${row(busy ? "hourglass_top" : k ? "inventory_2" : "save", busy ? "Wird gesichert …" : k ? "Sicherung aktualisieren" : "Chat sichern", sub, busy ? "" : 'data-i="keep"')}
+    ${k && !busy ? row("delete_forever", "Sicherung löschen", "", 'data-i="kdel"', "danger") : ""}
+    ${row("delete", "Chat löschen", "Aus der Liste nehmen, bis eine neue Nachricht kommt", 'data-i="del"', "danger")}</div>`;
+}
 loadAutoRead();
 loadMutes();
 loadPrefs();
@@ -3713,7 +3800,7 @@ if (readLsrch()) showLsrch(true);
 if (readSett()) openSett(false);
 try { const c = JSON.parse(localStorage.getItem(LIST_KEY) || "[]"); if (c.length && !S.chats.length && !S.q) { S.chats = c; S.next = null; drawList(); } } catch { /* egal */ }
 loadChats(S.chats.length ? { quiet: true, keep: false } : {});
-loadOrg(); loadDrafts(); loadBm();
+loadOrg(); loadDrafts(); loadBm(); loadKept();
 addEventListener("pagehide", flushDrafts);
 live(!document.hidden);
 

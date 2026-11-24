@@ -411,3 +411,47 @@ def del_bookmark(chat: str, mid: str) -> None:
         d = _bm()
         d.execute("DELETE FROM bookmarks WHERE chat=? AND id=?", (chat, mid))
         d.commit()
+
+
+def drop_files(srcs: list[str]) -> None:
+    """Gesicherte Dateien wegwerfen (z. B. beim Löschen einer Chat-Sicherung)."""
+    if not srcs:
+        return
+    with _lock:
+        _files().executemany("DELETE FROM files WHERE src=?", [(tkey(s),) for s in srcs])
+        db().commit()
+
+
+# ---------------- Gelöschte Chats (keep.py): in der App ausgeblendet, bis etwas Neueres kommt ----------------
+def _hidden() -> sqlite3.Connection:
+    d = db()
+    d.execute("CREATE TABLE IF NOT EXISTS hidden_chats (chat TEXT PRIMARY KEY, at TEXT DEFAULT '', saved REAL)")
+    return d
+
+
+def hide_chat(chat: str, at: str) -> None:
+    with _lock:
+        _hidden().execute("INSERT OR REPLACE INTO hidden_chats (chat, at, saved) VALUES (?,?,?)", (chat, at, time.time()))
+        db().commit()
+
+
+def drop_hidden(items: list[dict]) -> list[dict]:
+    """Chats ohne Gelöschte. Kommt nach dem Löschen eine neue Nachricht (at neuer), ist der Chat wieder da und der Eintrag weg."""
+    with _lock:
+        hid = dict(_hidden().execute("SELECT chat, at FROM hidden_chats").fetchall())
+    if not hid:
+        return items
+    out, back = [], []
+    for c in items:
+        ids = [c.get("id"), *[m.get("id") for m in c.get("merged") or []]]
+        cut = next((hid[i] for i in ids if i in hid), None)
+        if cut is None:
+            out.append(c)
+        elif cut and (c.get("at") or "") > cut:
+            out.append(c)
+            back += [i for i in ids if i in hid]
+    if back:
+        with _lock:
+            _hidden().executemany("DELETE FROM hidden_chats WHERE chat=?", [(i,) for i in back])
+            db().commit()
+    return out

@@ -278,7 +278,7 @@ async def chat_alive(cid: str) -> bool:
 
 @router.post("/chats/alive")
 async def chats_alive(body: Alive):
-    ids = list(dict.fromkeys(str(i)[:300] for i in body.ids if i and str(i) != "ida" and not str(i).startswith("untis:")))
+    ids = list(dict.fromkeys(str(i)[:300] for i in body.ids if i and str(i) != "ida" and not str(i).startswith(("untis:", "kept:"))))
     alive = await asyncio.gather(*(chat_alive(i) for i in ids))
     return {"gone": [i for i, ok in zip(ids, alive) if not ok]}
 
@@ -327,6 +327,10 @@ async def build_list(q: str = "", unread: bool = False, inbox: str = "primary", 
     await fill_kinds(items)
     if unread:
         items = [c for c in items if c["unread"]]
+    try:   # „Chat löschen“ (keep.py): ausgeblendet, bis eine neue Nachricht kommt; die Suche findet ihn aber (neu anschreiben)
+        items = items if q else store.drop_hidden(items)
+    except Exception as e:  # noqa: BLE001
+        log.warning("Gelöschte Chats nicht lesbar: %s", e)
     return {"items": items, "next": nxt}
 
 
@@ -856,6 +860,9 @@ async def search_chat(chat_id: str, q: str = "", media: str = "", start: str = "
     todo = [c for c in ids if not cursor or curs.get(c)]
 
     async def one(c: str) -> tuple[str, dict]:
+        if c.startswith("kept:"):   # gesicherter Chat: in der Sicherung suchen
+            from . import keep
+            return c, {"_untis_items": keep.search(c[len("kept:"):], q, kinds, start, end)}
         if c.startswith("untis:"):
             from . import untis
             d = await untis.messages(c[len("untis:"):], "", "before")

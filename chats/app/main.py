@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import api, export, ida, live, org, push, schedule, smartcopy, stt, untis
+from . import api, export, ida, keep, live, org, push, schedule, smartcopy, stt, untis
 from .config import get_settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -76,6 +76,7 @@ def create_app() -> FastAPI:
                 api.list_dirty()
     app.include_router(ida.router)   # vor api: /chats/ida/… ist der Chat mit Ida, nicht Beeper
     app.include_router(untis.router)   # vor api: /chats/untis:…/… sind WebUntis-Nachrichten
+    app.include_router(keep.router)   # vor api: /chats/kept:…/… sind gesicherte Chats
     app.include_router(api.router)
     app.include_router(schedule.router)
     app.include_router(stt.router)
