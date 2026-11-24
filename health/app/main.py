@@ -605,8 +605,9 @@ async def fs_op(dev: str, op: str, body: PathIn, who: str = User):
 
 # ---- Docker ----
 @app.get("/api/v1/devices/{dev}/docker")
-async def docker(dev: str, _: str = User):
-    return await tasks.docker_overview(hub(), _dev(dev)["id"])
+async def docker(dev: str, stats: bool = False, _: str = User):
+    """Stacks und alle Container (auch gestoppte); mit stats zusätzlich CPU/RAM je Container und Platz von Images/Volumes."""
+    return await tasks.docker_overview(hub(), _dev(dev)["id"], stats)
 
 
 class ActionIn(BaseModel):

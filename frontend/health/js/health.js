@@ -168,7 +168,8 @@ async function infoTab(d, body) {
       <section class="card"><div class="card-head"><h3><span class="ms">hard_drive</span>Platten-Durchsatz</h3><span class="legend"><i style="background:${COLORS[4]}"></i>Lesen <i style="background:${COLORS[5]}"></i>Schreiben</span></div><div class="chart-box" id="chIo"></div></section>
       <section class="card"><div class="card-head"><h3><span class="ms">speed</span>Last</h3><span class="muted small">Load (1 Min)</span></div><div class="chart-box" id="chLoad"></div></section>
     </div>
-    <div class="hp-cols" id="details"></div>`;
+    <div class="hp-cols" id="details"></div>
+    <div id="usage"></div>`;
   const opt = (fmt, extra = {}) => ({ t: [], series: [], fmt, height: 190, ...extra });
   const ch = {
     cpu: lineChart($("chCpu"), opt((v) => `${Math.round(v)} %`, { max: 100 })),
@@ -232,11 +233,21 @@ async function infoTab(d, body) {
   }
   drawNow(d);
   await load();
+  // Wer verbraucht was (System + Docker-Container): Momentaufnahme vom Gerät, jede Minute neu
+  let lastUse = 0;
+  const loadUsage = async () => {
+    lastUse = Date.now();
+    if (!d.online) return;
+    const r = await api.get(`/devices/${d.id}/docker`, { stats: 1 }).catch(() => null);
+    if (r && $("usage")) $("usage").innerHTML = r.docker ? usageCard(S.devices.find((x) => x.id === d.id) || d, r, true) : "";
+  };
+  loadUsage();
   let last = 0;
   return {
     onLive: (dd, m) => {
       if (m.t !== "m" && m.t !== "info") return;
       drawNow(dd);
+      if (Date.now() - lastUse > 60000) loadUsage();
       // Verlauf alle 30 s nachladen (nur im Kurzzeitraum sinnvoll)
       if (range <= 21600 && Date.now() - last > 30000) { last = Date.now(); load(); }
     },
@@ -368,21 +379,61 @@ export async function editFile(d, path, after, isNew = false) {
   if (s) s.onclick = () => attempt(async () => { await api.post(`/devices/${d.id}/fs/write`, { path, content: t.value }); after?.(); }, "Gespeichert");
 }
 
+// ---- Verbrauch: System und Docker-Container (CPU, RAM) und Platz von Docker ----
+function usageCard(d, r, compact) {
+  const m = d.latest || {}, cores = d.info?.cores || 1;
+  const run = r.containers.filter((c) => c.usage);
+  const cpu = (c) => (c.usage.cpu || 0) / cores;          // docker stats: % eines Kerns → Anteil am ganzen Gerät
+  const dCpu = run.reduce((a, c) => a + cpu(c), 0), dMem = run.reduce((a, c) => a + (c.usage.mem || 0), 0);
+  const hostCpu = m.cpu ?? null, [memUsed, memTot] = m.mem || [null, null];
+  const sysCpu = hostCpu != null ? Math.max(0, hostCpu - dCpu) : null, sysMem = memUsed != null ? Math.max(0, memUsed - dMem) : null;
+  const split = (parts, total) => `<span class="hp-split">${parts.map(([v, col]) => `<i style="width:${Math.max(0, Math.min(100, (v / (total || 1)) * 100)).toFixed(1)}%;background:${col}"></i>`).join("")}</span>`;
+  const head = (icon, label, val, sub, bar) => `<div class="hp-use-row"><div class="hp-use-top"><span class="ms">${icon}</span><b>${label}</b><span class="spacer"></span><span class="num">${val}</span></div>${bar}<div class="muted small">${sub}</div></div>`;
+  const rows = [{ name: "System", sub: "Betriebssystem und alles außerhalb von Docker", icon: "computer", cpu: sysCpu, mem: sysMem },
+    ...run.map((c) => ({ name: c.service || c.name, sub: c.stack || c.image, icon: "deployed_code", cpu: cpu(c), mem: c.usage.mem }))]
+    .sort((a, b) => (b.mem || 0) - (a.mem || 0));
+  const list = (compact ? rows.slice(0, 8) : rows).map((x) => `<div class="hp-row"><span class="ms" style="color:${x.name === "System" ? COLORS[5] : "var(--accent)"}">${x.icon}</span>
+      <span class="grow"><b>${esc(x.name)}</b> <span class="muted small">${esc(x.sub || "")}</span></span>
+      <span class="num" title="CPU">${x.cpu != null ? fmtPct(x.cpu) : "–"}</span>${bar(memTot ? (x.mem || 0) / memTot : 0)}<span class="num hp-w" title="RAM">${fmtBytes(x.mem)}</span></div>`).join("");
+  const disk = Object.fromEntries((r.disk || []).map((x) => [x.type, x]));
+  const unused = r.unused_images || [];
+  const dk = [["Images", "Images"], ["Container", "Containers"], ["Volumes", "Local Volumes"], ["Build-Cache", "Build Cache"]]
+    .filter(([, k]) => disk[k]).map(([l, k]) => `<span><b>${fmtBytes(disk[k].size)}</b> ${l} (${disk[k].count})</span>`).join("");
+  return `<section class="card"><div class="card-head"><h3><span class="ms">donut_large</span>Wer verbraucht was</h3><span class="muted small">jetzt</span></div>
+    <div class="hp-use">
+      ${head("memory", "CPU", hostCpu != null ? fmtPct(hostCpu) : "–", `<i class="hp-key" style="background:${COLORS[5]}"></i>System ${fmtPct(sysCpu)} · <i class="hp-key" style="background:var(--accent)"></i>Docker ${fmtPct(dCpu)}`,
+        split([[sysCpu || 0, COLORS[5]], [dCpu, "var(--accent)"]], 100))}
+      ${head("memory_alt", "RAM", `${fmtBytes(memUsed)} von ${fmtBytes(memTot)}`, `<i class="hp-key" style="background:${COLORS[5]}"></i>System ${fmtBytes(sysMem)} · <i class="hp-key" style="background:var(--accent)"></i>Docker ${fmtBytes(dMem)} · frei ${fmtBytes(memTot - memUsed)}`,
+        split([[sysMem || 0, COLORS[5]], [dMem, "var(--accent)"]], memTot))}
+    </div>
+    <div class="hp-list">${list}${compact && rows.length > 8 ? `<div class="muted small pad">… und ${rows.length - 8} weitere im Tab Docker</div>` : ""}</div>
+    ${dk ? `<div class="hp-dk muted small"><span class="ms">hard_drive</span>${dk}</div>` : ""}
+    ${!compact && unused.length ? `<details class="hp-unused"><summary class="muted small">${unused.length} Images ohne Container · ${fmtBytes(unused.reduce((a, x) => a + (x.size || 0), 0))}</summary>
+      <div class="hp-list">${unused.map((x) => `<div class="hp-row"><span class="ms">layers</span><span class="grow">${esc(x.name)} <span class="muted small">${esc(x.created || "")}</span></span><span class="num">${fmtBytes(x.size)}</span></div>`).join("")}</div></details>` : ""}
+  </section>`;
+}
+
 // ---- Docker ----
 async function dockerTab(d, body) {
-  body.innerHTML = `<section class="card"><div class="card-head"><h3><span class="ms">deployed_code</span>Docker</h3><button class="icon-btn" id="dkR" title="Neu laden"><span class="ms">refresh</span></button></div><div id="dk" class="hp-list"><div class="muted small pad">Lade …</div></div></section>`;
+  body.innerHTML = `<div id="dkUse"></div><section class="card"><div class="card-head"><h3><span class="ms">deployed_code</span>Docker</h3><span class="muted small" id="dkN"></span><span class="spacer"></span><button class="icon-btn" id="dkR" title="Neu laden"><span class="ms">refresh</span></button></div><div id="dk" class="hp-list"><div class="muted small pad">Lade …</div></div></section>`;
   async function load() {
-    const r = await api.get(`/devices/${d.id}/docker`).catch((e) => { $("dk").innerHTML = `<div class="hint"><span class="ms">error</span>${esc(e.message)}</div>`; return null; });
+    const r = await api.get(`/devices/${d.id}/docker`, { stats: 1 }).catch((e) => { $("dk").innerHTML = `<div class="hint"><span class="ms">error</span>${esc(e.message)}</div>`; return null; });
     if (!r) return;
     if (!r.docker) { $("dk").innerHTML = `<div class="hint"><span class="ms">info</span>Auf diesem Gerät ist kein Docker installiert.</div>`; return; }
+    const cores = (S.devices.find((x) => x.id === d.id) || d).info?.cores || 1;
     const ctr = (c) => {
       const [ic, lbl, cls] = ctrState(c);
-      return `<div class="hp-ctr"><span class="ms st-${cls}">${ic}</span><span class="grow"><b>${esc(c.service || c.name)}</b> <span class="muted small">${esc(c.image)} · ${esc(c.status)}</span></span>
+      const u = c.usage;
+      return `<div class="hp-ctr ${c.state === "running" ? "" : "off"}"><span class="ms st-${cls}">${ic}</span><span class="grow"><b>${esc(c.service || c.name)}</b> <span class="muted small">${esc(c.image)} · ${esc(c.status)}</span></span>
+        ${u ? `<span class="hp-cuse num" title="CPU (Anteil am ganzen Gerät) · RAM">${fmtPct((u.cpu || 0) / cores)} · ${fmtBytes(u.mem)}</span>` : c.state === "running" ? "" : `<span class="hp-badge">${esc(lbl)}</span>`}
         <button class="btn-tonal sm" data-c="${esc(c.name)}" data-a="logs"><span class="ms">article</span>Logs</button>
         ${c.state === "running" ? `<button class="btn-tonal sm" data-c="${esc(c.name)}" data-a="restart"><span class="ms">restart_alt</span></button><button class="btn-tonal sm" data-c="${esc(c.name)}" data-a="stop"><span class="ms">stop</span></button>`
           : `<button class="btn-tonal sm" data-c="${esc(c.name)}" data-a="start"><span class="ms">play_arrow</span></button>`}</div>`;
     };
     const names = new Set(r.stacks.map((s) => s.name));
+    const run = r.containers.filter((c) => c.state === "running").length;
+    $("dkN").textContent = `${run} laufen${r.containers.length - run ? ` · ${r.containers.length - run} gestoppt` : ""}`;
+    $("dkUse").innerHTML = usageCard(S.devices.find((x) => x.id === d.id) || d, r, false);
     $("dk").innerHTML = r.stacks.map((s) => `<div class="hp-stack"><div class="hp-stack-head"><span class="ms" style="color:var(--accent)">stacks</span><b>${esc(s.name)}</b><span class="muted small">${esc(s.status)}</span><span class="spacer"></span>
         <button class="btn-tonal sm" data-s="${esc(s.name)}" data-a="update"><span class="ms">system_update_alt</span>Aktualisieren</button>
         <button class="btn-tonal sm" data-s="${esc(s.name)}" data-a="restart"><span class="ms">restart_alt</span></button>

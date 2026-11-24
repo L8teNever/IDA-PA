@@ -14,7 +14,10 @@ Health ist wie Dashboard und Tasks eine **eigene App** im IDA-Stack (Dienst `hea
   **Lüfter** (Auto, feste Stärke oder eigene Kurve: ab X °C Y %, Kurve per Ziehen im Diagramm) und **Selbstheilung** (Regeln wie
   „Container X läuft nicht → neu starten“, mit Bremse gegen Dauerschleifen). Läuft im Agent auf dem Gerät; Aktionen der Selbstheilung stehen im Protokoll.
 * **Docker**: Compose-Stacks mit ihren Containern – Aktualisieren (`pull` + `up -d`), Neu starten, Stoppen/Starten, Logs,
-  Compose-Datei und `.env` bearbeiten.
+  Compose-Datei und `.env` bearbeiten. Auch gestoppte Container. **Wer verbraucht was** (oben im Tab und in der Übersicht):
+  CPU und RAM aufgeteilt in System (alles außerhalb von Docker) und Docker, je Container CPU (Anteil am ganzen Gerät) und RAM,
+  Platz von Images/Containern/Volumes/Build-Cache und Images ohne Container. Momentaufnahme per `docker stats --no-stream`
+  (nur mit `GET …/docker?stats=1`, die Oberfläche fragt so; ohne bleibt die Antwort wie bisher, z. B. für `geraet_docker`); die Übersicht lädt sie höchstens einmal pro Minute.
 * **System**: Hardware und System, Updates prüfen und installieren (apt/dnf/apk/pacman), ida-connect aktualisieren, Neustart,
   Cloudflare Mesh einrichten, Name/Notizen, Gerät entfernen, **Protokoll** aller Aktionen (wer, was, wann).
 

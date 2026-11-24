@@ -105,7 +105,7 @@ class FakeAgent:
                     cmd = m["cmd"]
                     out = "ok\n"
                     if "docker compose ls" in cmd:
-                        out = json.dumps([{"Name": "web", "Status": "running(1)", "ConfigFiles": "/opt/web/compose.yaml"}]) + "\n---\n" + \
+                        out = json.dumps([{"Name": "web", "Status": "running(1)", "ConfigFiles": "/opt/web/compose.yaml"}]) + "\n@@IDA@@\n" + \
                             json.dumps({"Names": "web-app-1", "Image": "nginx", "State": "running", "Status": "Up", "Ports": "",
                                         "Labels": "com.docker.compose.project=web,com.docker.compose.service=app"}) + "\n"
                     self.ws.send_json({"t": "res", "id": m["id"], "ok": True, "data": {"code": 0, "stdout": out, "stderr": "", "cmd": cmd}})
@@ -590,3 +590,46 @@ def test_install_command_via_health_with_token(client, monkeypatch):
     assert "/api/v1/agent/install.sh" in cmd and "Authorization: Pair" in cmd and "githubusercontent" not in cmd
     monkeypatch.delenv("GITHUB_TOKEN")
     get_settings.cache_clear()
+
+
+def test_docker_overview_with_usage():
+    """Auch gestoppte Container, CPU/RAM je laufendem Container, Platz und Images ohne Container (Ausgaben wie von docker 29)."""
+    import asyncio
+    from app import tasks
+    S = "@@IDA@@"
+    out = "\n".join([
+        '[{"Name":"web","Status":"running(1), exited(1)","ConfigFiles":"/srv/web/compose.yml"}]', S,
+        '{"Names":"web-app","Image":"ghcr.io/x/app:latest","State":"running","Status":"Up 2 hours","Ports":"","Labels":"com.docker.compose.project=web,com.docker.compose.service=app"}',
+        '{"Names":"web-old","Image":"ghcr.io/x/old","State":"exited","Status":"Exited (0) 3 days ago","Ports":"","Labels":"com.docker.compose.project=web"}', S,
+        '{"BlockIO":"40.6MB / 0B","CPUPerc":"12.50%","MemPerc":"1.79%","MemUsage":"132.6MiB / 7.249GiB","Name":"web-app","NetIO":"718kB / 658kB","PIDs":"10"}', S,
+        '{"Active":"1","Reclaimable":"2.51GB (10%)","Size":"23.65GB","TotalCount":"3","Type":"Images"}', S,
+        '{"ID":"sha256:aaaa111122223333","Repository":"ghcr.io/x/app","Tag":"latest","Size":"304MB","CreatedSince":"2 days ago"}',
+        '{"ID":"sha256:bbbb444455556666","Repository":"<none>","Tag":"<none>","Size":"98.7MB","CreatedSince":"5 weeks ago"}', S,
+        "sha256:aaaa111122223333",
+    ])
+
+    class FakeHub:
+        async def exec(self, dev, cmd, timeout):
+            assert "docker stats --no-stream" in cmd
+            return {"code": 0, "stdout": out}
+
+    r = asyncio.run(tasks.docker_overview(FakeHub(), "d", stats=True))
+    app, old = r["containers"]
+    assert old["state"] == "exited" and "usage" not in old
+    assert app["usage"]["cpu"] == 12.5 and app["usage"]["mem"] == int(132.6 * 1024 ** 2) and app["usage"]["net"] == [718000, 658000]
+    assert r["disk"][0] == {"type": "Images", "count": 3, "active": 1, "size": int(23.65e9), "reclaimable": int(2.51e9)}
+    assert [i["name"] for i in r["unused_images"]] == ["bbbb44445555"]
+    # ohne stats: wie bisher, kein docker stats
+    class Plain:
+        async def exec(self, dev, cmd, timeout):
+            assert "docker stats" not in cmd
+            return {"code": 0, "stdout": out.split(S + "\n{\"BlockIO")[0]}
+    assert "disk" not in asyncio.run(tasks.docker_overview(Plain(), "d"))
+    # Befehl endet mit dem Exit-Code von docker ps (Fehler bei stats/inspect zählen nicht)
+    assert tasks.DOCKER_OVERVIEW.endswith("rc=$?") and "|| true" in tasks.DOCKER_STATS
+    class Broken:
+        async def exec(self, dev, cmd, timeout):
+            assert cmd.endswith("; exit $rc")
+            return {"code": 1, "stdout": "", "stderr": "Cannot connect to the Docker daemon"}
+    with pytest.raises(tasks.AgentError):
+        asyncio.run(tasks.docker_overview(Broken(), "d", stats=True))

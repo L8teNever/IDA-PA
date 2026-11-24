@@ -1,5 +1,6 @@
 """Docker und Updates auf einem Gerät – über exec des Agenten (Befehle werden hier sicher zusammengesetzt, nie aus Rohtext)."""
 import json
+import re
 import shlex
 
 from .hub import AgentError, Hub
@@ -45,20 +46,71 @@ def _json_lines(text: str) -> list[dict]:
     return out
 
 
-async def docker_overview(hub: Hub, dev: str) -> dict:
-    r = await hub.exec(dev, "command -v docker >/dev/null 2>&1 || { echo NODOCKER; exit 0; }; "
-                            "docker compose ls -a --format json 2>/dev/null; echo '---'; docker ps -a --format '{{json .}}'", 40)
+DOCKER_OVERVIEW = ("command -v docker >/dev/null 2>&1 || { echo NODOCKER; exit 0; }; "
+                   "docker compose ls -a --format json 2>/dev/null; echo '@@IDA@@'; docker ps -a --format '{{json .}}'; rc=$?")
+# Verbrauch: Momentaufnahme der laufenden Container (CPU, RAM, Netz, Platte) und Platz von Images/Containern/Volumes
+# (Fehler dabei sind egal – maßgeblich bleibt der Exit-Code von docker ps)
+DOCKER_STATS = ("; echo '@@IDA@@'; docker stats --no-stream --format '{{json .}}' 2>/dev/null || true; echo '@@IDA@@'; docker system df --format '{{json .}}' 2>/dev/null || true; "
+                "echo '@@IDA@@'; docker images --no-trunc --format '{{json .}}' 2>/dev/null || true; "
+                "echo '@@IDA@@'; docker ps -aq | xargs -r docker inspect --format '{{.Image}}' 2>/dev/null || true")
+
+_UNITS = {"b": 1, "kb": 1e3, "mb": 1e6, "gb": 1e9, "tb": 1e12, "kib": 1024, "mib": 1024 ** 2, "gib": 1024 ** 3, "tib": 1024 ** 4}
+
+
+def _size(text: str) -> int | None:
+    """„20.5MiB“, „1.2GB“, „0B“ → Bytes (None, wenn unlesbar)."""
+    m = re.match(r"\s*([\d.]+)\s*([a-zA-Z]*)", text or "")
+    if not m:
+        return None
+    try:
+        return int(float(m.group(1)) * _UNITS.get(m.group(2).lower() or "b", 1))
+    except ValueError:
+        return None
+
+
+def _pct(text: str) -> float | None:
+    try:
+        return float((text or "").strip().rstrip("%"))
+    except ValueError:
+        return None
+
+
+def _pair(text: str) -> tuple[int | None, int | None]:
+    a, _, b = (text or "").partition("/")
+    return _size(a), _size(b)
+
+
+async def docker_overview(hub: Hub, dev: str, stats: bool = False) -> dict:
+    r = await hub.exec(dev, DOCKER_OVERVIEW + (DOCKER_STATS if stats else "") + "; exit $rc", 60 if stats else 40)
     out = r.get("stdout") or ""
     if out.strip() == "NODOCKER":
         return {"docker": False, "stacks": [], "containers": []}
     _check(r)
-    a, _, b = out.partition("---")
+    parts = out.split("@@IDA@@")
+    a, b = parts[0], parts[1] if len(parts) > 1 else ""
     stacks = [{"name": s.get("Name"), "status": s.get("Status"), "files": [f for f in (s.get("ConfigFiles") or "").split(",") if f]}
               for s in _json_lines(a)]
     ctrs = [{"name": c.get("Names"), "image": c.get("Image"), "state": c.get("State"), "status": c.get("Status"), "ports": c.get("Ports"),
              "stack": _label(c.get("Labels") or "", "com.docker.compose.project"), "service": _label(c.get("Labels") or "", "com.docker.compose.service")}
             for c in _json_lines(b)]
-    return {"docker": True, "stacks": stacks, "containers": ctrs}
+    res = {"docker": True, "stacks": stacks, "containers": ctrs}
+    if stats and len(parts) >= 6:
+        st = {x.get("Name"): x for x in _json_lines(parts[2])}
+        for c in ctrs:
+            x = st.get(c["name"])
+            if not x or c["state"] != "running":
+                continue
+            mem, lim = _pair(x.get("MemUsage"))
+            rx, tx = _pair(x.get("NetIO"))
+            rd, wr = _pair(x.get("BlockIO"))
+            c["usage"] = {"cpu": _pct(x.get("CPUPerc")), "mem": mem, "mem_limit": lim, "net": [rx, tx], "io": [rd, wr]}
+        res["disk"] = [{"type": d.get("Type"), "count": int(d.get("TotalCount") or 0), "active": int(d.get("Active") or 0),
+                        "size": _size(d.get("Size")), "reclaimable": _size(d.get("Reclaimable"))} for d in _json_lines(parts[3])]
+        used = set(parts[5].split())
+        res["unused_images"] = [{"name": f"{i.get('Repository')}:{i.get('Tag')}" if i.get("Repository") not in (None, "<none>") else (i.get("ID") or "")[7:19],
+                                 "id": (i.get("ID") or "")[7:19], "size": _size(i.get("Size")), "created": i.get("CreatedSince")}
+                                for i in _json_lines(parts[4]) if i.get("ID") not in used]
+    return res
 
 
 def _label(labels: str, key: str) -> str:

@@ -72,6 +72,20 @@
 .hp-stack-head b { font-weight: 500; font-size: 15px; }
 .hp-ctr { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 4px 0; flex-wrap: wrap; }
 .hp-ctr .grow { flex: 1; min-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hp-ctr.off .grow { opacity: .6; }
+.hp-use { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-bottom: 12px; }
+.hp-use-row { display: flex; flex-direction: column; gap: 6px; }
+.hp-use-top { display: flex; align-items: center; gap: 8px; }
+.hp-use-top b { font-weight: 500; }
+.hp-split { display: flex; height: 10px; border-radius: 99px; background: var(--surface-highest); overflow: hidden; }
+.hp-split i { display: block; height: 100%; transition: width .4s var(--emph); }
+.hp-key { display: inline-block; width: 8px; height: 8px; border-radius: 99px; margin-right: 4px; vertical-align: middle; }
+.hp-cuse { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.hp-w { min-width: 64px; text-align: right; }
+.hp-badge { font-size: 11px; padding: 2px 8px; border-radius: 99px; background: var(--surface-highest); }
+.hp-dk { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 10px; }
+.hp-unused { margin-top: 8px; }
+.hp-unused summary { cursor: pointer; padding: 4px 0; }
 
 .hp-cmd { display: flex; gap: 8px; align-items: center; background: #08090c; border-radius: 14px; padding: 10px 12px; font-family: var(--mono); font-size: 12.5px; word-break: break-all; }
 .hp-cmd code { background: none; padding: 0; flex: 1; }
