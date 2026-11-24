@@ -74,6 +74,10 @@ nimmt ein Gerät dann nur noch zum Koppeln (solange WARP dort noch nicht läuft)
 
 **Voraussetzung: UDP nach außen.** WARP braucht UDP (WireGuard 2408/500, MASQUE 443). Lässt eine Firewall vor dem Server keine
 UDP-Antworten durch (z. B. die Hetzner-Robot-Firewall ohne UDP-Regel), bleibt WARP bei „Connecting“ hängen.
+Ausweg ohne UDP: MASQUE, das auf HTTP/2 über TCP 443 zurückfällt. Das Zero-Trust-Geräteprofil „Mesh Network Profile“ hat
+`tunnel_protocol: masque`, greift aber nur, wenn sein Match zur Team-Domain passt (`warp_connector@<team>.cloudflareaccess.com`).
+Nach einem Wechsel der Team-Domain zeigt der Match oft noch auf die alte. Dann landen die Knoten im Standardprofil und nutzen
+WireGuard. Prüfen: `warp-cli settings` → `Profile ID` und `WARP tunnel protocol`.
 
 ### Health selbst im Mesh
 
