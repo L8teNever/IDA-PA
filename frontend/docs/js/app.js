@@ -56,7 +56,7 @@ async function home() {
   };
   $("#list").onclick = async (e) => {
     const del = e.target.closest("[data-del]");
-    if (del) { e.stopPropagation(); if (confirm("Dokument wirklich löschen?")) { await api("/docs/" + del.dataset.del, { method: "DELETE" }).catch((er) => toast(er.message)); localStorage.removeItem("docs.c." + del.dataset.del); home(); } return; }
+    if (del) { e.stopPropagation(); if ((confirm("Dokument wirklich löschen?") && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen."))) { await api("/docs/" + del.dataset.del, { method: "DELETE" }).catch((er) => toast(er.message)); localStorage.removeItem("docs.c." + del.dataset.del); home(); } return; }
     const c = e.target.closest("[data-id]"); if (c) open(c.dataset.id);
   };
 }
@@ -201,7 +201,7 @@ function tabClick(e) {
   const box = e.target.closest("[data-t]"); if (!box) return;
   const n = +box.dataset.t, t = d.tabs[n];
   if (e.target.closest(".tx")) {
-    if (t.content.trim() && !confirm(`Tab „${t.title}“ wirklich löschen? Der Text darin ist dann weg.`)) return;
+    if (t.content.trim() && !(confirm(`Tab „${t.title}“ wirklich löschen? Der Text darin ist dann weg.`) && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen."))) return;
     d.tabs.splice(n, 1); showTab(Math.min(n, d.tabs.length - 1)); changed(); return;
   }
   if (n !== d.tab) return switchTab(n);
@@ -586,7 +586,7 @@ function sourcesPanel() {
       const b = e.target.closest("button"); if (!b) return;
       if (b.id === "cancel") return list();
       if (b.id === "save") { if (commit()) list(); return; }
-      if (b.id === "del") { if (confirm("Quelle löschen?")) { st.doc.sources = S().filter((x) => x.key !== src.key); changed(); list(); } return; }
+      if (b.id === "del") { if ((confirm("Quelle löschen?") && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen."))) { st.doc.sources = S().filter((x) => x.key !== src.key); changed(); list(); } return; }
       if (b.id === "addq") { cur.quotes.push({ text: "", page: "" }); draw(); return; }
       if (b.dataset.qd != null) { cur.quotes.splice(+b.dataset.qd, 1); draw(); return; }
       if (b.dataset.qi != null) {
@@ -802,7 +802,7 @@ function moreMenu(btn) {
     if (x === "md") download(fname() + ".md", st.doc.content, "text/markdown");
     if (x === "ida") download((st.doc.title || "Dokument").replace(/[^\p{L}\p{N} _-]+/gu, "").trim().concat(".idadocs").replace(/^\.idadocs$/, "Dokument.idadocs"), JSON.stringify({ format: "idadocs", version: 1, id: st.doc.id, ...payload() }, null, 1), "application/json");
     if (x === "pdf") { const n = openItems().filter((o) => o.d).length; if (!n || confirm(`Es ${n === 1 ? "ist noch 1 Stelle" : `sind noch ${n} Stellen`} als Entwurf markiert. Trotzdem als PDF speichern?`)) printPdf(); }
-    if (x === "del" && confirm("Dokument wirklich löschen?")) { await api("/docs/" + st.doc.id, { method: "DELETE" }).catch((er) => toast(er.message)); localStorage.removeItem("docs.c." + st.doc.id); st.dirty = false; home(); }
+    if (x === "del" && (confirm("Dokument wirklich löschen?") && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen."))) { await api("/docs/" + st.doc.id, { method: "DELETE" }).catch((er) => toast(er.message)); localStorage.removeItem("docs.c." + st.doc.id); st.dirty = false; home(); }
   };
 }
 function printPdf() {

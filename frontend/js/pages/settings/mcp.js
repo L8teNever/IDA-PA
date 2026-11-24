@@ -151,7 +151,7 @@ async function detail(el, id) {
     $("mCtxGen").disabled = false;
     if (r) { $("mCtx").value = r.context; toast("Neu erstellt"); }
   };
-  $("mDel").onclick = async () => { if (confirm(`${m.name} entfernen?`) && (await attempt(() => api.del(`/connectors/${id}`), "Entfernt"))) navigate(BASE); };
+  $("mDel").onclick = async () => { if ((confirm(`${m.name} entfernen?`) && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen.")) && (await attempt(() => api.del(`/connectors/${id}`), "Entfernt"))) navigate(BASE); };
   $("mAgents").onclick = async (e) => {
     const b = e.target.closest("[data-a]");
     if (!b) return;
@@ -195,7 +195,7 @@ function authSheet(el, m) {
     bindAuth(s, draw);
     $("mCancel").onclick = closeSheet;
     if ($("mDrop")) $("mDrop").onclick = async () => {
-      if (!confirm("OAuth entfernen? Ida meldet sich dann nicht mehr an.")) return;
+      if (!(confirm("OAuth entfernen? Ida meldet sich dann nicht mehr an.") && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen."))) return;
       if (await attempt(() => api.del(`/connectors/${m.id}/oauth`), "Entfernt")) { closeSheet(); detail(el, m.id); }
     };
     $("mSave").onclick = async () => {

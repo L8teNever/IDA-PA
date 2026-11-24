@@ -3292,6 +3292,28 @@ function closeSett() {
   dropSett();
 }
 const chatOf = (id) => rowChat(id) || { id, title: "Chat" };
+// Nur ändern, was sich geändert hat: Schalter gleiten um, Bilder laden nicht neu, die Seite springt nicht nach oben.
+// (Vorher wurde bei jedem Umschalten alles neu gezeichnet – oft mehrmals hintereinander, das sah nach doppeltem Laden aus.)
+function morphHtml(el, html) {
+  if (el._html === html) return;   // nichts Neues
+  el._html = html;
+  const t = document.createElement("template"); t.innerHTML = html;
+  morphKids(el, t.content);
+}
+function morphKids(a, b) {
+  const an = [...a.childNodes], bn = [...b.childNodes];
+  bn.forEach((n, i) => {
+    const o = an[i];
+    if (!o) return a.append(n);
+    if (o.nodeType !== n.nodeType || o.nodeName !== n.nodeName) return o.replaceWith(n);
+    if (n.nodeType !== 1) { if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue; return; }
+    for (const { name } of [...o.attributes]) if (!n.hasAttribute(name)) o.removeAttribute(name);
+    for (const { name, value } of n.attributes) if (o.getAttribute(name) !== value) o.setAttribute(name, value);
+    if (o.tagName === "INPUT" && o !== document.activeElement) { o.value = n.value; o.checked = n.checked; }
+    morphKids(o, n);
+  });
+  for (let k = an.length - 1; k >= bn.length; k--) an[k].remove();
+}
 function redrawSett() {
   const el = $("#sett"); if (!el) return;
   const row = (icon, main, small = "", attrs = "", end = "") => `<button class="irow" ${attrs}><span class="ms">${icon}</span><span class="it"><b>${main}</b>${small ? `<small>${small}</small>` : ""}</span>${end}</button>`;
@@ -3299,7 +3321,7 @@ function redrawSett() {
   const muted = [...MUTES.keys()].filter(isMuted).map(chatOf);
   const auto = [...AUTOREAD.keys()].map(chatOf);
   const pushTxt = { on: "An – neue Nachrichten melden sich auf diesem Gerät", off: "Aus auf diesem Gerät", denied: NATIVE ? "In Android blockiert – in den App-Einstellungen Benachrichtigungen erlauben" : "Im Browser blockiert – dort für diese Seite erlauben", none: "Dieser Browser kann keine Benachrichtigungen" }[PUSH];
-  el.innerHTML = `<div class="ihead"><button class="icon-btn" data-s="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>Einstellungen</b></div>
+  morphHtml(el, `<div class="ihead"><button class="icon-btn" data-s="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>Einstellungen</b></div>
   <div class="ibody">
     <div class="icard"><small>Benachrichtigungen</small>
       ${row(PUSH === "on" ? "notifications_active" : "notifications_off", "Benachrichtigungen", pushTxt, `data-s="push"${PUSH === "none" ? " disabled" : ""}`, `<span class="sw${PUSH === "on" ? " on" : ""}" aria-hidden="true"></span>`)}
@@ -3354,7 +3376,7 @@ function redrawSett() {
       ${EXPORT?.state === "done" ? row("download", "Herunterladen", `${esc(EXPORT.name)} · ${EXPORT.total.toLocaleString("de-DE")} Nachrichten · ${EXPORT.size > 1e6 ? (EXPORT.size / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(EXPORT.size / 1e3)) + " KB"}`, 'data-s="exdl"')
         + row("content_copy", "Als Text kopieren", "Zum Einfügen, zum Beispiel in eine KI", 'data-s="excopy"') + row("open_in_new", "Öffnen", "Im Browser ansehen", 'data-s="exopen"') : ""}
       <p class="ihint">Du wählst die Chats und den Zeitraum. Personen heißen User 1, User 2 … – dieselbe Person hat in allen Chats dieselbe Nummer; Namen im Text, Telefonnummern, E-Mail-Adressen und Links (bis auf die Domain) werden ersetzt. Antworten zeigen, auf welche Nachricht sie sich beziehen (↩ #12), dazu Reaktionen und Sprachnachrichten als Text, soweit umgewandelt. Ein langer Verlauf braucht ein paar Minuten; die Datei bleibt eine Stunde abrufbar.</p></div>
-  </div>`;
+  </div>`);
 }
 document.addEventListener("click", (e) => {
   const t = e.target.closest("#sett [data-s]"); if (!t) return;
@@ -3678,6 +3700,13 @@ function sure(title, text, yes, danger = false) {
     d.addEventListener("click", (e) => {
       const b = e.target.closest("[data-s]");
       if (!b && !e.target.classList.contains("ctx-back")) return;
+      if (b?.dataset.s === "1" && danger && !b.dataset.armed) {   // Gefährlich: zweite Bestätigung, erst der zweite Tipp führt es aus
+        b.dataset.armed = "1"; b.disabled = true; setTimeout(() => (b.disabled = false), 600);
+        b.textContent = `Wirklich ${yes.toLowerCase()}?`;
+        const p = d.querySelector(".sure p") || d.querySelector(".sure b").insertAdjacentElement("afterend", document.createElement("p"));
+        p.textContent = "Bist du sicher? Das lässt sich nicht rückgängig machen. Zum Bestätigen nochmal tippen.";
+        return;
+      }
       closeMenu(); res(b?.dataset.s === "1");
     });
     document.body.append(d);

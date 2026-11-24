@@ -40,7 +40,7 @@ export async function render(el) {
     $("mAdd").onclick = () => entrySheet(scope, null, draw);
     $("mList").onclick = (e) => { const r = e.target.closest("[data-id]"); if (r) entrySheet(scope, items.find((x) => x.id === r.dataset.id), draw); };
     $("mTidy").onclick = async () => {
-      if (!confirm("Ein günstiges Modell fasst Doppeltes zusammen und löscht Veraltetes. Das zählt auf dein Limit und lässt sich rückgängig machen. Fortfahren?")) return;
+      if (!(confirm("Ein günstiges Modell fasst Doppeltes zusammen und löscht Veraltetes. Das zählt auf dein Limit und lässt sich rückgängig machen. Fortfahren?") && confirm("Wirklich sicher?"))) return;
       $("mTidy").disabled = true; $("mTidy").textContent = "räumt auf …";
       const j = await attempt(() => api.post("/memory/consolidate", { scope }));
       if (j) toast(`${j.vorher} → ${j.nachher} Einträge (${j.geloescht} gelöscht, ${j.zusammengefuehrt} zusammengeführt)`);

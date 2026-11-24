@@ -69,7 +69,9 @@ export function choose(title, options, { multi = false, selected = [] } = {}) {
   });
 }
 export const askScope = (verb) => choose(`${verb} – wiederholter Termin`, [["this", "Nur dieser Termin", "event"], ["following", "Dieser und alle folgenden", "keyboard_double_arrow_right"], ["all", "Alle Termine der Serie", "event_repeat"]]);
-const confirmBox = (title, yes) => choose(title, [["y", yes, "check"]]).then((v) => v === "y");
+// danger (Löschen …): zweite Bestätigung, bevor es weg ist
+const confirmBox = async (title, yes, danger = false) => (await choose(title, [["y", yes, "check"]])) === "y"
+  && (!danger || (await choose("Wirklich sicher? Das lässt sich nicht rückgängig machen.", [["y", `Ja, ${yes.toLowerCase()}`, "warning"]])) === "y");
 
 /** Termin ändern (Ziehen im Raster): Serien-Rückfrage, dann Snackbar mit Rückgängig. */
 export async function patchEvent(ev, body, verb = "Verschieben") {
@@ -345,7 +347,7 @@ export function openEditor({ event: ev, start, end, copy, allDay, fromFab } = {}
       read();
       const f = st.files[+b.dataset.rmfile];
       if (f.pending) await files.cancel(f.opId);
-      if (f.remote) { if (!(await confirmBox(`„${f.name}“ löschen?`, "Löschen"))) return; try { await api(`/files/${ev.event_id}/${encodeURIComponent(f.name)}`, { method: "DELETE" }); } catch (e) { return fail(e); } }
+      if (f.remote) { if (!(await confirmBox(`„${f.name}“ löschen?`, "Löschen", true))) return; try { await api(`/files/${ev.event_id}/${encodeURIComponent(f.name)}`, { method: "DELETE" }); } catch (e) { return fail(e); } }
       st.files.splice(+b.dataset.rmfile, 1); draw();
     }));
     const t = $("#fTitle", box);
@@ -685,7 +687,7 @@ export function openTrash() {
       ${t.events.length ? t.events.map((e) => `<div class="card" style="${cstyle(e.color)}"><div class="bar4"></div><div class="ct"><div class="tt">${esc(e.title)}</div><div class="sub">${esc(whenText(e))} · gelöscht ${esc(ago(e.deleted_at))}</div></div><button class="pc" data-r="${e.event_id}">Wiederherstellen</button></div>`).join("") : '<div class="empty-state"><div class="face big"></div><p>Der Papierkorb ist leer</p></div>'}`;
     box.querySelectorAll("[data-close]").forEach((b) => (b.onclick = closeTop));
     box.querySelectorAll("[data-r]").forEach((b) => (b.onclick = async () => { try { await api(`/events/${b.dataset.r}/restore`, { method: "POST" }); toast("Wiederhergestellt"); hooks.changed(); draw(); } catch (x) { fail(x); } }));
-    $("#tEmpty", box)?.addEventListener("click", async () => { if (await confirmBox("Papierkorb endgültig leeren?", "Endgültig löschen")) { await api("/trash", { method: "DELETE" }); draw(); hooks.changed(); } });
+    $("#tEmpty", box)?.addEventListener("click", async () => { if (await confirmBox("Papierkorb endgültig leeren?", "Endgültig löschen", true)) { await api("/trash", { method: "DELETE" }); draw(); hooks.changed(); } });
   };
   draw();
 }
@@ -734,7 +736,7 @@ export function openCalendar(cal) {
     $("#cDef", box)?.addEventListener("click", async () => { await patchCal({ is_default: true }); toast("Ist jetzt der Standardkalender"); closeTop(); });
     $("#cOnly", box)?.addEventListener("click", async () => { await closeTop(); hooks.only(c.id); });
     $("#cDel", box)?.addEventListener("click", async () => {
-      if (!(await confirmBox(`„${c.name}“ mit allen Terminen löschen?`, "Löschen"))) return;
+      if (!(await confirmBox(`„${c.name}“ mit allen Terminen löschen?`, "Löschen", true))) return;
       try { await api(`/calendars/${c.id}`, { method: "DELETE" }); closeTop(); hooks.changed(true); } catch (x) { fail(x); }
     });
     $("[data-save]", box)?.addEventListener("click", async () => {
@@ -961,7 +963,7 @@ export async function openSync() {
       const seq = +b.closest("[data-seq]").dataset.seq, act = b.dataset.act;
       if (act === "open") { await closeTop(); return openConflict(seq); }
       if (act === "retry") { await sync.retry(seq).catch(() => {}); return draw(); }
-      if (!confirm("Diese wartende Änderung verwerfen? Sie geht verloren.")) return;
+      if (!(confirm("Diese wartende Änderung verwerfen? Sie geht verloren.") && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen."))) return;
       await sync.discard(seq); hooks.changed(); draw();
     }));
   };

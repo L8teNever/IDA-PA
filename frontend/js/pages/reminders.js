@@ -53,7 +53,7 @@ export async function remindersPage({ id: current } = {}) {
     const r = list.find((x) => x.id === id);
     if (b.dataset.act === "edit") return navigate(`/erinnerungen/${id}`);
     if (b.dataset.act === "fire" && await attempt(() => api.post(`/reminders/${id}/fire`), "Ausgelöst")) setTimeout(() => remindersPage({ id: current }), 800);
-    if (b.dataset.act === "del" && confirm("Erinnerung löschen?") && await attempt(() => api.del(`/reminders/${id}`), "Gelöscht")) navigate("/erinnerungen");
+    if (b.dataset.act === "del" && (confirm("Erinnerung löschen?") && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen.")) && await attempt(() => api.del(`/reminders/${id}`), "Gelöscht")) navigate("/erinnerungen");
   };
   // /erinnerungen/neu or /erinnerungen/<id>: the form for it right away
   if (current) {

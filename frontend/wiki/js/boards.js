@@ -350,7 +350,7 @@ async function onClick(e, root) {
 
 // Board löschen (aus der Kopfzeile oder direkt aus der Liste); bleibt bei einem Fehler stehen
 async function remove(root, b) {
-  if (!confirm(`Board „${b.title}“ wirklich löschen?`)) return;
+  if (!(confirm(`Board „${b.title}“ wirklich löschen?`) && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen."))) return;
   try {
     await api.del(`/api/v1/boards/${b.id}`);
   } catch (err) {

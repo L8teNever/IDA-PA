@@ -93,7 +93,7 @@ export async function render(el) {
       b.onclick = () => { all.find((x) => x.base === b.dataset.reset).ids.forEach((id) => delete own[id]); draw(); };
     });
     if ($("aReset")) $("aReset").onclick = async () => {
-      if (!confirm("Alle Bewertungen vergessen? Auto entscheidet dann wieder nur nach seinen Regeln.")) return;
+      if (!(confirm("Alle Bewertungen vergessen? Auto entscheidet dann wieder nur nach seinen Regeln.") && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen."))) return;
       const r = await attempt(() => api.del("/autoroute/learned"), "Zurückgesetzt");
       if (r) { Object.assign(s, r); draw(); }
     };

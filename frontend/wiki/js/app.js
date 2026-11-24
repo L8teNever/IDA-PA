@@ -1125,7 +1125,7 @@ export async function startWikiApp(rootEl) {
     }
 
     if (e.target.closest("#wkDeletePageBtn") && state.currentPage) {
-      if (!confirm(`Seite „${state.currentPage.title}“ in den 30-Tage-Papierkorb verschieben?`)) return;
+      if (!(confirm(`Seite „${state.currentPage.title}“ in den 30-Tage-Papierkorb verschieben?`) && confirm("Wirklich sicher?"))) return;
       try {
         await api.del(`/api/v1/pages/${encodeURIComponent(state.currentPage.id)}`);
         toast("In den Papierkorb verschoben.");

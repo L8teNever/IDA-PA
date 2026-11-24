@@ -210,7 +210,7 @@ function form(t, routines, list = []) {
     if ($("tEnabled")) $("tEnabled").onclick = () => { f.enabled = !f.enabled; $("tEnabled").classList.toggle("on", f.enabled); };
     $("tCancel").onclick = () => navigate("/tracker");
     if ($("tDel")) $("tDel").onclick = async () => {
-      if (confirm(`Tracker „${t.name}“ samt Verlauf löschen?`) && await attempt(() => api.del(`/trackers/${t.id}`), "Gelöscht")) navigate("/tracker");
+      if ((confirm(`Tracker „${t.name}“ samt Verlauf löschen?`) && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen.")) && await attempt(() => api.del(`/trackers/${t.id}`), "Gelöscht")) navigate("/tracker");
     };
     if ($("tTest")) $("tTest").onclick = async () => {
       const s = t.slots.find((x) => x.time);
@@ -274,7 +274,7 @@ function linkEditor(t) {
         toast("Halte jetzt den NFC-Tag ans Handy …");
         return attempt(() => new window.NDEFReader().write({ records: [{ recordType: "url", data: url(l) }] }), "Auf den NFC-Tag geschrieben");
       }
-      if (act === "del" && confirm(`Link „${l.name}“ löschen? Ein NFC-Tag mit diesem Link funktioniert dann nicht mehr.`)
+      if (act === "del" && (confirm(`Link „${l.name}“ löschen? Ein NFC-Tag mit diesem Link funktioniert dann nicht mehr.`) && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen."))
           && await attempt(() => api.del(`/trackers/${t.id}/links/${l.id}`), "Link gelöscht")) {
         list = list.filter((x) => x.id !== l.id);
         render();

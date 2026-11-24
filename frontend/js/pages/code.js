@@ -190,7 +190,7 @@ export async function projectPage({ project }) {
   }).join("")}</div>` : `<div class="empty">Noch keine Threads. Starte einen – z. B. „Erklär mir den Aufbau des Projekts“.</div>`;
   $("thList").querySelectorAll(".crow").forEach((el) => enableSwipe(el, {
     onSwipe: async () => {
-      if (!confirm("Thread löschen?")) { el.style.transform = ""; el.style.opacity = ""; return; }
+      if (!(confirm("Thread löschen?") && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen."))) { el.style.transform = ""; el.style.opacity = ""; return; }
       await attempt(() => api.del(`/chats/${el.dataset.id}`), "Thread gelöscht");
       projectPage({ project: p.id });
     },
@@ -225,7 +225,7 @@ function projectMenu(p) {
       const name = prompt("Neuer Name:", p.name);
       if (name && await attempt(() => api.patch(`/code/projects/${p.id}`, { name }), "Umbenannt")) projectPage({ project: p.id });
     }
-    if (a === "delete" && confirm(`Projekt „${p.name}“ mit allen Threads löschen? Nicht gepushte Änderungen gehen verloren.`)) {
+    if (a === "delete" && (confirm(`Projekt „${p.name}“ mit allen Threads löschen? Nicht gepushte Änderungen gehen verloren.`) && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen."))) {
       if (await attempt(() => api.del(`/code/projects/${p.id}`), "Projekt gelöscht")) navigate("/code");
     }
   };

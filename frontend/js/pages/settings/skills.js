@@ -68,7 +68,7 @@ async function edit(el, id) {
       draw(); toast("Datei übernommen, kurz prüfen und anlegen");
     };
     if ($("kDel")) $("kDel").onclick = async () => {
-      if (confirm(`Skill „${k.name}“ löschen?`) && (await attempt(() => api.del(`/skills/${id}`), "Gelöscht"))) { await loadBoot(); navigate(BASE); }
+      if ((confirm(`Skill „${k.name}“ löschen?`) && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen.")) && (await attempt(() => api.del(`/skills/${id}`), "Gelöscht"))) { await loadBoot(); navigate(BASE); }
     };
     $("kSave").onclick = async () => {
       keep();

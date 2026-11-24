@@ -64,8 +64,8 @@ export async function render(el, id) {
       if (t === null) return;
       ok = await attempt(() => api.patch(`/accounts/${id}`, { oauth_token: t }), t ? "Token gespeichert" : "Token entfernt");
     }
-    if (act === "logout" && confirm("Login dieses Accounts entfernen?")) ok = await attempt(() => api.del(`/accounts/${id}/login`), "Abgemeldet");
-    if (act === "delete" && confirm("Account entfernen?")) ok = await attempt(() => api.del(`/accounts/${id}`), "Entfernt");
+    if (act === "logout" && (confirm("Login dieses Accounts entfernen?") && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen."))) ok = await attempt(() => api.del(`/accounts/${id}/login`), "Abgemeldet");
+    if (act === "delete" && (confirm("Account entfernen?") && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen."))) ok = await attempt(() => api.del(`/accounts/${id}`), "Entfernt");
     if (ok) { await loadBoot(); render(el); }
   };
 }

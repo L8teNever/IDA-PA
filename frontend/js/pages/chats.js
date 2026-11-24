@@ -52,7 +52,7 @@ async function load(q) {
   });
   box.querySelectorAll(".crow").forEach((el) => enableSwipe(el, {
     onSwipe: async () => {
-      if (!confirm("Chat löschen?")) { el.style.transform = ""; el.style.opacity = ""; return; }
+      if (!(confirm("Chat löschen?") && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen."))) { el.style.transform = ""; el.style.opacity = ""; return; }
       await attempt(() => api.del(`/chats/${el.dataset.id}`), "Chat gelöscht");
       load(q);
     },
@@ -82,7 +82,7 @@ function editChat(c, done) {
     } catch (err) { $("ceErr").textContent = err.message; }
   };
   $("ceDel").onclick = async () => {
-    if (!confirm("Chat löschen?")) return;
+    if (!(confirm("Chat löschen?") && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen."))) return;
     if (await attempt(() => api.del(`/chats/${c.id}`), "Chat gelöscht")) { closeSheet(); done(); }
   };
 }

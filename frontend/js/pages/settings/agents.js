@@ -174,7 +174,7 @@ async function edit(el, id) {
     if (await attempt(() => api.del(`/agents/${id}/avatar`), "Profilbild entfernt")) { await loadBoot(); render(el, id); }
   };
   if ($("aDel")) $("aDel").onclick = async () => {
-    if (!confirm(`${a.name} wirklich löschen? Chats und Routinen gehen an den Haupt-Agenten, sein Gedächtnis wird gelöscht.`)) return;
+    if (!(confirm(`${a.name} wirklich löschen? Chats und Routinen gehen an den Haupt-Agenten, sein Gedächtnis wird gelöscht.`) && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen."))) return;
     if (await attempt(() => api.del(`/agents/${id}`), `${a.name} gelöscht`)) { await loadBoot(); navigate(BASE); }
   };
   $("aConns").onclick = async (e) => {

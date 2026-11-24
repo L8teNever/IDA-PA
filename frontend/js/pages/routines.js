@@ -95,7 +95,7 @@ export async function routineDetail({ id }) {
     routineDetail({ id });
   };
   $("rDel").onclick = async () => {
-    if (!confirm(`Routine „${r.name}“ löschen?`)) return;
+    if (!(confirm(`Routine „${r.name}“ löschen?`) && confirm("Wirklich sicher? Das lässt sich nicht rückgängig machen."))) return;
     if (await attempt(() => api.del(`/routines/${id}`), "Gelöscht")) navigate("/routinen");
   };
 }

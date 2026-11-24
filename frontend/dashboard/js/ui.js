@@ -105,7 +105,17 @@ export function confirmDialog(title, text, { ok = "OK", danger = false } = {}) {
     const m = openModal(`${sheetHead(title)}<p class="sheet-hint">${esc(text)}</p>
       <div class="sheet-actions"><button type="button" class="btn-tonal" data-close>Abbrechen</button>
       <button type="button" class="${danger ? "btn-danger" : "btn-primary"}" id="cdOk">${esc(ok)}</button></div>`, { onClose: () => { if (!done) resolve(false); } });
-    m.el.querySelector("#cdOk").onclick = () => { done = true; resolve(true); m.close(); };
+    // Gefährlich (Löschen …): zweite Bestätigung – der erste Tipp macht den Knopf scharf, erst der zweite führt es aus
+    const okBtn = m.el.querySelector("#cdOk"), hint = m.el.querySelector(".sheet-hint");
+    let armed = !danger;
+    okBtn.onclick = () => {
+      if (!armed) {
+        armed = true; okBtn.disabled = true; setTimeout(() => (okBtn.disabled = false), 600);   // kein versehentlicher Doppeltipp
+        okBtn.textContent = `Wirklich ${ok.toLowerCase()}?`; hint.textContent = "Bist du sicher? Das lässt sich nicht rückgängig machen. Zum Bestätigen nochmal tippen.";
+        return;
+      }
+      done = true; resolve(true); m.close();
+    };
     m.el.querySelector("#cdOk").focus();
   });
 }
