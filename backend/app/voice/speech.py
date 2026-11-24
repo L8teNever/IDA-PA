@@ -96,6 +96,41 @@ async def transcribe(settings, model: str, pcm16k: bytes, language: str = "de", 
     return clean_heard(_cf_text(body))
 
 
+async def transcribe_file(settings, model: str, audio: bytes, ctype: str = "audio/wav", timeout: float = 180,
+                          transport: httpx.AsyncBaseTransport | None = None) -> tuple[str, str]:
+    """Ganze Audiodatei (z. B. Sprachnachricht aus IDA Chats) -> (Text, Sprache) über Cloudflare Workers AI. Sprache erkennt das Modell selbst;
+    anders als bei Stella kein Filter gegen erfundene Sätze (eine echte Nachricht darf „ZDF“ enthalten)."""
+    account, token = settings.cf_ai_account, settings.cf_ai_token
+    if not (account and token):
+        raise SpeechError("Cloudflare-Zugang fehlt (CLOUDFLARE_AI_ACCOUNT_ID und CLOUDFLARE_AI_TOKEN in .env)")
+    url = CF_API.format(account=account, model=model)
+    headers = {"authorization": f"Bearer {token}"}
+    async with httpx.AsyncClient(timeout=timeout, transport=transport) as c:
+        if model == "@cf/openai/whisper-large-v3-turbo":
+            r = await c.post(url, headers=headers, json={"audio": base64.b64encode(audio).decode(), "vad_filter": True})
+        elif model == "@cf/deepgram/nova-3":
+            r = await c.post(url, headers={**headers, "content-type": ctype}, content=audio,
+                             params={"language": "multi", "smart_format": "true", "punctuate": "true"})
+        else:  # @cf/openai/whisper: rohe Datei als Body
+            r = await c.post(url, headers={**headers, "content-type": "application/octet-stream"}, content=audio)
+    try:
+        body = r.json()
+    except ValueError:
+        body = {}
+    if r.status_code != 200 or body.get("success") is False:
+        errs = body.get("errors") if isinstance(body, dict) else None
+        why = "; ".join(str(e.get("message") or e) for e in errs) if isinstance(errs, list) and errs else r.text[:200]
+        raise SpeechError(f"Cloudflare {r.status_code}: {why}")
+    res = body.get("result") if isinstance(body.get("result"), dict) else body
+    lang = ""
+    info = res.get("transcription_info") if isinstance(res, dict) else None
+    if isinstance(info, dict):
+        lang = str(info.get("language") or "")
+    elif isinstance(res, dict) and isinstance(res.get("language"), str):
+        lang = res["language"]
+    return " ".join(_cf_text(body).split()), lang[:8]
+
+
 SMART_TURN = "@cf/pipecat-ai/smart-turn-v2"
 
 

@@ -31,8 +31,8 @@ const letter = (t) => (String(t || "?").replace(/[^\p{L}\p{N}]/gu, "")[0] || "?"
 // Profilbild aus Beeper; fehlt es (404), bleibt der farbige Anfangsbuchstabe darunter stehen
 // Profilbilder: einmal geladen (oder fehlend) merken, damit sie beim Neuzeichnen sofort da sind statt neu einzublenden
 const AV_OK = new Set(), AV_NO = new Set();
-let avV = 2;
-const avSrc = (id, user) => `${API}/avatar/${encodeURIComponent(id)}${user ? `?user=${encodeURIComponent(user)}` : `?v=${avV}`}`;   // v=2: Gruppen ohne Bild haben jetzt eine Collage
+let avV = 3;
+const avSrc = (id, user) => `${API}/avatar/${encodeURIComponent(id)}${user ? `?user=${encodeURIComponent(user)}` : `?v=${avV}`}`;   // v=3: Gruppen ohne Bild: Mitglieder als Kreise im Kreis (groupav)
 const avatar = (t, id, user = "") => { const u = id && avSrc(id, user), ok = AV_OK.has(u);
   return `<span class="av" style="${color(user || id || t)}">${esc(letter(t))}${u && !AV_NO.has(u) ? `<img class="avimg${ok ? " ok" : ""}" alt="" ${ok ? "" : 'loading="lazy" '}decoding="${ok ? "sync" : "async"}" src="${u}">` : ""}</span>`; };
 document.addEventListener("error", (e) => { if (e.target.classList?.contains("avimg")) { AV_NO.add(e.target.getAttribute("src")); e.target.remove(); } }, true);

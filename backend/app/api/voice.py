@@ -201,6 +201,37 @@ async def _engine_view(db) -> dict:
             "status": voice_engine.status()}
 
 
+# Sprachnachrichten aus IDA Chats (Einstellungen → Umwandeln mit → Cloudflare): der Dienst „chats“ schickt die Datei (16 kHz WAV) hierher,
+# IDA wandelt sie mit dem gewählten Workers-AI-Modell um – die Cloudflare-Zugangsdaten bleiben so nur in IDA.
+STT_FILE_MAX = 30 * 1024 * 1024
+
+
+@router.get("/api/v1/voice/stt/models")
+async def stt_models():
+    ok = voice_engine.status()["cloudflare"]
+    return {"cloudflare": ok, "models": [{k: m[k] for k in ("id", "name", "cost", "description")}
+                                         for m in voice_engine.STT_MODELS if m["provider"] == "cloudflare"]}
+
+
+@router.post("/api/v1/voice/stt/datei")
+async def stt_file(request: Request, model: str = "@cf/openai/whisper-large-v3-turbo"):
+    from ..voice import speech
+    if model not in {m["id"] for m in voice_engine.STT_MODELS if m["provider"] == "cloudflare"}:
+        return JSONResponse({"detail": "Unbekanntes Modell"}, status_code=400)
+    data = await request.body()
+    if not data:
+        return JSONResponse({"detail": "Keine Audiodatei"}, status_code=400)
+    if len(data) > STT_FILE_MAX:
+        return JSONResponse({"detail": "Die Sprachnachricht ist zu groß"}, status_code=413)
+    try:
+        text, lang = await speech.transcribe_file(get_settings(), model, data, request.headers.get("content-type") or "audio/wav")
+    except speech.SpeechError as e:
+        return JSONResponse({"detail": str(e)}, status_code=502)
+    except httpx.HTTPError:
+        return JSONResponse({"detail": "Cloudflare nicht erreichbar"}, status_code=502)
+    return {"text": text, "language": lang, "model": model}
+
+
 @router.get("/api/v1/voice/settings")
 async def get_voice_settings(db: DB):
     current = await settings_store.get(db, "gemini_voice", "Aoede")

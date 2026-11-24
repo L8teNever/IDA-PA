@@ -18,7 +18,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, Response, Upl
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import bus, push, store
+from . import bus, groupav, push, store
 from .config import get_settings
 from .mcp import Beeper, BeeperError
 
@@ -2166,27 +2166,15 @@ async def about(chat_id: str):
     return {"chats": chats}
 
 
-# Felder (x, y, b, h) im 100×100-Bild: 2 nebeneinander, 3 = eins links + zwei rechts, 4 = Viertel (wie bei WhatsApp/Signal)
-TILES = {2: [(0, 0, 50, 100), (50, 0, 50, 100)], 3: [(0, 0, 50, 100), (50, 0, 50, 50), (50, 50, 50, 50)],
-         4: [(0, 0, 50, 50), (50, 0, 50, 50), (0, 50, 50, 50), (50, 50, 50, 50)]}
-
-
-async def group_collage(info: dict) -> tuple[bytes, str] | None:
-    """Gruppe ohne eigenes Bild: aus den Profilbildern von bis zu 4 Mitgliedern ein Bild (SVG, die Bilder stecken darin)."""
-    urls = [p["img"] for p in info["people"].values() if not p["self"] and p["img"]][:8]
-    got = [g for g in await asyncio.gather(*(avatar_bytes(u) for u in urls), return_exceptions=True) if isinstance(g, tuple)]
-    got = [g for g in got if len(g[0]) < 400 * 1024][:4]
-    if len(got) < 2:
-        return got[0] if got else None
-    parts = []
-    for (x, y, w, h), (b, ct) in zip(TILES[len(got)], got):
-        href = f"data:{ct};base64,{base64.b64encode(b).decode()}"
-        parts.append(f'<image x="{x}" y="{y}" width="{w}" height="{h}" preserveAspectRatio="xMidYMid slice" href="{href}"/>')
-    lines = '<path d="M50 0V100" stroke="#000" stroke-opacity=".35" stroke-width="1.2"/>' + (
-        '<path d="M50 50H100" stroke="#000" stroke-opacity=".35" stroke-width="1.2"/>' if len(got) == 3 else
-        '<path d="M0 50H100" stroke="#000" stroke-opacity=".35" stroke-width="1.2"/>' if len(got) == 4 else "")
-    svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">{"".join(parts)}{lines}</svg>'
-    return svg.encode(), "image/svg+xml"
+async def group_collage(info: dict, seed: str = "") -> tuple[bytes, str] | None:
+    """Gruppe ohne eigenes Bild: die Mitglieder (Profilbild oder Buchstabe) dicht in einem großen Kreis (groupav, SVG mit eingebetteten Bildern)."""
+    people = [(pid, p) for pid, p in info["people"].items() if not p["self"]][:groupav.MAX_PEOPLE]
+    if not people:
+        return None
+    got = await asyncio.gather(*(avatar_bytes(p["img"]) if p["img"] else asyncio.sleep(0) for _, p in people), return_exceptions=True)
+    members = [{"key": pid, "name": p["name"], "img": g if isinstance(g, tuple) and len(g[0]) < 400 * 1024 else None}
+               for (pid, p), g in zip(people, got)]
+    return groupav.render(members, seed), "image/svg+xml"
 
 
 @router.get("/avatar/{chat_id}")
@@ -2198,7 +2186,7 @@ async def avatar(chat_id: str, user: str = ""):
     url = (info["people"].get(user) or {}).get("img", "") if user else info["img"]
     got = await avatar_bytes(url) if url else None
     if not got and not user and info.get("group"):
-        got = await group_collage(info)
+        got = await group_collage(info, chat_id)
     if not got:
         return Response(status_code=404, headers={"cache-control": "private, max-age=3600"})
     return Response(got[0], media_type=got[1], headers={"cache-control": "private, max-age=86400", "x-content-type-options": "nosniff"})

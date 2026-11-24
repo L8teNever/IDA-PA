@@ -121,7 +121,7 @@ privat stellen. Ältere Agenten fragen direkt GitHub und bleiben sonst hängen.
 `.env` (siehe `.env.example`):
 
 ```
-HEALTH_PORT=10.7.0.1:8455             # nur für den Tunnel
+HEALTH_PORT=10.7.0.1:8457             # nur für den Tunnel
 HEALTH_PUBLIC_URL=https://health.example.com
 HEALTH_IDA_TOKEN=<openssl rand -hex 32>
 HEALTH_ACCESS_TEAM=<team>             # aus <team>.cloudflareaccess.com
@@ -131,7 +131,7 @@ HEALTH_CLOUDFLARE_API_TOKEN=          # optional, nur für Mesh
 
 Cloudflare (Zero Trust):
 
-1. Tunnel-Route `health.example.com` → `http://10.7.0.1:8455` (WebSockets sind bei Cloudflare automatisch an).
+1. Tunnel-Route `health.example.com` → `http://10.7.0.1:8457` (WebSockets sind bei Cloudflare automatisch an).
 2. Access-App **health.example.com** – Policy „Allow“ nur für dich.
 3. Zweite Access-App **health.example.com/api/v1/agent** – Policy **Bypass** (Everyone). Ohne sie bekommt der Agent nur die
    Login-Seite und meldet „Cloudflare Access blockiert den Agent-Pfad“. Dieser Pfad hat eigene Anmeldung: Einmal-Code beim Koppeln,

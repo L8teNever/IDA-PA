@@ -93,3 +93,60 @@ async def haiku(body: Text):
         if not out.limit_hit:
             break
     return {"ok": False}
+
+
+# ---------------- KI-Knopf im Eingabefeld der Chats-App: dieselbe Nachricht in einem anderen Stil ----------------
+KEEP = ("Inhalt und Sinn bleiben genau gleich: nichts erfinden, nichts weglassen, keine Fakten, Zeiten oder Namen ändern. Die Perspektive bleibt: "
+        "wer „ich“, „mein“, „wir“ schreibt, schreibt weiter „ich“, „mein“, „wir“ (aus „meine Freunde“ wird nie „Ihre Freunde“ oder „deine Freunde“). "
+        "Emojis und Links bleiben. Antworte nur mit dem fertigen Text, ohne Anführungszeichen, ohne Erklärung.")
+STILE = {
+    "rechtschreibung": ("Du korrigierst eine Chat-Nachricht: Rechtschreibung, Grammatik, Groß-/Kleinschreibung und Satzzeichen. "
+                        "Wortwahl, Ton und Umgangssprache bleiben, nichts umformulieren. " + KEEP),
+    "besser": ("Du verbesserst eine Chat-Nachricht: flüssiger, klarer und ohne Fehler, Ton und Anrede bleiben (wer duzt, duzt weiter). "
+               "Nur leicht umformulieren, die Nachricht bleibt ungefähr gleich lang und klingt weiter nach dem Absender. " + KEEP),
+    "formell": ("Du schreibst eine Chat-Nachricht förmlich um, aufgebaut wie eine kurze, höfliche E-Mail: eine Anrede in der ersten Zeile "
+                "(„Hallo <Name>,“ oder „Guten Tag <Name>,“; ohne bekannten Namen „Hallo,“), dann eine Leerzeile, der Inhalt in ganzen, höflichen "
+                "Sätzen, eine Leerzeile und ein Gruß („Liebe Grüße“ bei vertrauten Personen, sonst „Freundliche Grüße“), darunter der Name des "
+                "Absenders, falls bekannt. Siezen („Sie“, „Ihnen“) bei Anrede mit Herr/Frau, Lehrkräften, Firmen, Ämtern, fremden Personen oder "
+                "wenn im Verlauf gesiezt wird; nur bei Freunden und Familie höflich duzen. Das betrifft nur die Anrede des Empfängers, "
+                "was der Absender über sich schreibt („ich“, „mein“) bleibt. " + KEEP),
+}
+
+
+class Stil(BaseModel):
+    text: str = Field(max_length=8000)
+    stil: str
+    name: str = Field(default="", max_length=120)    # an wen (Titel des Chats), für die Anrede
+    me: str = Field(default="", max_length=80)       # Absender, für den Gruß
+    context: list[Ctx] = Field(default_factory=list, max_length=20)
+
+
+@router.post("/stil")
+async def stil(body: Stil):
+    """{ok, text} – die Nachricht in einem Stil (rechtschreibung, besser, formell) per günstigem Modell; ok=false, wenn keiner kann."""
+    text = body.text.strip()
+    if not text or body.stil not in STILE:
+        return {"ok": False}
+    head = []
+    if body.name.strip():
+        head.append(f"<empfaenger>{body.name.strip()}</empfaenger>")
+    if body.me.strip():
+        head.append(f"<absender>{body.me.strip()}</absender>")
+    if body.context:
+        lines = "\n".join(f"{c.who or '?'}: {c.text}" for c in body.context if c.text.strip())
+        head.append(f"<verlauf>\n{lines}\n</verlauf>")
+    prompt = "\n".join([*head, f"<nachricht>\n{text}\n</nachricht>"])
+    system = STILE[body.stil] + (" Empfänger, Absender und Verlauf stehen nur als Kontext dabei; umschreiben sollst du allein den Text in "
+                                 "<nachricht> und nur diesen ausgeben, ohne Tags.")
+    model = get_settings().cheap_model
+    async with session_scope() as db:
+        accs = [a for a in await providers.accounts_for(db, model) if providers.logged_in(a)]
+    for acc in accs:
+        if await providers.exhausted(acc):
+            continue
+        out = await runner.run(RunSpec(model=model, account=acc, prompt=prompt, system=system, effort="low"))
+        if out.ok and out.text.strip():
+            return {"ok": True, "text": re.sub(r"</?nachricht>", "", out.text).strip()}
+        if not out.limit_hit:
+            break
+    return {"ok": False}
