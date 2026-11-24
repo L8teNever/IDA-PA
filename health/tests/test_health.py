@@ -556,3 +556,37 @@ def test_care_endpoints_and_heal_events(client):
         items = client.get(f"{u}/audit", headers=H).json()["items"]
         assert any(a["who"] == "Selbstheilung" and "nginx" in a["detail"] for a in items)
         agent.stop = True
+
+
+def test_agent_release_proxy_needs_device_auth(client, monkeypatch):
+    from app import github
+
+    async def fake_release():
+        return {"version": "0.1.9", "assets": {"ida-connect-aarch64": 1}}
+
+    async def fake_script():
+        return "#!/bin/sh\necho hi\n"
+
+    monkeypatch.setattr(github, "latest_release", fake_release)
+    monkeypatch.setattr(github, "install_script", fake_script)
+    assert client.get("/api/v1/agent/release").status_code == 401
+    assert client.get("/api/v1/agent/release", headers={"authorization": "Bearer geheim"}).status_code == 401  # IDA-Token ist kein Gerät
+    code = main.store().create_pair_code("pi", False, "t")
+    r = client.get("/api/v1/agent/release", headers={"authorization": f"Pair {code}"})
+    assert r.status_code == 200 and r.json() == {"version": "0.1.9"}
+    assert "echo hi" in client.get("/api/v1/agent/install.sh", headers={"authorization": f"Pair {code}"}).text  # Code wird nicht verbraucht
+    dev = main.store().redeem(code)
+    r = client.get("/api/v1/agent/release", headers={"authorization": f"Bearer {dev['id']}:{dev['secret']}"})
+    assert r.json()["version"] == "0.1.9"
+    assert client.get("/api/v1/agent/release", headers={"authorization": f"Pair {code}"}).status_code == 401  # eingelöst
+    assert client.get("/api/v1/agent/download/mips", headers={"authorization": f"Bearer {dev['id']}:{dev['secret']}"}).status_code == 422
+
+
+def test_install_command_via_health_with_token(client, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_x")
+    get_settings.cache_clear()
+    r = client.post("/api/v1/pair-codes", json={"name": "pi", "mesh": False}, headers=H)
+    cmd = r.json()["command"]
+    assert "/api/v1/agent/install.sh" in cmd and "Authorization: Pair" in cmd and "githubusercontent" not in cmd
+    monkeypatch.delenv("GITHUB_TOKEN")
+    get_settings.cache_clear()

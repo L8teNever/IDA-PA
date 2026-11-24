@@ -93,6 +93,22 @@ Beim Gerät unter **System → ida-connect**: „Nach Update suchen“ (das Ger�
 (Standard an, alle 6 Stunden). Auf dem Gerät: `sudo ida-connect update`. Kopplung und Einstellungen bleiben; startet die neue Version
 nicht, kommt die alte zurück.
 
+### GitHub-Zugang (Repos privat)
+
+Unter **Einstellungen → GitHub** (oder in der .env) zwei Tokens eintragen:
+- `GITHUB_TOKEN` – bleibt auf dem Server: fein abgestuft, nur Repo Ida-connect, „Contents: Read-only“.
+- `GITHUB_PACKAGES_TOKEN` – geht an die Geräte (`docker login ghcr.io`): klassisch, **nur** `read:packages`.
+
+Dann:
+- holen Geräte Version, Install-Skript und Programm von ida-connect über Health (`/api/v1/agent/release`, `/api/v1/agent/install.sh`,
+  `/api/v1/agent/download/<arch>`, Anmeldung mit Geräte-Secret oder Einmal-Code) – das Repo kann privat sein;
+- zeigt „Gerät hinzufügen“ einen Install-Befehl, der das Skript von Health lädt statt von GitHub;
+- meldet Health Geräte mit Docker bei `ghcr.io` an (beim Verbinden und nach Änderung des Tokens; abschaltbar), private Images
+  lassen sich normal ziehen. Von Hand: `POST /api/v1/devices/<id>/registry-login`.
+
+Reihenfolge beim Umstellen: erst alle Geräte auf eine ida-connect-Version mit diesem Weg bringen, Token in Health eintragen, dann Repos
+privat stellen. Ältere Agenten fragen direkt GitHub und bleiben sonst hängen.
+
 ## Einrichten im Stack
 
 `.env` (siehe `.env.example`):

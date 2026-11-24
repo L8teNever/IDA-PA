@@ -20,7 +20,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, mesh, selfmesh, settings_ui, tasks
+from . import auth, github, mesh, selfmesh, settings_ui, tasks
 from .config import get_settings
 from .hub import AgentError, Conn, DeviceOffline, Hub
 from .store import Store
@@ -178,6 +178,8 @@ async def agent_ws(ws: WebSocket):
                 if isinstance(info, dict):
                     store().update_device(dev_id, info=info, last_seen=int(time.time()))
                     hub().publish(dev_id, {"t": "info", "dev": dev_id, "info": info, "online": True})
+                if t == "hello":
+                    asyncio.create_task(_docker_login_bg(dev_id))
                 if t == "hello" and paired and paired.get("mesh"):
                     if paired.get("mesh_node") and (info.get("mesh") or {}).get("status") == "verbunden":
                         # schon bei der Installation eingerichtet (--mesh-token): kein zweiter Versuch, kein zweiter Knoten
@@ -318,12 +320,93 @@ async def new_pair_code(body: PairIn, who: str = User):
     server = s.public_url.rstrip("/")
     if not server:
         raise HTTPException(400, "Öffentliche Adresse von Health fehlt (HEALTH_PUBLIC_URL oder Einstellungen → Allgemein)")
-    cmd = f"curl -fsSL {shlex.quote(s.install_url)} | sudo sh -s -- --server {shlex.quote(server)} --code {code}"
+    if s.github_token:
+        # Repo kann privat sein: Skript und Programm kommen von Health (der Einmal-Code gilt als Anmeldung)
+        cmd = (f"curl -fsSL -H {shlex.quote('Authorization: Pair ' + code)} {shlex.quote(server + '/api/v1/agent/install.sh')}"
+               f" | sudo sh -s -- --server {shlex.quote(server)} --code {code}")
+    else:
+        cmd = f"curl -fsSL {shlex.quote(s.install_url)} | sudo sh -s -- --server {shlex.quote(server)} --code {code}"
     if token:
         cmd += f" --mesh-token {shlex.quote(token)}"
         if addr := selfmesh.address():
             cmd += f" --mesh-server {shlex.quote(addr)}"
     return {"code": code, "expires_in": 600, "command": cmd, "mesh": bool(token)}
+
+
+# ---- Updates und Install-Skript für Geräte (GitHub-Zugang bleibt bei Health, siehe github.py) ----
+def _agent_authed(request: Request) -> bool:
+    """Gerät mit Secret (Bearer id:secret) oder Installation mit gültigem Einmal-Code (Pair code)."""
+    authz = request.headers.get("authorization", "")
+    if authz.startswith("Bearer ") and ":" in authz:
+        dev_id, _, secret = authz[7:].strip().partition(":")
+        return store().auth(dev_id, secret)
+    if authz.startswith("Pair "):
+        return store().pair_valid(authz[5:].strip())
+    return False
+
+
+async def _agent_gate(request: Request) -> None:
+    if not await asyncio.to_thread(_agent_authed, request):
+        raise HTTPException(401, "Nicht angemeldet")
+
+
+@app.exception_handler(github.GithubError)
+async def _gh_err(_r, e):
+    return JSONResponse({"detail": str(e)}, status_code=422)
+
+
+@app.get("/api/v1/agent/release")
+async def agent_release(request: Request):
+    await _agent_gate(request)
+    return {"version": (await github.latest_release())["version"]}
+
+
+@app.get("/api/v1/agent/install.sh")
+async def agent_install_sh(request: Request):
+    await _agent_gate(request)
+    return Response(await github.install_script(), media_type="text/x-shellscript")
+
+
+@app.get("/api/v1/agent/download/{arch}")
+async def agent_download(arch: str, request: Request):
+    await _agent_gate(request)
+    cl, r = await github.open_asset(arch)
+
+    async def gen():
+        try:
+            async for chunk in r.aiter_bytes(65536):
+                yield chunk
+        finally:
+            await r.aclose()
+            await cl.aclose()
+
+    headers = {"content-length": r.headers["content-length"]} if "content-length" in r.headers else {}
+    return StreamingResponse(gen(), media_type="application/octet-stream", headers=headers)
+
+
+async def docker_login(dev_id: str, who: str = "health") -> dict:
+    """Gerät bei ghcr.io anmelden (Token von Health), damit es private Images laden kann."""
+    s = get_settings()
+    if not s.github_packages_token:
+        return {"skipped": "kein Token für Docker-Images"}
+    user = await github.whoami(s.github_packages_token)
+    r = await hub().request(dev_id, "docker_login", wait=60, registry="ghcr.io", user=user, token=s.github_packages_token)
+    if r.get("changed") or who != "health":  # beim Verbinden nur protokollieren, wenn sich etwas geändert hat
+        store().audit(dev_id, who, "docker login", "ghcr.io: " + ("übersprungen (kein Docker)" if r.get("skipped") else "ok"))
+    return r
+
+
+async def _docker_login_bg(dev_id: str) -> None:
+    try:
+        if get_settings().github_docker_login:
+            await docker_login(dev_id)
+    except Exception as e:  # noqa: BLE001  – ältere Agenten kennen die Operation nicht
+        log.info("docker login auf %s: %s", dev_id, e)
+
+
+@app.post("/api/v1/devices/{dev}/registry-login")
+async def registry_login(dev: str, who: str = User):
+    return await docker_login(_dev(dev)["id"], who)
 
 
 # ======================= API =======================

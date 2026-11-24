@@ -24,6 +24,10 @@ router = APIRouter()
 FIELDS = [
     ("public_url", "allgemein", "Öffentliche Adresse", "url", "So erreichst du Health von außen, z. B. https://health.example.com. Steht im Install-Befehl und gilt beim Koppeln.", None),
     ("install_url", "allgemein", "Install-Skript", "url", "Woher Geräte ida-connect laden (Standard: GitHub).", None),
+    ("github_token", "github", "GitHub-Token (Repo lesen)", "secret", "Bleibt auf dem Server. Fein abgestufter Token (github.com/settings/personal-access-tokens) nur für das Repo von ida-connect, Recht „Contents: Read-only“. Damit holt Health Updates und Install-Skript – das Repo kann privat sein.", None),
+    ("github_packages_token", "github", "GitHub-Token (Docker-Images)", "secret", "Geht an die Geräte (docker login ghcr.io). Klassischer Token (github.com/settings/tokens) NUR mit „read:packages“ – damit laden die Geräte private Images, mehr kann er nicht.", None),
+    ("github_repo", "github", "Repo von ida-connect", "text", "Besitzer/Name, Standard L8teNever/Ida-connect.", None),
+    ("github_docker_login", "github", "Docker-Anmeldung auf Geräten", "bool", "Richtet auf Geräten mit Docker `docker login ghcr.io` mit dem Docker-Token ein (private Images laden).", None),
     ("access_team", "zugang", "Cloudflare-Team", "text", "Der Teil vor .cloudflareaccess.com. Mit der AUD prüft Health die Anmeldung über Cloudflare Access selbst.", None),
     ("access_aud", "zugang", "Access-AUD", "text", "„Application Audience (AUD) Tag“ der Access-App von Health (Zero Trust → Access → Applications → Health → Overview).", None),
     ("ida_token", "zugang", "Token für IDA", "secret", "Damit bedient IDA (Ida, Code-Threads) die Geräte. Am einfachsten unten „Mit IDA verbinden“ – das erzeugt ihn und trägt ihn in IDA ein.", None),
@@ -42,7 +46,7 @@ FIELDS = [
     ("ida_url", "ida", "Adresse von IDA (intern)", "url", "Im selben Docker-Stack: http://app:8000.", None),
     ("internal_url", "ida", "Adresse von Health (intern)", "url", "So erreicht IDA Health im Docker-Netz: http://health:8000.", None),
 ]
-GROUPS = [("allgemein", "Allgemein", "tune"), ("zugang", "Zugang & Sicherheit", "shield_lock"), ("mesh", "Cloudflare Mesh", "hub"),
+GROUPS = [("allgemein", "Allgemein", "tune"), ("zugang", "Zugang & Sicherheit", "shield_lock"), ("github", "GitHub", "deployed_code"), ("mesh", "Cloudflare Mesh", "hub"),
           ("messwerte", "Messwerte & Speicher", "monitoring"), ("ida", "Verbindung zu IDA", "link")]
 META = {f[0]: f for f in FIELDS}
 
@@ -222,6 +226,12 @@ async def save(body: SaveIn, request: Request):
     await STATE["hub"].set_mesh_server(selfmesh.address(), get_settings().mesh_only)
     changed = sorted(set(vals) | set(body.reset))
     STATE["store"].audit("health", who, "einstellungen", ", ".join(changed))
+    if {"github_packages_token", "github_docker_login"} & set(changed):
+        # neuer Token: verbundene Geräte gleich bei ghcr.io anmelden (sonst erst beim nächsten Verbinden)
+        import asyncio
+        from .main import _docker_login_bg
+        for dev in list(STATE["hub"].conns):
+            asyncio.create_task(_docker_login_bg(dev))
     return _view()
 
 

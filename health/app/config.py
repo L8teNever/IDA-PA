@@ -35,6 +35,11 @@ class Settings(BaseSettings):
     mesh_ip: str = ""                               # zuletzt gesehene Mesh-IP von Health (bleibt, auch wenn WARP kurz weg ist)
     mesh_only: bool = True                          # Geräte im Mesh reden nur noch über das Mesh mit Health (Notweg nach 15 min)
     install_url: str = "https://raw.githubusercontent.com/L8teNever/Ida-connect/main/install.sh"
+    # GitHub-Zugang (siehe github.py): mit Token kann das Repo privat sein; Geräte holen Updates und Install-Skript über Health
+    github_token: str = ""                          # nur Health: Lesezugriff auf das Repo (fein abgestuft, Contents: read)
+    github_packages_token: str = ""                 # geht an die Geräte (docker login ghcr.io): klassisch, NUR read:packages
+    github_repo: str = "L8teNever/Ida-connect"
+    github_docker_login: bool = True                # Token auch als `docker login ghcr.io` auf den Geräten einrichten
     # IDA: „Mit IDA verbinden“ trägt dort Adresse und Token von Health ein (interne Adressen im Docker-Netz)
     ida_url: str = "http://app:8000"
     internal_url: str = "http://health:8000"

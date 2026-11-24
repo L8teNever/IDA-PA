@@ -118,6 +118,10 @@ class Store:
             self.db.execute("COMMIT")
         return {"id": dev_id, "secret": secret, "name": row[0] or "Gerät", "mesh": bool(row[1]), "who": row[2], "mesh_node": row[3] or ""}
 
+    def pair_valid(self, code: str) -> bool:
+        """Ist der Einmal-Code gültig? (ohne ihn einzulösen – für den Download beim Installieren)"""
+        return bool(self._q("SELECT 1 FROM pair_codes WHERE code_hash = ? AND expires >= ?", (_h(code), int(time.time()))))
+
     def auth(self, dev_id: str, secret: str) -> bool:
         row = self._q("SELECT secret_hash FROM devices WHERE id = ?", (dev_id,))
         return bool(row) and secrets.compare_digest(row[0][0], _h(secret))
