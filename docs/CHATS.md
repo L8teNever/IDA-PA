@@ -207,7 +207,7 @@ beim Scrollen stehen. Ohne View Transitions im Browser oder bei „Bewegung redu
 ## Videos und Alben
 
 - **Snaps von anderen als Bild:** Beeper liefert einen Snap nur mit Datei (`SNAP-….jpg`), nachdem er in Beeper Desktop geöffnet wurde –
-  das macht der Dienst beim Lesen eines Snapchat-Chats über die App, wenn `SNAP_OPEN` an ist (Standard; `SNAP_OPEN=false` schaltet es ab) (siehe oben, `/v1/focus`) – auch beim Antippen von „Neuer Snap – antippen zum Öffnen“ (die App lädt danach nach 7, 15 und 27 s nach). Wurde er vorher am Handy in Snapchat geöffnet,
+  das macht der Dienst beim Lesen eines Snapchat-Chats über die App, wenn `SNAP_OPEN` an ist (Standard; `SNAP_OPEN=false` schaltet es ab) (siehe oben, `/v1/focus`) – Liegt im offenen Chat ein ungeöffneter Snap und ist der Chat noch ungelesen, öffnet die App ihn von selbst (beim Öffnen des Chats und wenn ein neuer Snap reinkommt, höchstens alle 40 s; solange steht „Snap wird geöffnet …“ da) – sonst beim Antippen von „Neuer Snap – antippen zum Öffnen“ (die App lädt danach nach 7, 15 und 27 s nach). Wurde er vorher am Handy in Snapchat geöffnet,
   bekommt Beeper ihn nicht mehr. Sobald der Dienst einen Snap mit Datei sieht (beim Laden, im Hintergrund und direkt nach dem Öffnen in Beeper,
   sofort und noch einmal nach 20 s), sichert er die Datei in `chats.db` (Tabelle `files`, bis 25 MB). Löscht Beeper sie später, zeigt die App
   weiter das gesicherte Bild.

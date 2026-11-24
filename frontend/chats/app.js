@@ -288,16 +288,25 @@ async function markRead(c) {
 }
 // Snaps öffnen: „gelesen“ öffnet den Snapchat-Chat in Beeper Desktop (nur solange ungelesen). Danach hat Beeper die Bilder – nachladen,
 // sobald der Dienst sie gesichert hat (er holt sie sofort nach dem Öffnen und noch einmal nach 20 s).
-function openSnaps() {
+// Ungeöffneter Snap von jemand anderem: Beeper liefert ihn ohne Bild und Text
+const snapClosed = (m) => !m.mine && !m.deleted && !m.text && !m.files.length && !m.pending && (m.type === "IMAGE" || m.type === "VIDEO") && msgNet(m) === "snapchat";
+function openSnaps(auto = false) {
   const c = cur(); if (!c) return;
-  if (Date.now() - (c.snapAt || 0) < 40000) return toast("Snap wird schon geöffnet – einen Moment");
-  if (!left(c)) return toast("Beeper hat diesen Snap nicht – wurde er schon in Snapchat geöffnet?");
+  if (Date.now() - (c.snapAt || 0) < 40000) return auto ? undefined : toast("Snap wird schon geöffnet – einen Moment");
+  if (!left(c)) return auto ? undefined : toast("Beeper hat diesen Snap nicht – wurde er schon in Snapchat geöffnet?");
   c.snapAt = Date.now();
   navigator.vibrate?.(15);
   toast("Snap wird geöffnet – das Bild kommt in ein paar Sekunden");
   markRead(c);
   const id = c.id;
   for (const ms of [7000, 15000, 27000]) setTimeout(() => { if (S.id === id) loadMsgs({ quiet: true }); }, ms);
+  const box = S.id === id && $("#msgs");
+  if (box) drawMsgs({ stick: box.scrollHeight - box.scrollTop - box.clientHeight < 120 });   // Hinweis „wird geöffnet …“ statt „antippen“
+}
+// Snaps direkt öffnen: Liegt im offenen Chat ein ungeöffneter Snap, gleich öffnen statt auf Antippen zu warten (nur bei SNAP_OPEN, sichtbarer App, noch ungelesen)
+function autoSnaps() {
+  if (!PREFS.snap_open || document.visibilityState !== "visible" || !S.msgs.some(snapClosed)) return;
+  openSnaps(true);
 }
 async function markUnread(c, msgId) {   // in Beeper wieder ungelesen – auf Wunsch ab einer bestimmten Nachricht
   if (!c) return;
@@ -1440,7 +1449,7 @@ async function openChat() {
   if (!cur()) loadChats({ quiet: true }).then(() => { if (S.id && $(".chead")) { $(".chead").outerHTML = head(); refreshReadBar(); } });
   await loadMsgs({ first: true });
   S.pinNote = S.msgs.filter(isPinNote).at(-1)?.id || ""; loadMsgPins();
-  autoRead();
+  autoRead(); autoSnaps();
   if (cur()?.type === "group" && !ABOUT.get(S.id)) { const id = S.id; loadPeople(id).then(() => { if (S.id === id && $("#msgs")) drawMsgs({ stick: atBottom }); }); }
   if (!OV) openFromUrl();
   if (matchMedia("(pointer: fine)").matches) ta.focus();
@@ -1492,6 +1501,7 @@ async function loadMsgs({ first = false, quiet = false, older = false } = {}) {
     S.msgs = [...keep.values()].filter((m) => !stale(m) && (!m.pending || !landed(m)) && (!m.typing || got.has(m.id))).sort((a, b) => (a.at || "").localeCompare(b.at || ""));
     if (!keepOld) { S.more = d.more; S.oldest = d.oldest; }
     cacheMsgs();
+    if (!older && !first) setTimeout(autoSnaps, 0);   // neuer Snap, während der Chat offen ist
     { const pn = S.msgs.filter(isPinNote).at(-1)?.id || ""; if (pn && pn !== S.pinNote && !first) { S.pinNote = pn; loadMsgPins(); } }   // neuer Pin, während der Chat offen ist
     setTimeout(prefetchOlder, 300);
     if (quiet && !first && !older && before === sig(S.msgs) && $("#msgs")?.children.length) return;   // nichts Neues: nicht neu zeichnen (Scrollstand, Player)
@@ -1532,7 +1542,7 @@ function fileHtml(f, clips = null) {
   if (f.kind === "video") {
     const r = f.w && f.h ? ` style="aspect-ratio:${f.w}/${f.h}"` : "";
     const total = clips ? clips.reduce((a, c) => a + (c.duration || 0), 0) : f.duration;
-    return `<div class="vid"${r} data-a="video" data-src="${src}" data-mime="${esc(f.mime)}">${f.poster ? `<img class="poster" loading="lazy" alt="" src="${mediaUrl({ src: f.poster })}">` : ""}<span class="ms">play_arrow</span>${total ? `<small>${mmss(total)}</small>` : ""}${clips ? `<i class="vparts">${clips.length} Teile</i>` : ""}</div>`;
+    return `<div class="vid"${r} data-a="video" data-src="${src}" data-mime="${esc(f.mime)}">${vidPoster(f)}<span class="ms">play_arrow</span>${total ? `<small>${mmss(total)}</small>` : ""}${clips ? `<i class="vparts">${clips.length} Teile</i>` : ""}</div>`;
   }
   return `<a class="file" href="${mediaUrl(f)}" download="${esc(f.name || "Datei")}"><span class="ms">attach_file</span><span>${esc(f.name || "Datei")}${f.size ? ` <small>${f.size > 1e6 ? (f.size / 1e6).toFixed(1) + " MB" : Math.round(f.size / 1e3) + " KB"}</small>` : ""}</span></a>`;
 }
@@ -1577,11 +1587,14 @@ const snapClip = (m) => PREFS.snap_join && vidOnly(m) && msgNet(m) === "snapchat
 const stkOnly = (m) => !!m && !m.deleted && !m.text && m.files.length > 0 && m.files.every((f) => f.kind === "image" && f.sticker);   // nur Sticker: ohne Blase, wie bei WhatsApp
 const picOnly = (m) => m && !m.deleted && !m.pending && !m.text && !m.reply_to && m.files.length && m.files.every((f) => (f.kind === "image" || f.kind === "video") && !f.sticker && f.src) && !snapClip(m);
 const ALBUMS = new Map();   // ID der ersten Nachricht → alle Dateien des Albums (für die Übersicht)
+// Vorschau im Chat: Vorschaubild von Beeper, sonst (z. B. Snapchat-Videos) das erste Bild des Videos selbst – nur die Metadaten und ein Bild werden geladen
+const vidPoster = (f) => f.poster ? `<img class="poster" loading="lazy" alt="" src="${mediaUrl({ src: f.poster })}">`
+  : f.src || f.local ? `<video class="poster" muted playsinline preload="metadata" tabindex="-1" aria-hidden="true" src="${esc(mediaUrl(f))}#t=0.1"></video>` : "";
 const thumbOf = (f) => f.kind === "image" ? mediaUrl(f) : f.poster ? mediaUrl({ src: f.poster }) : "";
 function stackHtml(fs) {   // Tipp aufs oberste Bild/Video öffnet es; Tipp daneben (Rand, Zahl, Knopf) die Übersicht des Albums
   const top = fs[0], r = top.w && top.h ? ` style="aspect-ratio:${top.w}/${top.h}"` : "";
   const front = top.kind === "video"
-    ? `<div class="vid sk-top"${r} data-a="video" data-src="${esc(top.src)}" data-mime="${esc(top.mime)}">${top.poster ? `<img class="poster" loading="lazy" alt="" src="${mediaUrl({ src: top.poster })}">` : ""}<span class="ms">play_arrow</span></div>`
+    ? `<div class="vid sk-top"${r} data-a="video" data-src="${esc(top.src)}" data-mime="${esc(top.mime)}">${vidPoster(top)}<span class="ms">play_arrow</span></div>`
     : `<img class="pic sk-top" loading="lazy" alt="Bild" data-a="zoom" data-src="${esc(top.src)}"${r} src="${mediaUrl(top)}">`;
   return `<div class="stackw" data-a="album"><div class="stack">${fs.slice(1, 3).reverse().map((f, i) => thumbOf(f) ? `<img class="sk sk${i}" loading="lazy" alt="" src="${thumbOf(f)}">` : `<i class="sk sk${i} skv"></i>`).join("")}
     ${front}<span class="skn">${fs.length}</span></div><button class="skgrid" type="button" aria-label="Alle ${fs.length} ansehen" title="Alle ansehen"><span class="ms">grid_view</span></button></div>`;
@@ -1688,8 +1701,9 @@ function bubble(m, tail = true, stack = null, head = true) {
   const prevHtml = !m.deleted && m.prev?.length && S.openEdits?.has(m.id) ? `<div class="was prevs">${m.prev.map((t) => `<span class="tx old">${autolink(esc(t))}</span>`).join("")}</div>` : "";
   const was = m.deleted && m.was ? `<div class="was">${(m.was.files || []).map((f) => fileHtml(f)).join("")}${m.was.text ? `<span class="tx">${autolink(esc(m.was.text))}</span>` : ""}</div>` : "";
   // Ungeöffneter Snap: Beeper liefert ihn ohne Bild und Text – statt einer leeren Blase ein Hinweis
+  const snapBusy = !m.mine && Date.now() - (cur()?.snapAt || 0) < 40000;   // wird gerade in Beeper geöffnet
   const snapPh = !m.deleted && !m.text && !m.files.length && !m.pending && (m.type === "IMAGE" || m.type === "VIDEO") && msgNet(m) === "snapchat"
-    ? m.mine || !PREFS.snap_open ? `<span class="snapph"><span class="ms">${m.type === "VIDEO" ? "videocam" : "photo_camera"}</span>${m.mine ? "Snap gesendet" : `Neuer Snap${m.type === "VIDEO" ? " (Video)" : ""} – öffnen in Snapchat`}</span>`
+    ? m.mine || !PREFS.snap_open || snapBusy ? `<span class="snapph"><span class="ms">${m.type === "VIDEO" ? "videocam" : "photo_camera"}</span>${m.mine ? "Snap gesendet" : snapBusy ? `Snap wird geöffnet …` : `Neuer Snap${m.type === "VIDEO" ? " (Video)" : ""} – öffnen in Snapchat`}</span>`
       // fremder Snap: Antippen öffnet ihn in Beeper Desktop (über „gelesen“) – erst dann liefert Beeper das Bild, der Dienst sichert es
       : `<button type="button" class="snapph" data-a="snapopen"><span class="ms">${m.type === "VIDEO" ? "videocam" : "photo_camera"}</span>Neuer Snap${m.type === "VIDEO" ? " (Video)" : ""} – antippen zum Öffnen</button>` : "";
   // Umfrage: Beeper liefert nur die Frage (keine Antworten, keine Stimmen) – Karte mit Hinweis auf die App
@@ -1985,7 +1999,7 @@ function playVideo(el) {
   const total = () => dur.reduce((a, x) => a + x, 0);
   const paintBar = () => {
     const t = before(i) + (act.currentTime || 0), T = total(), p = T ? Math.min(1, t / T) : 0;
-    fill.style.width = `calc(${p * 100}% - 6px)`; thumb.style.left = `${p * 100}%`;
+    fill.style.width = `${p * 100}%`; thumb.style.left = `${p * 100}%`;
     time.textContent = `${mmss(t)} / ${T ? mmss(T) : "–:–"}`;
     if (cuts && T) cuts.innerHTML = dur.slice(0, -1).map((_, k) => `<i style="left:${(before(k + 1) / T) * 100}%"></i>`).join("");
   };
