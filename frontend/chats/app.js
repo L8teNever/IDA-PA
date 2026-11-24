@@ -288,12 +288,14 @@ async function markRead(c) {
 }
 // Snaps öffnen: „gelesen“ öffnet den Snapchat-Chat in Beeper Desktop (nur solange ungelesen). Danach hat Beeper die Bilder – nachladen,
 // sobald der Dienst sie gesichert hat (er holt sie sofort nach dem Öffnen und noch einmal nach 20 s).
+// Neue Snaps bei „Snaps nicht als neue Nachricht“: zählen dann nicht als ungelesen (c.unread), sondern extra (c.snaps)
+const snapsLeft = (c) => (c && c.snaps && !(c.id in seen && (c.at || "") <= seen[c.id]) ? c.snaps : 0);
 // Ungeöffneter Snap von jemand anderem: Beeper liefert ihn ohne Bild und Text
 const snapClosed = (m) => !m.mine && !m.deleted && !m.text && !m.files.length && !m.pending && (m.type === "IMAGE" || m.type === "VIDEO") && msgNet(m) === "snapchat";
 function openSnaps(auto = false) {
   const c = cur(); if (!c) return;
   if (Date.now() - (c.snapAt || 0) < 40000) return auto ? undefined : toast("Snap wird schon geöffnet – einen Moment");
-  if (!left(c)) return auto ? undefined : toast("Beeper hat diesen Snap nicht – wurde er schon in Snapchat geöffnet?");
+  if (!left(c) && !snapsLeft(c)) return auto ? undefined : toast("Beeper hat diesen Snap nicht – wurde er schon in Snapchat geöffnet?");
   c.snapAt = Date.now();
   navigator.vibrate?.(15);
   toast("Snap wird geöffnet – das Bild kommt in ein paar Sekunden");
