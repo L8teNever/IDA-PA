@@ -788,8 +788,13 @@ const ownVis = (c) => VIS.get(c.id)?.mode || VIS.get(grpOf(c.id)?.id)?.mode || "
 const visOf = (c) => { if (!c) return ""; const v = ownVis(c); return v === "show" ? "" : v || netVis(c); };
 const labelOf = () => S.f.startsWith("l:") ? ORG.labels.find((l) => l.id === S.f.slice(2)) : null;
 const inLabel = (l, c) => l.chats.some((x) => x.id === c.id || (c.merged || []).some((m) => m.id === x.id));
+// Liste „Snapchat“: nur Snapchat-Chats (auch zusammengeführte mit Snapchat drin); oben, wer neue, noch nicht angesehene Snaps hat
+const snapNet = (c) => /snapchat/i.test(String(c?.network || ""));
+const isSnapChat = (c) => !!c && (snapNet(c) || (c.merged || []).some(snapNet));
+const snapNew = (c) => (c?.merged ? c.merged.filter(snapNet) : snapNet(c) ? [c] : []).some((m) => left(m) || snapsLeft(m));
 function shown(c) {
   if (S.q || S.f === "archive") return true;
+  if (S.f === "snap") return isSnapChat(c);
   const l = labelOf(); if (l) return inLabel(l, c);
   const v = visOf(c);
   if (S.f === "hidden") return !!v;
@@ -799,7 +804,7 @@ function grpRow(g) {   // Gruppe als eine Zeile: Titel vom ersten Chat, neueste 
   const live = g.chats.map((m) => ({ ...m, ...(known(m.id) || {}) })), head = live[0];
   const orig = head.orig_title || head.title || g.chats[0].title;
   const av = g.avatar && g.chats.some((x) => x.id === g.avatar) ? g.avatar : g.id;
-  return { ...head, id: g.id, av, orig_title: orig, title: g.name || orig, at: live.map((c) => c.at || "").sort().at(-1), unread: live.reduce((a, c) => a + (left(c) ? c.unread : 0), 0),
+  return { ...head, id: g.id, av, orig_title: orig, title: g.name || orig, at: live.map((c) => c.at || "").sort().at(-1), unread: live.reduce((a, c) => a + (left(c) ? c.unread : 0), 0), snaps: live.reduce((a, c) => a + snapsLeft(c), 0),
     network: [...new Set(live.map((c) => c.network).filter(Boolean))].join(" + "), last: live.map((c) => c.last).filter(Boolean).sort((a, b) => (a.at || "").localeCompare(b.at || "")).at(-1) || null, type: live.length && live.every((c) => c.type === "group") ? "group" : "single", merged: live };
 }
 function collapse(list) {   // Mitglieder einer Gruppe verschwinden hinter der Gruppenzeile (an der Stelle des neuesten Mitglieds)
@@ -1446,13 +1451,17 @@ function drawList() {
   const raw = S.q ? [...S.chats, ...(IDA ? [IDA] : []), ...UNTIS.items, ...UNTIS.teachers.filter((t) => !UNTIS.items.some((x) => x.id === t.id)).filter((c) => norm(`${c.title} ${nameOf(c.id)}`).includes(norm(S.q))), ...keptRows().filter((c) => norm(`${c.title} ${nameOf(c.id)} ${nameOf(c.orig || "")}`).includes(norm(S.q)))]
     : S.f === "archive" ? S.chats : [...S.chats, ...extraRows().filter((x) => !S.chats.some((c) => c.id === x.id))];
   const all = collapse(showPins ? raw.filter((c) => !pinIds.has(c.id)) : raw).filter((c) => !pinGrp.has(c.id));
-  const rest = (S.f === "unread" && !S.q ? all.filter(left) : all.filter(shown)).sort((a, b) => S.q ? 0 : (b.at || "").localeCompare(a.at || ""));
+  const rest = (S.f === "unread" && !S.q ? all.filter(left) : all.filter(shown)).sort((a, b) => S.q ? 0 : (S.f === "snap" && snapNew(b) - snapNew(a)) || (b.at || "").localeCompare(a.at || ""));
   // Listen und „Ausgeblendet“: Chats, die (noch) nicht geladen sind, kommen aus dem Gemerkten dazu
   const lb = labelOf();
   if (!S.q && (lb || S.f === "hidden")) {
     const have = new Set(all.flatMap((c) => [c.id, ...(c.merged || []).map((m) => m.id)]));
     const want = lb ? lb.chats : ORG.chats.filter((x) => x.mode === "new" || x.mode === "hidden");
     for (const x of want) if (!have.has(x.id)) { const c = rowChat(grpOf(x.id)?.id || x.id) || withName({ id: x.id, title: x.title, network: x.network, unread: 0 }); if (!rest.some((r) => r.id === c.id)) rest.push(c); }
+  }
+  if (!S.q && S.f === "snap") {   // Snapchat-Chats, die weiter unten (nicht geladen) liegen, kommen aus dem Verzeichnis dazu – hinten, weil älter
+    const have = new Set(rest.flatMap((c) => [c.id, ...(c.merged || []).map((m) => m.id)]));
+    for (const x of DIR.values()) if (snapNet(x) && !have.has(x.id)) { const c = rowChat(grpOf(x.id)?.id || x.id); if (c && !have.has(c.id)) { have.add(c.id); rest.push(c); } }
   }
   // Zähler (Titel, App-Symbol): ausgeblendete Chats zählen nicht mit
   const n = [...pinned, ...collapse([...S.chats, ...extraRows()].filter((c) => !pinIds.has(c.id))).filter((c) => visOf(c) !== "hidden")].reduce((a, c) => a + left(c), 0);
@@ -1461,7 +1470,7 @@ function drawList() {
   if (navigator.setAppBadge) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
   if (!rest.length && !pinned.length && !S.next) {
     const [ic, t] = S.q ? ["search_off", S.busyQ ? "Suche …" : "Nichts gefunden."] : lb ? ["label", `Noch niemand in „${esc(lb.name)}“. Chat lange drücken → Listen.`]
-      : S.f === "hidden" ? ["visibility", "Nichts ausgeblendet."] : S.f === "unread" ? ["done_all", "Alles gelesen."] : ["forum", "Keine Chats."];
+      : S.f === "hidden" ? ["visibility", "Nichts ausgeblendet."] : S.f === "unread" ? ["done_all", "Alles gelesen."] : S.f === "snap" ? ["photo_camera", "Keine Snapchat-Chats."] : ["forum", "Keine Chats."];
     $("#list").innerHTML = `<div class="empty"><span class="ms">${ic}</span>${t}</div>`; return;
   }
   const row = (c, pin) => `<div class="row ${left(c) ? "unread" : ""} ${c.id === S.id ? "sel" : ""}" data-id="${esc(c.id)}">
@@ -1500,7 +1509,7 @@ $("#list").addEventListener("click", (e) => {
   go(r.dataset.id);
 });
 // Filter (Alle / Ungelesen / Ausgeblendet / Archiv / eigene Listen) hinter dem Filter-Knopf links in der Leiste unten; das Menü klappt nach oben auf
-const FILTERS = [["all", "forum", "Alle"], ["unread", "mark_chat_unread", "Ungelesen"], ["hidden", "visibility_off", "Ausgeblendet"], ["archive", "archive", "Archiv"]];
+const FILTERS = [["all", "forum", "Alle"], ["unread", "mark_chat_unread", "Ungelesen"], ["snap", "photo_camera", "Snapchat"], ["hidden", "visibility_off", "Ausgeblendet"], ["archive", "archive", "Archiv"]];
 const filters = () => [...FILTERS, ...ORG.labels.map((l) => [`l:${l.id}`, "label", l.name])];
 function fbtnState() { const b = $("#fbtn"), f = filters().find((x) => x[0] === S.f); b.classList.toggle("on", S.f !== "all"); b.setAttribute("aria-label", `Filter: ${f ? f[2] : "Alle"}`); }
 function setFilter(f, push = true) {
@@ -1509,7 +1518,7 @@ function setFilter(f, push = true) {
   // Listen und „Ausgeblendet“ brauchen dieselbe Liste wie „Alle“ – dann nicht neu laden, nur anders filtern
   // „Ungelesen“ ebenso: die Zahlen stehen schon in der geladenen Liste, also sofort filtern; im Hintergrund holt der Dienst ungelesene Chats
   // dazu, die weiter unten (nicht geladen) liegen, und mischt sie ein – die volle Liste bleibt dabei erhalten (S.full)
-  const same = (x) => x === "all" || x === "hidden" || x.startsWith("l:") || (x === "unread" && S.full);
+  const same = (x) => x === "all" || x === "hidden" || x === "snap" || x.startsWith("l:") || (x === "unread" && S.full);
   const reuse = same(f) && same(S.f) && S.chats.length;
   S.f = f; fbtnState();
   if (reuse) { drawList(); listIn(); $("#list").scrollTop = 0; if (f === "unread") loadChats({ quiet: true, merge: true }); }
