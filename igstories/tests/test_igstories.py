@@ -139,3 +139,47 @@ def test_login_with_sessionid_and_halt_on_final_error(monkeypatch, tmp_path):
     assert eng.Engine._final_login_error(RuntimeError("Netz weg")) == ""
     e.halted = True
     assert not e.poll_soon()
+
+
+def test_reply_sends_reel_share(monkeypatch):
+    """Story-Antwort: reel_share mit media_id <story>_<person>, ohne story_seen."""
+    monkeypatch.setattr(eng.Engine, "human_delay", staticmethod(lambda *a, **k: None))
+    calls = []
+
+    class FakeCl:
+        def generate_mutation_token(self):
+            return "tok"
+        def with_default_data(self, d):
+            return {**d, "_uuid": "u"}
+        def private_request(self, path, data=None, params=None, with_signature=True):
+            calls.append((path, params, data))
+            return {"status": "ok"}
+        def __getattr__(self, name):
+            raise AssertionError(f"unerwartet: {name}")
+
+    e = eng.Engine()
+    e.cl = FakeCl()
+    assert e.reply("201", "77", "schön!", "video") == {"ok": True}
+    path, params, data = calls[0]
+    assert path == "direct_v2/threads/broadcast/reel_share/" and params == {"media_type": "video"}
+    assert data["media_id"] == "201_77" and data["reel_id"] == "77" and data["text"] == "schön!" and data["recipient_users"] == "[[77]]"
+    e.halted = True
+    with pytest.raises(RuntimeError):
+        e.reply("201", "77", "x", "image")
+
+
+def test_like_uses_story_like(monkeypatch):
+    """Like: story_like mit <story>_<person>; beim Liken als gesehen (sonst zeigt Instagram das Herz nicht), beim Zurücknehmen nicht."""
+    monkeypatch.setattr(eng.Engine, "human_delay", staticmethod(lambda *a, **k: None))
+    calls = []
+
+    class FakeCl:
+        def story_like(self, story_id, revert=False, mark_seen=True):
+            calls.append((story_id, revert, mark_seen))
+            return True
+
+    e = eng.Engine()
+    e.cl = FakeCl()
+    assert e.like("401", "77", True) == {"ok": True, "liked": True}
+    assert e.like("401", "77", False)["liked"] is False
+    assert calls == [("401_77", False, True), ("401_77", True, False)]

@@ -135,7 +135,7 @@ window.addEventListener("popstate", () => {
 // Zurück schließt sie, ein Neuladen oder ein geteilter Link öffnet sie wieder.
 let OV = null;   // Schließen-Funktion des offenen Vollbilds (ohne Verlauf anzufassen)
 const ovBase = () => urlFor(readUrl());
-const readOv = () => /^chat\/[^/]+\/(foto|video|bild|album|loeschen)(?:\/|$)/.test(location.pathname.slice(BASE.length)) || /^bild$/.test(location.pathname.slice(BASE.length));
+const readOv = () => /^chat\/[^/]+\/(foto|video|bild|album|loeschen|story)(?:\/|$)/.test(location.pathname.slice(BASE.length)) || /^(bild|story)$/.test(location.pathname.slice(BASE.length));
 function ovPath(sub) { const b = ovBase(); return `${b}${b.endsWith("/") ? "" : "/"}${sub}`; }
 function ovOpen(sub, close) {
   const path = ovPath(sub), was = OV;
@@ -1544,11 +1544,11 @@ function drawList() {
     $("#list").innerHTML = `<div class="empty"><span class="ms">${ic}</span>${t}</div>`; return;
   }
   const row = (c, pin) => `<div class="row ${left(c) ? "unread" : ""} ${c.id === S.id ? "sel" : ""}" data-id="${esc(c.id)}">
-      ${pickAv(c)}<div class="rmain"><div class="rtop"><span class="rtitle">${esc(clean(c.title))}</span><span class="rtime">${when(c.at)}</span></div>
+      ${igRing(c, pickAv(c))}<div class="rmain"><div class="rtop"><span class="rtitle">${esc(clean(c.title))}</span><span class="rtime">${when(c.at)}</span></div>
       <div class="rsub"><span class="last">${lastLine(c)}</span>${schedPending(c.id) ? '<span class="ms sch" title="Geplante Nachricht">schedule_send</span>' : ""}${isMuted(c.id) ? '<span class="ms mute">notifications_off</span>' : ""}${pin ? '<span class="ms pin">push_pin</span>' : ""}${left(c) ? `<span class="cnt">${c.unread}</span>` : c.snaps && !(c.id in seen && (c.at || "") <= seen[c.id]) ? `<span class="snapchip" title="Neue Snaps (ohne Meldung)"><span class="ms">photo_camera</span>${c.snaps > 1 ? c.snaps : ""}</span>` : ""}</div></div></div>`;
   // Angepinnte Chats: große runde Bilder nebeneinander ganz oben (wie in Beeper), darunter die übrige Liste
   const tile = (c) => `<button type="button" class="ptile ${left(c) ? "unread" : ""} ${c.id === S.id ? "sel" : ""}" data-id="${esc(c.id)}">
-      <span class="pav">${pickAv(c)}${left(c) ? `<span class="cnt">${c.unread}</span>` : ""}</span>
+      <span class="pav">${igRing(c, pickAv(c))}${left(c) ? `<span class="cnt">${c.unread}</span>` : ""}</span>
       <span class="pname"><span>${esc(clean(c.title))}</span>${isMuted(c.id) ? '<span class="ms">notifications_off</span>' : ""}</span></button>`;
   $("#list").innerHTML = (pinned.length ? `<div class="pins">${pinned.map(tile).join("")}</div>` : "") + (showPins ? codeCard() : "") + rest.map((c) => row(c, false)).join("")
     + (S.q && S.busyQ ? '<div class="more" id="qbusy"><span class="ms">refresh</span></div>' : "")
@@ -1573,6 +1573,7 @@ $("#list").addEventListener("click", (e) => {
     return copyText(lc.dataset.v);
   }
   if (rowHeld) { rowHeld = false; return; }
+  const ring = e.target.closest(".row .igring"); if (ring) return storyView(ring.closest(".row").dataset.id);
   const av = e.target.closest(".row .av"); if (av && avatarBig(av)) return;
   const r = e.target.closest(".row, .ptile");
   if (!r) return;
@@ -2250,7 +2251,7 @@ const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } 
 const IG_STORY = /(https?:\/\/(?:www\.)?instagram\.com\/stories\/([a-z0-9._]{1,30})\/(\d+)[^\s)]*)/i;
 function igStory(m) {
   if (m?.story) return { feed: true, url: `https://www.instagram.com/stories/${m.story.user}/${m.story.pk}/`, user: m.story.user, what: "feed", note: m.story.caption || "",
-    name: m.story.name || m.story.user, close: !!m.story.close, state: m.story.state || "live", expires: m.story.expires || "" };
+    name: m.story.name || m.story.user, close: !!m.story.close, state: m.story.state || "live", expires: m.story.expires || "", liked: !!m.story.liked, pk: m.story.pk };
   if (!m || m.deleted || m.pending || !m.text) return null;
   const x = IG_STORY.exec(m.text); if (!x) return null;
   let rest = m.text.replace(x[1], "").trim(), what = "story";
@@ -2273,8 +2274,9 @@ function storyHtml(m, st) {
     : st.state === "expired" ? '<span class="ig-state"><span class="ms">history</span>Abgelaufen</span>'
     : st.expires ? `<span class="ig-state live"><span class="ms">schedule</span>Noch bis ${fmtTime.format(new Date(st.expires))}</span>` : "";
   const cf = st.feed && st.close ? '<span class="ig-close"><span class="ms">star</span>Enge Freunde</span>' : "";
+  const like = st.feed && st.state === "live" && storyLive(m) ? likeBtn(m.id, st.pk, st.liked) : "";
   const small = st.feed ? `@${esc(st.user)}${cf ? "" : " · Story"}` : `@${esc(st.user)} · Story`;
-  return `<div class="lp share igcard igstory${st.feed ? " feed" : ""}${st.close ? " close" : ""}${st.feed && st.state !== "live" ? " over" : ""}">${pic}<div class="ig-txt"><a class="ig-head" href="${esc(st.url)}" target="_blank" rel="noopener noreferrer"><span class="ig-ic" aria-hidden="true">${netMark("instagram")}</span><span class="st-t"><b>${label}</b><small>${small}</small></span><span class="ms">open_in_new</span></a>${cf || stTag ? `<div class="ig-tags">${cf}${stTag}</div>` : ""}${st.note ? `<p class="ig-cap">${autolink(esc(st.note))}</p>` : ""}</div></div>`;
+  return `<div class="lp share igcard igstory${st.feed ? " feed" : ""}${st.close ? " close" : ""}${st.feed && st.state !== "live" ? " over" : ""}">${pic}<div class="ig-txt"><a class="ig-head" href="${esc(st.url)}" target="_blank" rel="noopener noreferrer"><span class="ig-ic" aria-hidden="true">${netMark("instagram")}</span><span class="st-t"><b>${label}</b><small>${small}</small></span><span class="ms">open_in_new</span></a>${cf || stTag || like ? `<div class="ig-tags">${cf}${stTag}${like}</div>` : ""}${st.note ? `<p class="ig-cap">${autolink(esc(st.note))}</p>` : ""}</div></div>`;
 }
 // Geteiltes Instagram-Profil: „Shared Kati's profile: @justkati2024 (https://www.instagram.com/justkati2024)“ + Link-Vorschau der Seite.
 // Daraus eine Profil-Karte: rundes Bild, Name, @Name, Follower/gefolgt/Beiträge und „Profil ansehen“.
@@ -2396,7 +2398,7 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   const quote = "";
   const more = opts;
   const rx = m.reactions?.length ? `<div class="rx">${m.reactions.map((r) => `<span class="${r.mine ? "mine" : ""}" data-a="rx" data-id="${esc(m.id)}" data-k="${esc(r.key)}">${esc(r.key)}${r.n > 1 ? ` ${r.n}` : ""}</span>`).join("")}</div>` : "";
-  const tools = m.pending || m.deleted || m.story ? "" : `<button class="rep" data-a="reply" data-id="${esc(m.id)}" aria-label="Antworten" title="Antworten"><span class="ms">reply</span></button>`;
+  const tools = m.pending || m.deleted || (m.story && !storyLive(m)) ? "" : `<button class="rep" data-a="reply" data-id="${esc(m.id)}" aria-label="Antworten" title="Antworten"><span class="ms">reply</span></button>`;
   const face = cur()?.type === "group" && !m.mine ? (tail ? avatar(clean(m.sender), cid(m), m.sender_id) : '<span class="av gap"></span>') : "";
   const prog = m.pendingFile ? `<div class="prog"><i style="width:${Math.round((m.progress || 0) * 100)}%"></i></div>` : "";
   const mc = cur()?.merged, net = mc ? netKey((mc.find((x) => x.id === (m.chat || target())) || {}).network) : null;
@@ -2528,6 +2530,7 @@ $("#conv").addEventListener("click", (e) => {
     const m = bubbleMsg(a); if (m) m.options = [];
     return send(a.dataset.opt);
   }
+  if (a.dataset.a === "igslike") { const m = S.msgs.find((x) => x.id === a.dataset.id); return m && storyLike(m); }
   if (a.dataset.a === "seen") return markRead(cur());
   if (a.dataset.a === "unseen") return markUnread(cur());
   if (a.dataset.a === "rx") { const m = S.msgs.find((x) => x.id === a.dataset.id); return m && toggleReaction(m, a.dataset.k); }
@@ -2821,6 +2824,137 @@ function gallery(src) {   // alle Bilder des geladenen Chats, beim angetippten a
   }
   lightbox(null, pics, i);
 }
+// ---------------- Instagram-Storys: Ring ums Profilbild + Betrachter wie in der App (igstories.py) ----------------
+// Bunter Ring = noch nicht angeschaut (merkt sich dieses Gerät), grau = alle gesehen, grün = Enge Freunde dabei.
+// Die Person sieht nichts davon – Instagram erfährt nur von Antworten.
+const IGS_SEEN_KEY = "chats-igs-seen";
+const IGS_SEEN = (() => { try { return new Set(JSON.parse(localStorage.getItem(IGS_SEEN_KEY) || "[]")); } catch { return new Set(); } })();
+function igsSeenAdd(pk) {
+  if (IGS_SEEN.has(pk)) return;
+  IGS_SEEN.add(pk);
+  try { localStorage.setItem(IGS_SEEN_KEY, JSON.stringify([...IGS_SEEN].slice(-400))); } catch { /* voll */ }
+}
+function igRing(c, av) {
+  const g = c.ig; if (!g?.pks?.length) return av;
+  const seen = g.pks.every((pk) => IGS_SEEN.has(pk));
+  return `<span class="igring ${seen ? "seen" : ""} ${g.close ? "close" : ""}" role="button" aria-label="Story ansehen" title="Story ansehen">${av}</span>`;
+}
+// Story liken: echtes Story-Herz bei Instagram (wie in der App). Gilt dabei als gesehen – sonst zeigt Instagram das Herz nicht.
+const likeBtn = (id, pk, on) => `<button type="button" class="ig-like ${on ? "on" : ""}" data-a="igslike" data-id="${esc(id)}" data-pk="${esc(pk)}" aria-pressed="${on}" aria-label="Gefällt mir" title="Gefällt mir"><span class="ms">favorite</span></button>`;
+function likeSync(pk, on) {
+  for (const x of S.msgs) if (x.story?.pk === pk) x.story.liked = on;
+  for (const b of document.querySelectorAll(`.ig-like[data-pk="${CSS.escape(pk)}"], .sv-like[data-pk="${CSS.escape(pk)}"]`)) { b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); }
+}
+async function storyLike(m, listId = S.id) {
+  const st = m.story; if (!st || st.likeBusy) return;
+  const on = !st.liked;
+  st.likeBusy = true; st.liked = on; likeSync(st.pk, on); if (on) buzz(15);
+  try {
+    await api(`/chats/${encodeURIComponent(m.chat || listId)}/igstories/${encodeURIComponent(st.pk)}/like`, { method: "POST", body: JSON.stringify({ on }) });
+  } catch (e) { st.liked = !on; likeSync(st.pk, !on); toast(`${on ? "Like" : "Like zurücknehmen"} ging nicht: ${e.message}`); }
+  finally { st.likeBusy = false; }
+}
+async function storyView(id) {
+  let items;
+  try { items = (await api(`/chats/${encodeURIComponent(id)}/igstories/live`)).items || []; } catch (e) { return toast(`Storys: ${e.message}`); }
+  if (!items.length) { toast("Gerade keine Story online"); loadChats({ quiet: true }); return; }
+  let i = Math.max(0, items.findIndex((m) => !IGS_SEEN.has(m.story.pk)));
+  const IMG_MS = 5000;
+  const d = document.createElement("div");
+  d.className = "sview";
+  d.innerHTML = `<div class="sv-bars">${items.map(() => "<i><b></b></i>").join("")}</div>
+    <div class="sv-top"><span class="sv-who"><b></b><small></small></span><span class="sv-cf" hidden>Enge Freunde</span>
+      <button class="icon-btn" data-sv="mute" aria-label="Ton"><span class="ms">volume_up</span></button><button class="icon-btn" data-sv="close" aria-label="Schließen"><span class="ms">close</span></button></div>
+    <div class="sv-media"></div><p class="sv-cap" hidden></p>
+    <button class="sv-tap l" data-sv="prev" aria-label="Zurück"></button><button class="sv-tap r" data-sv="next" aria-label="Weiter"></button>
+    <form class="sv-reply"><input maxlength="2000" enterkeyhint="send" autocomplete="off" placeholder="Antworten …"><button type="button" class="sv-like" data-sv="like" aria-label="Gefällt mir" title="Gefällt mir"><span class="ms">favorite</span></button><button type="submit" aria-label="Senden"><span class="ms">send</span></button></form>`;
+  const bars = [...d.querySelectorAll(".sv-bars b")], media = d.querySelector(".sv-media"), inp = d.querySelector(".sv-reply input");
+  let t0 = 0, done = 0, paused = false, raf = 0, vid = null, muted = false;
+  const setBars = (p) => bars.forEach((b, n) => { b.style.width = `${n < i ? 100 : n > i ? 0 : Math.min(100, p * 100)}%`; });
+  const tickFn = () => {
+    if (!d.isConnected) return;
+    if (!paused) {
+      const p = vid ? (vid.duration ? vid.currentTime / vid.duration : 0) : (done + performance.now() - t0) / IMG_MS;
+      setBars(p);
+      if (!vid && p >= 1) return next();
+    }
+    raf = requestAnimationFrame(tickFn);
+  };
+  const show = () => {
+    cancelAnimationFrame(raf);
+    const m = items[i], f = m.files[0], st = m.story;
+    igsSeenAdd(st.pk);
+    d.querySelector(".sv-who b").textContent = clean(st.name || st.user);
+    const mins = Math.max(1, Math.round((Date.now() - new Date(m.at)) / 60000));
+    d.querySelector(".sv-who small").textContent = `@${st.user} · ${mins < 60 ? `${mins} Min.` : `${Math.round(mins / 60)} Std.`}`;
+    d.querySelector(".sv-cf").hidden = !st.close; d.classList.toggle("close", !!st.close);
+    const cap = d.querySelector(".sv-cap"); cap.hidden = !st.caption; cap.textContent = st.caption || "";
+    d.querySelector("[data-sv=mute]").hidden = f.kind !== "video";
+    vid = null;
+    if (f.kind === "video") {
+      media.innerHTML = `<video playsinline autoplay ${f.poster ? `poster="${mediaUrl({ src: f.poster })}"` : ""} src="${mediaUrl(f)}"></video>`;
+      vid = media.querySelector("video"); vid.muted = muted;
+      vid.onended = () => next();
+      vid.play().catch(() => { vid.muted = muted = true; syncMute(); vid.play().catch(() => {}); });
+    } else media.innerHTML = `<img alt="" src="${mediaUrl(f)}">`;
+    t0 = performance.now(); done = 0; paused = false;
+    d.querySelector(".sv-reply").hidden = st.state !== "live";
+    const lk = d.querySelector(".sv-like"); lk.dataset.pk = st.pk; lk.classList.toggle("on", !!st.liked); lk.setAttribute("aria-pressed", !!st.liked);
+    setBars(0); raf = requestAnimationFrame(tickFn);
+  };
+  const syncMute = () => { d.querySelector("[data-sv=mute] .ms").textContent = muted ? "volume_off" : "volume_up"; };
+  const pause = (on) => {
+    if (on === paused) return;
+    paused = on;
+    if (on) done += performance.now() - t0; else t0 = performance.now();
+    if (vid) on ? vid.pause() : vid.play().catch(() => {});
+  };
+  const next = () => { if (i < items.length - 1) { i++; show(); } else close(); };
+  const prev = () => { if (i > 0) i--; show(); };
+  const close = (fromHistory) => {
+    if (!d.isConnected) return;
+    cancelAnimationFrame(raf); vid?.pause();
+    if (fromHistory !== true) ovClosed();
+    d.classList.add("out"); setTimeout(() => d.remove(), 180);
+    drawList();
+  };
+  let held = 0, hT = 0;
+  d.addEventListener("pointerdown", (e) => { if (!e.target.closest(".sv-tap")) return; held = 0; hT = setTimeout(() => { held = 1; pause(true); }, 220); });
+  d.addEventListener("pointerup", () => { clearTimeout(hT); if (held && document.activeElement !== inp) pause(false); });
+  d.addEventListener("click", (e) => {
+    const a = e.target.closest("[data-sv]")?.dataset.sv;
+    if ((a === "next" || a === "prev") && held) { held = 0; return; }
+    if (document.activeElement === inp && (a === "next" || a === "prev")) { inp.blur(); return; }
+    if (a === "close") close();
+    else if (a === "next") next();
+    else if (a === "prev") prev();
+    else if (a === "mute") { muted = !muted; if (vid) vid.muted = muted; syncMute(); }
+    else if (a === "like") storyLike(items[i], id);
+  });
+  inp.addEventListener("focus", () => pause(true));
+  inp.addEventListener("blur", () => setTimeout(() => { if (d.isConnected && document.activeElement !== inp) pause(false); }, 150));
+  d.querySelector(".sv-reply").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = inp.value.trim(), m = items[i]; if (!text) return;
+    inp.value = ""; inp.blur();
+    try {
+      await api(`/chats/${encodeURIComponent(m.chat)}/send`, { method: "POST", body: JSON.stringify({ text, reply_to: `igs:${m.story.pk}` }) });
+      toast("Antwort auf die Story gesendet");
+    } catch (err) { inp.value = text; toast(`Nicht gesendet: ${err.message}`); }
+  });
+  let y0 = null, dy = 0;   // nach unten wischen schließt
+  d.addEventListener("touchstart", (e) => { y0 = e.touches.length === 1 && !e.target.closest(".sv-reply") ? e.touches[0].clientY : null; dy = 0; }, { passive: true });
+  d.addEventListener("touchmove", (e) => { if (y0 === null) return; dy = e.touches[0].clientY - y0; if (dy > 0) { clearTimeout(hT); pause(true); d.style.transform = `translateY(${dy}px)`; } }, { passive: true });
+  d.addEventListener("touchend", () => { if (y0 === null) return; y0 = null; if (dy > 110) return close(); if (dy > 0) { d.style.transform = ""; pause(false); } });
+  addEventListener("keydown", function k(e) {
+    if (!d.isConnected) return removeEventListener("keydown", k);
+    if (document.activeElement === inp) return;
+    if (e.key === "Escape") close(); else if (e.key === "ArrowRight") next(); else if (e.key === "ArrowLeft") prev(); else if (e.key === " ") { e.preventDefault(); pause(!paused); }
+  });
+  document.body.append(d);
+  ovOpen("story", () => close(true));
+  syncMute(); show();
+}
 function avatarBig(el) {   // Profilbild groß ansehen
   const img = el.querySelector?.(".avimg.ok"); if (!img) return false;
   lightbox(null, [{ av: true, url: img.getAttribute("src"), who: el.closest(".row, .iperson, .ihero, .bw")?.querySelector(".rtitle, .it b, h2")?.textContent || "" }], 0);
@@ -2861,7 +2995,7 @@ function menu(m) {
   if (ownChat(S.id) || m.story) {   // Ida / WebUntis / Instagram-Story: keine Reaktionen, kein Bearbeiten oder Löschen; bei Untis Antworten (auf genau diese Nachricht), Weiterleiten und An Ida schicken
     const un = isUntis(S.id) && !m.pending && !m.story;
     d.innerHTML = `<div class="ctx-back"></div><div class="ctx-stack ${m.mine ? "me" : ""}"><div class="ctx-msg"></div><div class="ctx-box">
-      ${un && !m.mine && m.can_reply !== false ? '<button data-c="reply"><span class="ms">reply</span>Antworten</button>' : ""}
+      ${(un && !m.mine && m.can_reply !== false) || storyLive(m) ? '<button data-c="reply"><span class="ms">reply</span>Antworten</button>' : ""}
       ${!m.pending && (m.text || m.files.length) ? '<button data-c="fwd"><span class="ms">forward</span>Weiterleiten</button>' : ""}
       ${m.text ? '<button data-c="copy" title="Gedrückt halten: Smart Copy"><span class="ms">content_copy</span>Text kopieren<span class="ms sc-hint" aria-hidden="true">auto_awesome</span></button>' : ""}
       ${!m.pending && !m.typing ? (isBm(m) ? '<button data-c="bmnote"><span class="ms">edit_note</span>' + (BM.get(bmKey(m))?.note ? "Notiz bearbeiten" : "Notiz hinzufügen") + '</button><button data-c="bm"><span class="ms">bookmark_remove</span>Nicht mehr merken</button>' : '<button data-c="bm"><span class="ms">bookmark_add</span>Merken</button>') : ""}
@@ -3402,8 +3536,10 @@ function chatPick({ title, verb, tail = "", skip = new Set(), multi = false, fro
   document.body.append(d);
   if (matchMedia("(pointer: fine)").matches) inp.focus();
 }
+// Laufende Instagram-Story (nur hier in IDA Chats): Antworten geht als echte Story-Antwort an Instagram (igstories.py), nur mit Text
+const storyLive = (m) => !!m?.story && !m.pending && (m.story.state || "live") === "live" && (!m.story.expires || new Date(m.story.expires) > new Date());
 function setReply(m) {
-  if (m?.story) return;   // Story (nur hier in IDA Chats): bei Instagram gibt es dazu keine Nachricht zum Antworten
+  if (m?.story && !storyLive(m)) return;   // gelöscht/abgelaufen: Instagram nimmt keine Antwort mehr an
   if (m && S.edit) setEdit(null);
   S.reply = m || null;
   if (m?.chat && cur()?.merged?.some((x) => x.id === m.chat) && S.to !== m.chat) { S.to = m.chat; toChip(); }

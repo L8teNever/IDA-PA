@@ -6,7 +6,18 @@ Video geschickt. Das passiert nur in IDA Chats, Beeper und Instagram bleiben unb
 - Darüber steht „📖 Story von …“. Bei Enge-Freunde-Storys kommen ein grünes Abzeichen „Enge Freunde“ und ein grüner Rand dazu.
 - Videos laufen komplett im Chat.
 - Wird eine Story gelöscht, bleibt sie mit „Story gelöscht“ stehen. Nach 24 Stunden heißt es „Abgelaufen“.
-- Die Person sieht nicht, dass du die Story angeschaut hast: `story_seen` und `media_seen` werden nie aufgerufen.
+- Die Person sieht nicht, dass du die Story angeschaut hast: `story_seen` und `media_seen` werden nur beim Liken aufgerufen (siehe unten).
+- **Liken:** Herz an der Story-Karte im Chat oder unten im Story-Betrachter. Geht als echtes Story-Like an Instagram
+  (`story_interactions/send_story_like`), nochmal tippen nimmt es zurück. Beim Liken gilt die Story wie in der App als gesehen, sonst
+  zeigt Instagram das Herz nicht. Gemerkt wird es in chats.db (`ig_likes`) und im Verlauf als `story.liked`.
+- **Ring in der Chatliste:** Hat jemand, den du eingeschaltet hast (egal welcher Modus), gerade eine Story online, hat sein Profilbild
+  einen Ring wie bei Instagram: bunt = noch nicht angesehen, grün = Enge Freunde dabei, grau = alles gesehen (merkt sich das Gerät).
+  Ring antippen öffnet den Story-Betrachter: Balken oben, tippen rechts/links = weiter/zurück, gedrückt halten = Pause, nach unten
+  wischen = zu, unten ein Feld zum Antworten. Daten: `GET /api/v1/chats/{id}/igstories/live`, in der Chatliste `ig: {pks, close}`.
+- **Antworten:** Auf eine laufende Story antwortest du wie auf jede Nachricht (Wischen, Antworten-Knopf oder Menü). Die Antwort geht
+  über den Dienst als echte Story-Antwort an Instagram (`direct_v2/threads/broadcast/reel_share/`). Bei der Person steht sie also
+  wie aus der App mit der Story darüber, und über Beeper kommt sie dann normal in den Chat. Geht nur mit Text und nur, solange die
+  Story online ist. Dass du antwortest, zeigt natürlich, dass du die Story gesehen hast.
 
 ## Einschalten (pro Person)
 
@@ -31,6 +42,8 @@ neue Storys nicht mehr als ungelesen.
   - `PUT /api/v1/watch`: wen beobachten (Instagram-Benutzernamen)
   - `GET /api/v1/stories?since=N`: neue und geänderte Storys
   - `GET /api/v1/media/{pk}/image|video`
+  - `POST /api/v1/reply`: Antwort auf eine Story (`pk`, `user_pk`, `text`, `kind`)
+  - `POST /api/v1/like`: Story liken oder Like zurücknehmen (`pk`, `user_pk`, `on`)
   - `GET /api/v1/status`, `POST /api/v1/poll`, `POST /api/v1/challenge`
 - **`chats/app/igstories.py`** in IDA Chats:
   - Speichert den Modus pro Chat (`ig_watch`) und schickt die Beobachtungsliste an den Dienst.

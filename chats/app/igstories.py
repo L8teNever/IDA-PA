@@ -37,6 +37,7 @@ def _db():
     d.execute("CREATE INDEX IF NOT EXISTS ig_stories_user ON ig_stories (username, at)")
     d.execute("CREATE TABLE IF NOT EXISTS ig_seen (chat TEXT PRIMARY KEY, ts REAL NOT NULL)")
     d.execute("CREATE TABLE IF NOT EXISTS ig_meta (k TEXT PRIMARY KEY, v TEXT)")
+    d.execute("CREATE TABLE IF NOT EXISTS ig_likes (pk TEXT PRIMARY KEY, ts REAL NOT NULL)")   # von dir gelikte Storys
     return d
 
 
@@ -87,6 +88,11 @@ def _rows(username: str, lo: str = "", hi: str = "") -> list[tuple]:
         return _db().execute(q + " ORDER BY at", args).fetchall()
 
 
+def _liked(pk: str) -> bool:
+    with store._lock:
+        return bool(_db().execute("SELECT 1 FROM ig_likes WHERE pk=?", (pk,)).fetchone())
+
+
 def as_message(row: tuple, sender_id: str, seen_ts: float) -> dict:
     pk, at, got, state, raw = row
     s = json.loads(raw)
@@ -102,7 +108,7 @@ def as_message(row: tuple, sender_id: str, seen_ts: float) -> dict:
     return {"read_by": [], "sender_id": sender_id, "id": f"{PREFIX}{pk}", "at": at, "mine": False, "unseen": got > seen_ts,
             "sender": name, "type": "VIDEO" if files[0]["kind"] == "video" else "IMAGE", "sys": False, "poll": False, "text": "",
             "deleted": False, "edited": False, "reply_to": None, "reactions": [], "mentions": [], "at_me": False, "files": files, "links": [],
-            "story": {"user": s.get("username") or "", "name": name, "pk": pk, "close": bool(s.get("close")), "state": state,
+            "story": {"user": s.get("username") or "", "name": name, "pk": pk, "close": bool(s.get("close")), "state": state, "liked": _liked(pk),
                       "caption": (s.get("caption") or "")[:500], "expires": _iso(float(s.get("expires_at") or 0)) if s.get("expires_at") else ""}}
 
 
@@ -159,15 +165,39 @@ def unread_map() -> dict[str, tuple[int, str]]:
     return out
 
 
+def _live(username: str) -> list[tuple]:
+    """Laufende Storys einer Person (online und nicht abgelaufen), älteste zuerst."""
+    now = time.time()
+    with store._lock:
+        rows = _db().execute("SELECT pk, at, got, state, data FROM ig_stories WHERE username=? AND state='live' ORDER BY at", (username,)).fetchall()
+    return [r for r in rows if float(json.loads(r[4]).get("expires_at") or 0) > now]
+
+
+def ring_map() -> dict[str, dict]:
+    """{Listen-ID: {pks, close}} – wer gerade Storys online hat (jeder Modus außer aus): Ring ums Profilbild in der Chatliste."""
+    out: dict[str, dict] = {}
+    for chat, w in watches().items():
+        rows = _live(w["username"])
+        if not rows:
+            continue
+        r = out.setdefault(_mode_list_id(chat), {"pks": [], "close": False})
+        r["pks"] += [x[0] for x in rows]
+        r["close"] = r["close"] or any(json.loads(x[4]).get("close") for x in rows)
+    return out
+
+
 def apply_list(items: list[dict]) -> list[dict]:
     try:
-        um = unread_map()
+        um, rings = unread_map(), ring_map()
     except Exception as e:  # noqa: BLE001 – die Liste darf daran nie scheitern
         log.warning("Story-Zähler: %s", e)
         return items
-    if not um:
+    if not um and not rings:
         return items
     for c in items:
+        ring = rings.get(str(c.get("id") or ""))
+        if ring:
+            c["ig"] = ring
         hit = um.get(str(c.get("id") or ""))
         if not hit:
             continue
@@ -311,6 +341,69 @@ async def loop() -> None:
         await asyncio.sleep(SYNC_S)
 
 
+# ---------------- Auf eine Story antworten ----------------
+def is_story_id(mid: str | None) -> bool:
+    return bool(mid) and str(mid).startswith(PREFIX)
+
+
+def _live_story(chat: str, pk: str, why: str) -> dict:
+    """Story prüfen: gehört zur Person dieses Chats und ist noch online. Gibt ihre Daten zurück."""
+    if not pk.isdigit():
+        raise HTTPException(400, "Ungültige Story")
+    if not enabled():
+        raise HTTPException(409, "Instagram-Storys sind nicht eingerichtet")
+    w = watches().get(chat)
+    with store._lock:
+        row = _db().execute("SELECT username, state, data FROM ig_stories WHERE pk=?", (pk,)).fetchone()
+    if not row or not w or row[0] != w["username"]:
+        raise HTTPException(404, "Story gehört nicht zu diesem Chat")
+    s = json.loads(row[2])
+    if row[1] != "live" or float(s.get("expires_at") or 0) <= time.time():
+        raise HTTPException(409, f"Die Story ist nicht mehr online – {why}")
+    if not str(s.get("user_pk") or "").isdigit():
+        raise HTTPException(409, "Zu dieser Story fehlt die Person")
+    return s
+
+
+async def _service_post(path: str, body: dict, what: str) -> dict:
+    try:
+        async with await _client() as c:
+            r = await c.post(path, json=body, timeout=120)
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"Instagram-Dienst nicht erreichbar: {e}") from e
+    if r.status_code != 200:
+        detail = "Ging nicht"
+        try:
+            detail = r.json().get("detail") or detail
+        except ValueError:
+            pass
+        raise HTTPException(502, f"{what}: {detail}")
+    return r.json()
+
+
+async def like(chat: str, pk: str, on: bool) -> bool:
+    """Story liken oder das Like zurücknehmen – kommt bei Instagram als echtes Story-Herz an."""
+    s = _live_story(chat, pk, "liken geht nicht mehr")
+    await _service_post("/api/v1/like", {"pk": pk, "user_pk": str(s["user_pk"]), "on": on}, "Story-Like")
+    with store._lock:
+        d = _db()
+        if on:
+            d.execute("INSERT OR REPLACE INTO ig_likes (pk, ts) VALUES (?, ?)", (pk, time.time()))
+        else:
+            d.execute("DELETE FROM ig_likes WHERE pk=?", (pk,))
+        d.commit()
+    return on
+
+
+async def reply(chat: str, mid: str, text: str) -> None:
+    """Antwort auf eine Story im Chat mit der Person: geht über den Dienst als echte Story-Antwort an Instagram
+    (dort steht sie mit der Story darüber). Beeper bekommt sie dann wie jede Instagram-Nachricht über die Brücke."""
+    pk = mid[len(PREFIX):]
+    s = _live_story(chat, pk, "darauf kann man nicht mehr antworten")
+    await _service_post("/api/v1/reply", {"pk": pk, "user_pk": str(s["user_pk"]), "text": text[:2000],
+                                          "kind": "video" if s.get("kind") == "video" else "image"}, "Story-Antwort")
+
+
 # ---------------- Schnittstelle für die Chat-Info ----------------
 def _ig_user(info: dict) -> str:
     if "instagram" not in (info.get("network") or "").lower() or (info.get("type") or "single") == "group":
@@ -328,6 +421,35 @@ async def _status() -> dict:
             return r.json()
     except (httpx.HTTPError, ValueError) as e:
         return {"status": "nicht erreichbar", "error": str(e)[:200], "configured": False}
+
+
+@router.get("/chats/{chat_id}/igstories/live")
+async def live(chat_id: str):
+    """Laufende Storys für den Story-Betrachter (Ring in der Chatliste antippen), älteste zuerst."""
+    api.check_ids(chat_id)
+    ws = watches()
+    items = []
+    for c in api.group_members(chat_id) or [chat_id]:
+        w = ws.get(c)
+        if w:
+            items += [{**as_message(r, "", 0), "chat": c} for r in _live(w["username"])]
+    return {"items": sorted(items, key=lambda m: m["at"])}
+
+
+class LikeIn(BaseModel):
+    chat: str = Field("", max_length=300)   # Unter-Chat bei zusammengeführten Chats
+    on: bool = True
+
+
+@router.post("/chats/{chat_id}/igstories/{pk}/like")
+async def put_like(chat_id: str, pk: str, body: LikeIn):
+    api.check_ids(chat_id)
+    sub = body.chat or chat_id
+    if sub != chat_id and sub not in api.group_members(chat_id):
+        raise HTTPException(400, "Chat gehört nicht dazu")
+    liked = await like(sub, pk, body.on)
+    bus.publish({"type": "chat", "id": _mode_list_id(sub), "msgs": True})
+    return {"ok": True, "liked": liked}
 
 
 @router.get("/chats/{chat_id}/igstories")

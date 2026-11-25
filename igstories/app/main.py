@@ -30,6 +30,19 @@ class Watch(BaseModel):
     users: list[str] = Field(default_factory=list, max_length=200)
 
 
+class Reply(BaseModel):
+    pk: str = Field(pattern=r"^\d{1,30}$")
+    user_pk: str = Field(pattern=r"^\d{1,30}$")
+    text: str = Field(min_length=1, max_length=2000)
+    kind: str = Field("image", pattern=r"^(image|video)$")
+
+
+class Like(BaseModel):
+    pk: str = Field(pattern=r"^\d{1,30}$")
+    user_pk: str = Field(pattern=r"^\d{1,30}$")
+    on: bool = True
+
+
 class Code(BaseModel):
     code: str = Field(min_length=4, max_length=12, pattern=r"^\d+$")
 
@@ -70,6 +83,24 @@ def create_app(autostart: bool = True) -> FastAPI:
     async def poll():
         """Bald einmal nachsehen (höchstens alle 2 Minuten)."""
         return {"ok": engine.poll_soon()}
+
+    @app.post("/api/v1/reply")
+    async def reply(body: Reply):
+        """Auf eine Story antworten (Direktnachricht an die Person, mit der Story als Bezug – wie in der App)."""
+        try:
+            return await asyncio.to_thread(engine.reply, body.pk, body.user_pk, body.text.strip(), body.kind)
+        except Exception as e:  # noqa: BLE001 – Fehler von Instagram als Text an IDA Chats
+            log.warning("Story-Antwort %s: %s", body.pk, e)
+            raise HTTPException(502, str(e)[:300] or "Ging nicht") from e
+
+    @app.post("/api/v1/like")
+    async def like(body: Like):
+        """Story liken (on=true) oder das Like zurücknehmen – wie das Herz in der App."""
+        try:
+            return await asyncio.to_thread(engine.like, body.pk, body.user_pk, body.on)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Story-Like %s: %s", body.pk, e)
+            raise HTTPException(502, str(e)[:300] or "Ging nicht") from e
 
     @app.post("/api/v1/challenge")
     async def challenge(body: Code):

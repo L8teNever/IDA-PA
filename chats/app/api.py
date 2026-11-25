@@ -1492,7 +1492,12 @@ async def send(chat_id: str, body: Send):
     text = body.text.strip()
     if not text:
         raise HTTPException(400, "Leere Nachricht")
-    from . import stats
+    from . import igstories, stats
+    if igstories.is_story_id(body.reply_to):   # Antwort auf eine Instagram-Story (nur hier im Chat): als echte Story-Antwort an Instagram
+        check_ids(chat_id)
+        await igstories.reply(chat_id, body.reply_to or "", text)
+        stats.on_chat_activity(chat_id)
+        return {"ok": True, "info": "Story-Antwort"}
     rich = with_mentions(text, body.mentions) if body.mentions else text
     if rich != text:   # mit Erwähnung: über die REST-API (nimmt Markdown an)
         check_ids(chat_id)
@@ -2446,6 +2451,8 @@ async def upload(chat_id: str, file: UploadFile = File(...), text: str = Form(""
     check_ids(chat_id)
     if reply_to:
         check_ids(reply_to)
+        if reply_to.startswith("igs:"):
+            raise HTTPException(400, "Auf Storys kannst du nur mit Text antworten")
     data = await file.read(UPLOAD_MAX + 1)
     if not data:
         raise HTTPException(400, "Leere Datei")

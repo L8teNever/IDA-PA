@@ -1,7 +1,7 @@
 """Instagram-Anbindung (instagrapi): Login mit gemerkter Sitzung, Story-Leiste in Abständen wie ein Mensch, Storys sichern.
 
 Grundsätze:
-- Nichts gilt als gesehen: weder story_seen noch media_seen wird je aufgerufen (die Person sieht nicht, dass du sie angeschaut hast).
+- Nichts gilt als gesehen: story_seen/media_seen nur, wenn du eine Story likst (wie in der App) – sonst sieht die Person nicht, dass du sie angeschaut hast.
 - Ohne beobachtete Personen geht keine einzige Anfrage an Instagram.
 - Pro Runde höchstens zwei Anfragen: die Story-Leiste (wie beim Öffnen der App) und – nur wenn nötig – ein gebündeltes
   reels_media für die beobachteten Personen (wie das Antippen ihrer Storys).
@@ -38,6 +38,7 @@ class Engine:
         self._code_val = ""
         self._stop = False
         self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()   # instagrapi-Client nie gleichzeitig aus Abruf-Thread und Story-Antwort benutzen
 
     # ---------------- Zustand / Steuerung ----------------
     @property
@@ -262,6 +263,62 @@ class Engine:
             db.set_latest(name, t["latest"])
         return {"tray": len(tray), "checked": len(todo), "new": new, "gone": gone}
 
+    # ---------------- Auf eine Story antworten ----------------
+    def reply(self, pk: str, user_pk: str, text: str, kind: str) -> dict:
+        """Antwort auf eine Story als Direktnachricht, wie in der App (reel_share): bei der Person erscheint sie als
+        „Hat auf deine Story geantwortet“ mit der Story darüber. story_seen wird dabei nicht aufgerufen."""
+        if self.halted:
+            raise RuntimeError(self.error or "Instagram-Login abgelehnt")
+        if not self._lock.acquire(timeout=90):
+            raise RuntimeError("Instagram ist gerade beschäftigt, gleich nochmal versuchen")
+        try:
+            if self.cl is None and not self._login():
+                raise RuntimeError(self.error or "Instagram nicht angemeldet")
+            cl = self.cl
+            self.human_delay(0.6, 1.6)
+            token = cl.generate_mutation_token()
+            data = {
+                "action": "send_item",
+                "is_shh_mode": "0",
+                "send_attribution": "reel_feed_timeline",
+                "client_context": token,
+                "mutation_token": token,
+                "offline_threading_id": token,
+                "recipient_users": json.dumps([[int(user_pk)]]),
+                "media_id": f"{pk}_{user_pk}",
+                "reel_id": str(user_pk),
+                "text": text,
+                "entry": "reel",
+                "containermodule": "reel_feed_timeline",
+            }
+            res = cl.private_request("direct_v2/threads/broadcast/reel_share/", params={"media_type": "video" if kind == "video" else "photo"},
+                                     data=cl.with_default_data(data), with_signature=False)
+        finally:
+            self._lock.release()
+        if not isinstance(res, dict) or res.get("status") != "ok":
+            raise RuntimeError(f"Instagram: {str((res or {}).get('message') or res)[:200]}")
+        log.info("Story-Antwort gesendet (Story %s)", pk)
+        return {"ok": True}
+
+    def like(self, pk: str, user_pk: str, on: bool) -> dict:
+        """Story liken (Herz wie in der App) oder das Like zurücknehmen. Beim Liken gilt die Story wie in der App als gesehen –
+        sonst taucht das Herz bei der Person nicht auf (Instagram zeigt Likes in der Liste der Zuschauer)."""
+        if self.halted:
+            raise RuntimeError(self.error or "Instagram-Login abgelehnt")
+        if not self._lock.acquire(timeout=90):
+            raise RuntimeError("Instagram ist gerade beschäftigt, gleich nochmal versuchen")
+        try:
+            if self.cl is None and not self._login():
+                raise RuntimeError(self.error or "Instagram nicht angemeldet")
+            self.human_delay(0.4, 1.2)
+            ok = self.cl.story_like(f"{pk}_{user_pk}", revert=not on, mark_seen=on)
+        finally:
+            self._lock.release()
+        if not ok:
+            raise RuntimeError("Instagram hat das Like nicht angenommen")
+        log.info("Story %s %s", pk, "geliked" if on else "Like zurückgenommen")
+        return {"ok": True, "liked": on}
+
     def _cleanup_media(self) -> None:
         keep = get_settings().ig_media_keep_days * 86400
         for p in (self.data / "media").glob("*"):
@@ -290,10 +347,11 @@ class Engine:
                 self.next_poll = time.time() + 300
                 continue
             try:
-                if self.cl is None and not self._login():
-                    self.next_poll = time.time() + 3600
-                    continue
-                res = self.poll()
+                with self._lock:
+                    if self.cl is None and not self._login():
+                        self.next_poll = time.time() + 3600
+                        continue
+                    res = self.poll()
                 log.info("Runde: %s", res)
                 self.status, self.error = "ok", ""
                 self._cleanup_media()

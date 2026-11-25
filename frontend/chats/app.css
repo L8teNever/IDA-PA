@@ -1584,7 +1584,7 @@ html.vt-run .conv .float, html.vt-run .conv .composer .attach, html.vt-run .conv
 @media (prefers-reduced-motion: reduce) { .bw .dupn { animation: none; } }
 
 /* Instagram-Storys im Chat (igstories): Kopf „📖 Story von …“, grün bei Enge Freunde, gelöscht/abgelaufen bleibt mit Hinweis */
-.b .lp.igcard.igstory.feed .ig-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.b .lp.igcard.igstory.feed .ig-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
 .b .lp.igcard.igstory .ig-close, .b .lp.igcard.igstory .ig-state { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; line-height: 1; padding: 4px 8px; border-radius: 999px; background: color-mix(in srgb, currentColor 10%, transparent); }
 .b .lp.igcard.igstory .ig-close .ms, .b .lp.igcard.igstory .ig-state .ms { font-size: 14px; }
 .b .lp.igcard.igstory .ig-close { color: #fff; background: #1db954; }
@@ -1600,3 +1600,46 @@ html.vt-run .conv .float, html.vt-run .conv .composer .attach, html.vt-run .conv
 .isub { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 640px; margin: 0 auto; }
 .isub .iitem { display: block; }
 .irow .ichev { margin-left: auto; width: auto; flex: none; }
+
+/* Instagram-Storys: Ring ums Profilbild in der Chatliste (antippen = Story ansehen) und Betrachter wie in der App */
+.igring { display: inline-grid; flex: none; border-radius: 50%; padding: 2.5px; cursor: pointer;
+  background: linear-gradient(45deg, #feda75, #fa7e1e 30%, #d62976 60%, #962fbf 80%, #4f5bd5); }
+.igring.close { background: #1fd160; }
+.igring.seen { background: var(--outline-variant, #555); }
+.igring > .avw { border-radius: 50%; }
+.igring > .avw > .av { width: 39px; height: 39px; box-shadow: 0 0 0 2px var(--surface, #000); }
+.row.sel .igring > .avw > .av, .row:hover .igring > .avw > .av { box-shadow: 0 0 0 2px var(--surface-high); }
+.ptile .pav .igring { width: 100%; height: 100%; padding: 3px; }
+.ptile .pav .igring > .avw { width: 100%; height: 100%; }
+.ptile .pav .igring > .avw > .av { width: 100%; height: 100%; box-shadow: 0 0 0 3px var(--surface, #000); }
+.sview { position: fixed; inset: 0; z-index: 95; background: #000; color: #fff; display: grid; grid-template-rows: auto 1fr auto; animation: fade .18s ease-out;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); touch-action: none; user-select: none; -webkit-user-select: none; }
+.sview.out { animation: infoout .18s ease-in forwards; }
+.sv-bars { position: absolute; top: calc(env(safe-area-inset-top) + 8px); left: 8px; right: 8px; display: flex; gap: 3px; z-index: 3; }
+.sv-bars i { flex: 1; height: 2.5px; border-radius: 2px; background: rgba(255,255,255,.35); overflow: hidden; }
+.sv-bars b { display: block; height: 100%; width: 0; background: #fff; }
+.sv-top { position: absolute; top: calc(env(safe-area-inset-top) + 16px); left: 0; right: 0; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 14px; z-index: 3;
+  text-shadow: 0 1px 3px rgba(0,0,0,.6); }
+.sv-top .icon-btn { color: #fff; }
+.sv-who { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.2; }
+.sv-who b, .sv-who small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sv-who small { opacity: .8; font-size: 12px; }
+.sv-cf { background: #1fd160; color: #00210c; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; text-shadow: none; }
+.sv-media { grid-row: 1 / 3; display: grid; place-items: center; overflow: hidden; }
+.sv-media img, .sv-media video { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; }
+.sv-cap { position: absolute; left: 16px; right: 16px; bottom: calc(env(safe-area-inset-bottom) + 76px); margin: 0; text-align: center; z-index: 2;
+  background: rgba(0,0,0,.45); padding: 6px 10px; border-radius: 12px; }
+.sv-tap { position: absolute; top: 80px; bottom: 80px; width: 35%; background: none; border: 0; z-index: 1; -webkit-tap-highlight-color: transparent; }
+.sv-tap.l { left: 0; } .sv-tap.r { right: 0; width: 65%; }
+.sv-reply { grid-row: 3; display: flex; gap: 8px; align-items: center; padding: 10px 12px; z-index: 3; }
+.sv-reply[hidden] { display: none; }
+.sv-reply input { flex: 1; min-width: 0; background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.55); border-radius: 22px; padding: 11px 16px; font: inherit; outline: none; }
+.sv-reply input::placeholder { color: rgba(255,255,255,.75); }
+.sv-reply button { background: none; border: 0; color: #fff; padding: 6px; cursor: pointer; }
+.sview.close .sv-reply input { border-color: #1fd160; }
+.ig-like, .sv-like { background: none; border: 0; cursor: pointer; color: inherit; display: inline-grid; place-items: center; }
+.b .lp.igcard.igstory .ig-like { margin-left: auto; padding: 2px; opacity: .8; }
+.b .lp.igcard.igstory .ig-like .ms { font-size: 22px; }
+.ig-like.on, .sv-like.on { color: #ff3040; opacity: 1; }
+.ig-like.on .ms, .sv-like.on .ms { font-variation-settings: "FILL" 1; animation: pop .25s ease-out; }
+.sv-reply .sv-like .ms { font-size: 26px; }
