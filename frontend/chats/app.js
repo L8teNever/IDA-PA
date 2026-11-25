@@ -60,7 +60,9 @@ const letter = (t) => (String(t || "?").replace(/[^\p{L}\p{N}]/gu, "")[0] || "?"
 // Profilbilder: einmal geladen (oder fehlend) merken, damit sie beim Neuzeichnen sofort da sind statt neu einzublenden
 const AV_OK = new Set(), AV_NO = new Set();
 let avV = 3;
-const avSrc = (id, user) => `${API}/avatar/${encodeURIComponent(id)}${user ? `?user=${encodeURIComponent(user)}` : `?v=${avV}`}`;   // v=3: Gruppen ohne Bild: Mitglieder als Kreise im Kreis (groupav)
+// Eigene Profilbilder (Person, Gruppe, zusammengeführter Chat): Chat → Version; mit eigener Adresse, damit ein neues Bild sofort kommt
+let OWN_AV = (() => { try { return JSON.parse(localStorage.getItem("chats-avatars") || "{}"); } catch { return {}; } })();
+const avSrc = (id, user) => `${API}/avatar/${encodeURIComponent(id)}${user ? `?user=${encodeURIComponent(user)}` : OWN_AV[id] ? `?a=${OWN_AV[id]}` : `?v=${avV}`}`;   // v=3: Gruppen ohne Bild: Mitglieder als Kreise im Kreis (groupav)
 const avatar = (t, id, user = "") => { const u = id && avSrc(id, user), ok = AV_OK.has(u);
   return `<span class="av" style="${color(user || id || t)}">${esc(letter(t))}${u && !AV_NO.has(u) ? `<img class="avimg${ok ? " ok" : ""}" alt="" ${ok ? "" : 'loading="lazy" '}decoding="${ok ? "sync" : "async"}" src="${u}">` : ""}</span>`; };
 document.addEventListener("error", (e) => { if (e.target.classList?.contains("avimg")) { AV_NO.add(e.target.getAttribute("src")); e.target.remove(); } }, true);
@@ -478,6 +480,13 @@ async function loadNames() {
     refreshTitles();
   } catch { /* letzter Stand bleibt */ }
 }
+function setOwnAv(a) {
+  OWN_AV = a || {};
+  try { localStorage.setItem("chats-avatars", JSON.stringify(OWN_AV)); } catch {}
+  if ($(".chead")) $(".chead").outerHTML = head();
+  drawList(); redrawInfo(); toChip();
+}
+async function loadOwnAv() { try { setOwnAv((await api("/avatars")).avatars); } catch { /* letzter Stand bleibt */ } }
 async function loadMerges() {
   try {
     MERGES = (await api("/merges")).items;
@@ -803,7 +812,7 @@ function shown(c) {
 function grpRow(g) {   // Gruppe als eine Zeile: Titel vom ersten Chat, neueste Zeit, Ungelesene zusammengezählt
   const live = g.chats.map((m) => ({ ...m, ...(known(m.id) || {}) })), head = live[0];
   const orig = head.orig_title || head.title || g.chats[0].title;
-  const av = g.avatar && g.chats.some((x) => x.id === g.avatar) ? g.avatar : g.id;
+  const av = OWN_AV[g.id] ? g.id : g.avatar && g.chats.some((x) => x.id === g.avatar) ? g.avatar : g.id;   // eigenes Bild der Gruppe geht vor
   return { ...head, id: g.id, av, orig_title: orig, title: g.name || orig, at: live.map((c) => c.at || "").sort().at(-1), unread: live.reduce((a, c) => a + (left(c) ? c.unread : 0), 0), snaps: live.reduce((a, c) => a + snapsLeft(c), 0),
     network: [...new Set(live.map((c) => c.network).filter(Boolean))].join(" + "), last: live.map((c) => c.last).filter(Boolean).sort((a, b) => (a.at || "").localeCompare(b.at || "")).at(-1) || null, type: live.length && live.every((c) => c.type === "group") ? "group" : "single", merged: live };
 }
@@ -1137,6 +1146,10 @@ function infoHtml(c, d) {
       ${untisCh.class_teacher ? row("verified", "Klassenlehrkraft", untisCh.school || "Deine Klasse") : ""}
       ${(untisCh.subjects || []).length ? `<div class="ufachs">${untisCh.subjects.map((s) => `<span class="ufach">${esc(s)}</span>`).join("")}</div>` : '<p class="ihint">Keine Fächer in WebUntis hinterlegt.</p>'}
     </div></div>` : ""}
+    ${!ownChat(c.id) ? `<div class="iitem" style="--o:5"><div class="icard"><small>Profilbild</small>
+      ${row("add_a_photo", "Eigenes Profilbild wählen", OWN_AV[c.id] ? "Eigenes Bild aktiv – antippen zum Ändern" : `Nur hier in IDA Chats – ${c.merged ? "ersetzt das Bild des zusammengeführten Chats" : c.type === "group" ? "ersetzt das Gruppenbild" : "ersetzt das Profilbild"}`, 'data-i="own-av-up"')}
+      ${OWN_AV[c.id] ? row("delete", "Eigenes Bild entfernen", c.merged ? "Zurück zum gewählten Bild" : "Zurück zum Bild aus der App", 'data-i="own-av-del"') : ""}
+    </div></div>` : ""}
     ${ida ? `<div class="iitem" style="--o:5"><div class="icard"><small>Profilbild</small>
       ${row("add_a_photo", "Eigenes Profilbild wählen", one?.custom_avatar ? "Eigenes Bild aktiv – antippen zum Ändern" : "Standard-Symbol durch ein eigenes Bild ersetzen", 'data-i="av-up"')}
       ${one?.custom_avatar ? row("delete", "Eigenes Bild entfernen", "Zurück zum Standard-Symbol", 'data-i="av-del"') : ""}
@@ -1208,6 +1221,32 @@ function uploadIdaAvatar() {
   };
   inp.click();
 }
+// Bild fürs Profil: mittig quadratisch zugeschnitten und auf 512 px verkleinert (GIFs bleiben, wie sie sind – sonst steht die Animation)
+async function avSquare(f) {
+  if (f.type === "image/gif") return f;
+  const img = await createImageBitmap(f).catch(() => null); if (!img) return f;
+  const s = Math.min(img.width, img.height), n = Math.min(512, s), cv = document.createElement("canvas");
+  cv.width = cv.height = n;
+  cv.getContext("2d").drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, n, n);
+  return await new Promise((ok) => cv.toBlob((b) => ok(b || f), "image/jpeg", 0.9));
+}
+function uploadOwnAv(id) {
+  const inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*";
+  inp.onchange = async () => {
+    const f = inp.files?.[0]; if (!f) return;
+    const fd = new FormData(), b = await avSquare(f); fd.append("file", b, b.type === "image/gif" ? "avatar.gif" : "avatar.jpg");
+    try {
+      const r = await fetch(`${API}/avatar/${encodeURIComponent(id)}`, { method: "PUT", credentials: "same-origin", body: fd });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
+      setOwnAv((await r.json()).avatars); toast("Profilbild gespeichert");
+    } catch (e) { toast(`Ging nicht: ${e.message}`); }
+  };
+  inp.click();
+}
+async function deleteOwnAv(id) {
+  try { setOwnAv((await api(`/avatar/${encodeURIComponent(id)}`, { method: "DELETE" })).avatars); toast("Eigenes Profilbild entfernt"); }
+  catch (e) { toast(`Ging nicht: ${e.message}`); }
+}
 async function deleteIdaAvatar() {
   try { await api("/avatar/ida", { method: "DELETE" }); toast("Standard-Profilbild wiederhergestellt"); refreshAv("ida"); }
   catch (e) { toast(`Ging nicht: ${e.message}`); }
@@ -1227,6 +1266,8 @@ document.addEventListener("click", (e) => {
   if (a === "openapp") return openApp(e.target.closest("[data-chat]")?.dataset.chat, true);
   if (a === "openapps") return sheetPick((c.merged || [c]).filter((x) => canOpenApp(netKey(x.network))).map((x) => [x.id, "open_in_new", `In ${NET_NAME[netKey(x.network)] || "der App"} öffnen`, ""]), null, (id) => openApp(id, true));
   if (a === "av-up") return uploadIdaAvatar();
+  if (a === "own-av-up") return uploadOwnAv(c.id);
+  if (a === "own-av-del") return deleteOwnAv(c.id);
   if (a === "av-del") return deleteIdaAvatar();
   if (a === "media") { const t = e.target.closest("[data-src]"); if (t.dataset.kind === "image") return gallery(t.dataset.src); closeInfo(); const el = [...document.querySelectorAll("#msgs .vid")].find((v) => v.dataset.src === t.dataset.src); el?.scrollIntoView({ block: "center" }); return; }
   if (a === "gset") return groupSettings(c);
@@ -4132,7 +4173,7 @@ function live(on) {
   es = new EventSource(`${API}/stream`);
   es.onopen = () => {
     if (!esOpened) { esOpened = true; return; }
-    loadChats({ quiet: true }); loadPins(); loadNames(); loadMerges();
+    loadChats({ quiet: true }); loadPins(); loadNames(); loadOwnAv(); loadMerges();
     if (S.id) loadMsgs({ quiet: true });
   };
   es.onmessage = (e) => {
@@ -4140,6 +4181,7 @@ function live(on) {
     try { d = JSON.parse(e.data); } catch { return; }
     if (d.type === "code" || d.type === "mailcode") { addCode(d); drawList(); return; }   // Bestätigungscode in einer neuen Nachricht/Mail
     if (d.type === "merges") { STATS.clear(); STATS_OVERVIEW = null; loadMerges(); if ($("#sett")) loadStatsOverview(); return; }   // Beeper-Sammelchat wurde als Gruppe übernommen
+    if (d.type === "avatars") { loadOwnAv(); return; }
     if (d.type === "names") { STATS.clear(); STATS_OVERVIEW = null; loadNames(); if ($("#sett")) loadStatsOverview(); return; }
     if (d.type === "org") { loadOrg(); return; }
     if (d.type === "ui") { uiLoad(); return; }   // Privat-Modus / Hintergrund auf anderem Gerät geändert
@@ -4213,7 +4255,7 @@ document.addEventListener("visibilitychange", () => {
   poll(!document.hidden);
   if (document.hidden) { flushDrafts(); return live(false); }
   loadChats({ quiet: true }); loadPins(); if (S.id) { loadMsgs({ quiet: true }); clearNotes(S.id); }
-  loadMutes(); loadOrg(); loadNames(); loadMerges(); loadSched(); loadDrafts(); loadBm(); loadCodes(); uiLoad(); live(true); checkVersion();
+  loadMutes(); loadOrg(); loadNames(); loadOwnAv(); loadMerges(); loadSched(); loadDrafts(); loadBm(); loadCodes(); uiLoad(); live(true); checkVersion();
 });
 // Nach einem Update: ein offener Tab hätte sonst noch den alten Code im Speicher. Beim Zurückholen (höchstens einmal pro Minute)
 // kurz die Version abfragen und neu laden, wenn sie sich geändert hat und gerade nichts getippt wird.
@@ -5443,7 +5485,7 @@ if (readSett()) openSett(false);
 try { const c = JSON.parse(localStorage.getItem(LIST_KEY) || "[]"); if (c.length && !S.chats.length && !S.q) { S.chats = c; S.next = null; drawList(); } } catch { /* egal */ }
 if (S.f !== "all") try { fbtnState(); } catch { /* Filter-Knopf fehlt */ }
 loadChats(S.chats.length ? { quiet: true, keep: false } : {});
-loadOrg(); loadNames(); loadDrafts(); loadBm(); loadKept();
+loadOrg(); loadNames(); loadOwnAv(); loadDrafts(); loadBm(); loadKept();
 addEventListener("pagehide", flushDrafts);
 live(!document.hidden);
 

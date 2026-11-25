@@ -238,6 +238,36 @@ def set_chat_name(chat: str, name: str) -> str:
     return val
 
 
+# ---------------- Eigene Profilbilder pro Chat (Person, Gruppe oder zusammengeführter Chat; nur in IDA Chats) ----------------
+def _avatars() -> sqlite3.Connection:
+    d = db()
+    d.execute("CREATE TABLE IF NOT EXISTS chat_avatars (chat TEXT PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL, v INTEGER NOT NULL)")
+    return d
+
+
+def chat_avatars() -> dict[str, int]:
+    """Chat → Version (für die Bild-Adresse, damit ein neues Bild sofort statt aus dem Cache kommt)."""
+    with _lock:
+        return {c: v for c, v in _avatars().execute("SELECT chat, v FROM chat_avatars")}
+
+
+def chat_avatar(chat: str) -> tuple[bytes, str] | None:
+    with _lock:
+        r = _avatars().execute("SELECT data, mime FROM chat_avatars WHERE chat=?", (chat,)).fetchone()
+    return (bytes(r[0]), r[1]) if r else None
+
+
+def set_chat_avatar(chat: str, data: bytes | None, mime: str = "") -> None:
+    import time
+    with _lock:
+        d = _avatars()
+        if data:
+            d.execute("INSERT OR REPLACE INTO chat_avatars (chat, mime, data, v) VALUES (?,?,?,?)", (chat, mime, data, int(time.time())))
+        else:
+            d.execute("DELETE FROM chat_avatars WHERE chat=?", (chat,))
+        d.commit()
+
+
 # ---------------- Zusammengeführte Chats (nur in IDA Chats; Beeper bleibt unberührt) ----------------
 def _merges() -> sqlite3.Connection:
     d = db()

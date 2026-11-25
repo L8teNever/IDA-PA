@@ -1,4 +1,5 @@
 """IDA Chats: Liste, Nachrichten, Senden/Antworten, Bilder, Sprachnachricht, live, Oberfläche."""
+import base64
 import threading
 import time
 
@@ -1338,3 +1339,17 @@ def test_gelesen_abgleich_ueber_geraete(client, fake, monkeypatch):
         api._pins = api._chats_cache = None
 
 
+
+
+def test_eigenes_profilbild(client):
+    """Eigenes Bild pro Chat (auch Gruppe/zusammengeführt): geht vor Beeper, lässt sich entfernen; Ida/Untis/gesicherte gehen nicht."""
+    from tests.conftest import PNG
+    png = base64.b64decode(PNG)
+    assert client.get(f"{API}/avatars").json() == {"avatars": {}}
+    r = client.put(f"{API}/avatar/grp:abc", files={"file": ("a.png", png, "image/png")})
+    assert r.status_code == 200 and "grp:abc" in r.json()["avatars"]
+    g = client.get(f"{API}/avatar/grp:abc")
+    assert g.status_code == 200 and g.content == png and g.headers["content-type"] == "image/png"
+    for bad in ("untis:x", "kept:x"):
+        assert client.put(f"{API}/avatar/{bad}", files={"file": ("a.png", png, "image/png")}).status_code == 400
+    assert client.delete(f"{API}/avatar/grp:abc").json()["avatars"] == {}

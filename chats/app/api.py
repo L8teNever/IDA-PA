@@ -2746,6 +2746,8 @@ async def avatar(chat_id: str, user: str = ""):
     """Profilbild eines Chats (Gruppenbild bzw. Bild der anderen Person) oder – mit user – eines Gruppenmitglieds."""
     if not re.match(r"^[\w!:.@=+-]{1,300}$", chat_id) or len(user) > 300:
         raise HTTPException(400, "Ungültige ID")
+    if not user and (own := store.chat_avatar(chat_id)):   # eigenes Bild geht vor Beeper
+        return Response(own[0], media_type=own[1], headers={"cache-control": "private, max-age=31536000, immutable", "x-content-type-options": "nosniff"})
     info = await chat_info(chat_id)
     url = (info["people"].get(user) or {}).get("img", "") if user else info["img"]
     got = await avatar_bytes(url) if url else None
@@ -2754,6 +2756,40 @@ async def avatar(chat_id: str, user: str = ""):
     if not got:
         return Response(status_code=404, headers={"cache-control": "private, max-age=3600"})
     return Response(got[0], media_type=got[1], headers={"cache-control": "private, max-age=86400", "x-content-type-options": "nosniff"})
+
+
+AV_MIME = ("image/png", "image/jpeg", "image/webp", "image/gif")
+
+
+def _own_av_id(chat_id: str) -> None:
+    if not re.match(r"^[\w!:.@=+-]{1,300}$", chat_id) or chat_id == "ida" or chat_id.startswith(("ida:", "untis:", "kept:")):
+        raise HTTPException(400, "Für diesen Chat geht kein eigenes Bild")
+
+
+@router.get("/avatars")
+async def own_avatars():
+    """Welche Chats ein eigenes Profilbild haben (Chat → Version)."""
+    return {"avatars": store.chat_avatars()}
+
+
+@router.put("/avatar/{chat_id}")
+async def put_own_avatar(chat_id: str, file: UploadFile = File(...)):
+    """Eigenes Profilbild für einen Chat – Person, Gruppe oder zusammengeführter Chat. Nur in IDA Chats, Beeper bleibt unberührt."""
+    _own_av_id(chat_id)
+    data = await file.read(5 * 1024 * 1024 + 1)
+    if not data or len(data) > 5 * 1024 * 1024:
+        raise HTTPException(400, "Bild fehlt oder ist größer als 5 MB")
+    store.set_chat_avatar(chat_id, data, file.content_type if file.content_type in AV_MIME else "image/jpeg")
+    bus.publish({"type": "avatars"})
+    return {"ok": True, "avatars": store.chat_avatars()}
+
+
+@router.delete("/avatar/{chat_id}")
+async def delete_own_avatar(chat_id: str):
+    _own_av_id(chat_id)
+    store.set_chat_avatar(chat_id, None)
+    bus.publish({"type": "avatars"})
+    return {"ok": True, "avatars": store.chat_avatars()}
 
 
 @router.get("/stream")
