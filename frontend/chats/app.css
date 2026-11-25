@@ -432,6 +432,7 @@ body.kb .composer, body.kb .recbar { padding-bottom: 8px; }
   color: var(--accent); font: inherit; font-size: 13px; text-decoration: none; cursor: pointer; transition: background-color .15s, transform .12s var(--ease-out, ease); }
 .iacts > *:active { transform: scale(.95); background: var(--surface-high); }
 .iacts .ms { font-size: 24px; }
+.iacts > * { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }   /* lange Namen nie ineinander laufen lassen */
 .icard { background: var(--surface-high); border-radius: 22px; padding: 12px 8px; display: flex; flex-direction: column; gap: 2px; animation: slideup .28s var(--ease-out, ease) both; }
 .icard > small, .ich small { color: var(--muted); font-size: 13px; padding: 0 8px 6px; }
 .ich { display: flex; justify-content: space-between; }
@@ -1487,13 +1488,15 @@ body.pv-media .pvc .bw:not(.peek) img { -webkit-user-drag: none; }
 /* ---------------- Chat-Hintergrund (app.js: bgApply) ----------------
    Auf #conv selbst: der Verlauf (.msgs) scrollt darüber, das Bild bleibt stehen. Abgedunkelt um --bgdim, damit Blasen lesbar bleiben. */
 /* Bild als ::before hinter dem Inhalt (isolation: eigene Ebene, z-index -1 liegt dann über dem Hintergrund von .conv, unter dem Verlauf).
-   .bgsoft = Profilbild: klein und meist unscharf hochgezogen, deshalb stark weich gezeichnet und etwas satter – sieht aus wie ein Farbverlauf
-   in den Farben des Bilds. Der Rand steht 60px über, damit das Weichzeichnen keine hellen Kanten macht. */
+   .bgsoft = weichgezeichnet (Stufe in --bgblur, Profilbild automatisch stark, eigenes Bild automatisch scharf); .bgpf = Profilbild, dazu etwas satter – sieht aus wie ein Farbverlauf
+   in den Farben des Bilds. Der Rand steht das 1,5-Fache der Stufe über, damit das Weichzeichnen keine hellen Kanten macht. */
 .conv.hasbg { isolation: isolate; }
 .conv.hasbg.bgsoft { overflow: hidden; }
 .conv.hasbg::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
-  background: linear-gradient(rgba(0,0,0,var(--bgdim, .4)), rgba(0,0,0,var(--bgdim, .4))), var(--chatbg) center / cover no-repeat; }
-.conv.hasbg.bgsoft::before { inset: -60px; background: var(--chatbg) center / cover no-repeat; filter: blur(40px) saturate(1.4) brightness(calc(1 - var(--bgdim, .4))); transform: scale(1.1); }
+  background: linear-gradient(rgba(0,0,0,var(--bgdim, .4)), rgba(0,0,0,var(--bgdim, .4))), var(--chatbg) var(--bgpos, center) / cover no-repeat; }
+/* Weichgezeichnet (Stufe in --bgblur): größer als der Chat, sonst würden die Ränder hell ausfransen; Profilbilder dazu etwas kräftiger in der Farbe */
+.conv.hasbg.bgsoft::before { inset: calc(var(--bgblur, 40px) * -1.5); background: var(--chatbg) var(--bgpos, center) / cover no-repeat; filter: blur(var(--bgblur, 40px)) brightness(calc(1 - var(--bgdim, .4))); transform: scale(1.1); }
+.conv.hasbg.bgsoft.bgpf::before { filter: blur(var(--bgblur, 40px)) saturate(1.4) brightness(calc(1 - var(--bgdim, .4))); }
 .conv.hasbg :is(.sysrow, .gname, .seenrow) { text-shadow: 0 1px 3px rgba(0,0,0,.8); }
 .conv.hasbg .day { background: color-mix(in srgb, var(--surface-high) 85%, transparent); }
 .bgthumb { flex: none; width: 40px; height: 56px; border-radius: 8px; background: var(--surface-highest) center / cover no-repeat; box-shadow: inset 0 0 0 1px var(--line); }

@@ -825,7 +825,11 @@ function infoHtml(c, d) {
         <button data-i="pin"><span class="ms">push_pin</span>${pinned ? "Gelöst" : "Anpinnen"}</button>
         <button data-i="search"><span class="ms">search</span>Suchen</button>
         ${phone ? `<a href="tel:${esc(phone.replace(/[^\d+]/g, ""))}"><span class="ms">call</span>Anrufen</a>` : ""}
-        ${ida || untis ? "" : (c.merged || [c]).filter((x) => canOpenApp(netKey(x.network))).map((x) => `<button data-i="openapp" data-chat="${esc(x.id)}"><span class="ms">open_in_new</span>${esc(NET_NAME[netKey(x.network)] || "App")}</button>`).join("")}
+        ${(() => {   // mehrere Apps (zusammengeführt): ein Knopf „Öffnen“ mit Auswahl – sonst wird die Reihe zu eng und die Namen laufen ineinander
+          const apps = ida || untis ? [] : (c.merged || [c]).filter((x) => canOpenApp(netKey(x.network)));
+          if (apps.length > 1) return `<button data-i="openapps"><span class="ms">open_in_new</span>Öffnen</button>`;
+          return apps.map((x) => `<button data-i="openapp" data-chat="${esc(x.id)}"><span class="ms">open_in_new</span>${esc(NET_NAME[netKey(x.network)] || "App")}</button>`).join("");
+        })()}
         ${ida && one?.ida_url ? `<a href="${esc(one.ida_url)}" target="_blank" rel="noopener"><span class="ms">open_in_new</span>IDA</a>` : ""}
         ${untis && untisCh?.web_url ? `<a href="${esc(untisCh.web_url)}" target="_blank" rel="noopener"><span class="ms">open_in_new</span>WebUntis</a>` : ""}
       </div></div></div>
@@ -858,6 +862,8 @@ function infoHtml(c, d) {
       ${row(pvChat(c.id) ? "visibility_off" : "visibility", "Privat-Modus", esc(pvChatText(c.id)), 'data-i="pv"')}
       ${row("wallpaper", "Hintergrund", esc(bgText(c.id)), 'data-i="bg"')}
       ${bgOf(c) || c.id in BG_DIMS_OF ? row("contrast", "Hintergrund abdunkeln", esc(c.id in BG_DIMS_OF ? dimName(BG_DIMS_OF[c.id]) : `Wie alle Chats (${dimName(BG_DIM)})`), 'data-i="bgdim"') : ""}
+      ${bgOf(c) || c.id in BG_BLURS_OF ? row("blur_on", "Hintergrund weichzeichnen", esc(c.id in BG_BLURS_OF ? blurName(BG_BLURS_OF[c.id]) : `Wie alle Chats (${blurName(BG_BLUR)})`), 'data-i="bgblur"') : ""}
+      ${bgOf(c) || c.id in BG_POSS_OF ? row("crop", "Hintergrund-Ausschnitt", esc(c.id in BG_POSS_OF ? posName(BG_POSS_OF[c.id]) : `Wie alle Chats (${posName(BG_POS)})`), 'data-i="bgpos"') : ""}
       ${c.merged ? row("filter_list", "Hintergrund folgt dem Filter", BG_FOLLOW[c.id] ? "An – „nur WhatsApp“ zeigt das WhatsApp-Profilbild" : "Aus – immer der Hintergrund, den du gewählt hast", 'data-i="bgfollow"') : ""}
       ${row(visOf(c) ? "visibility_off" : "visibility", "Auf der Startseite", esc(VIS_TEXT[visOf(c)] + (!ownVis(c) && netVis(c) ? ` (wie alle ${netName(c.network)}-Chats)` : "")), 'data-i="vis"')}
       ${row("label", "Listen", esc(ORG.labels.filter((l) => inLabel(l, c)).map((l) => l.name).join(", ") || "In keiner Liste"), 'data-i="lists"')}
@@ -915,6 +921,7 @@ document.addEventListener("click", (e) => {
   if (a === "bm-all") return openSearch({ bm: true });
   if (a === "bm-hit") return openHit((BMP.get(c.id) || [])[+e.target.closest("[data-k]").dataset.k], e.target.closest("[data-k]"));
   if (a === "openapp") return openApp(e.target.closest("[data-chat]")?.dataset.chat, true);
+  if (a === "openapps") return sheetPick((c.merged || [c]).filter((x) => canOpenApp(netKey(x.network))).map((x) => [x.id, "open_in_new", `In ${NET_NAME[netKey(x.network)] || "der App"} öffnen`, ""]), null, (id) => openApp(id, true));
   if (a === "av-up") return uploadIdaAvatar();
   if (a === "av-del") return deleteIdaAvatar();
   if (a === "media") { const t = e.target.closest("[data-src]"); if (t.dataset.kind === "image") return gallery(t.dataset.src); closeInfo(); const el = [...document.querySelectorAll("#msgs .vid")].find((v) => v.dataset.src === t.dataset.src); el?.scrollIntoView({ block: "center" }); return; }
@@ -925,6 +932,8 @@ document.addEventListener("click", (e) => {
   if (a === "pv") return pvChatMenu(c);
   if (a === "bg") return bgMenu(c.id);
   if (a === "bgdim") return bgDimMenu(c.id);
+  if (a === "bgblur") return bgBlurMenu(c.id);
+  if (a === "bgpos") return bgPosMenu(c.id);
   if (a === "bgfollow") return bgFollow(c.id);
   if (a === "lists") return labelPick(c);
   if (a === "arch") { closeInfo(); return archiveChat(c, true); }
@@ -3944,6 +3953,20 @@ let BG_DIM = lsJson("chats-bg-dim", 40);   // für alle
 const BG_DIMS_OF = lsJson("chats-bg-dims", {});   // Chat → eigene Stufe
 const BG_FOLLOW = lsJson("chats-bg-follow", {});   // zusammengeführter Chat → 1 = Hintergrund folgt dem Filter
 const BG_DIMS = [[0, "Nicht"], [20, "Leicht"], [40, "Mittel"], [60, "Stark"], [80, "Sehr stark"]];
+// Weichzeichnen (wie stark der Hintergrund verschwimmt): -1 = automatisch (Profilbild stark, eigenes Bild scharf)
+let BG_BLUR = lsJson("chats-bg-blur", -1);   // für alle
+const BG_BLURS_OF = lsJson("chats-bg-blurs", {});   // Chat → eigene Stufe
+const BG_BLURS = [[-1, "Automatisch"], [0, "Nicht"], [8, "Leicht"], [20, "Mittel"], [40, "Stark"], [80, "Sehr stark"]];
+const blurName = (v) => BG_BLURS.find(([x]) => x === v)?.[1] || `${v} px`;
+// Ausschnitt: wo das Bild am Chat anliegt (Rest wird abgeschnitten) – Wert ist CSS background-position
+let BG_POS = lsJson("chats-bg-pos", "center");   // für alle
+const BG_POSS_OF = lsJson("chats-bg-poss", {});   // Chat → eigener Ausschnitt
+const BG_POSS = [["center", "filter_center_focus", "Mitte", "Mittig in Höhe und Breite"], ["top", "vertical_align_top", "Oben", "Oberkante bündig, mittig in der Breite – unten wird abgeschnitten"],
+  ["bottom", "vertical_align_bottom", "Unten", "Unterkante bündig, mittig in der Breite – oben wird abgeschnitten"],
+  ["left", "align_horizontal_left", "Links", "Linke Kante bündig, mittig in der Höhe"], ["right", "align_horizontal_right", "Rechts", "Rechte Kante bündig, mittig in der Höhe"],
+  ["left top", "north_west", "Oben links", "Ecke oben links bündig"], ["right top", "north_east", "Oben rechts", "Ecke oben rechts bündig"],
+  ["left bottom", "south_west", "Unten links", "Ecke unten links bündig"], ["right bottom", "south_east", "Unten rechts", "Ecke unten rechts bündig"]];
+const posName = (v) => BG_POSS.find(([x]) => x === v)?.[2] || v;
 const dimName = (v) => BG_DIMS.find(([x]) => x === v)?.[1] || `${v} %`;
 const bgDb = () => new Promise((ok, no) => { const r = indexedDB.open("chats-bg", 1); r.onupgradeneeded = () => r.result.createObjectStore("bg"); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 const idbReq = (r) => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
@@ -3976,11 +3999,15 @@ function bgOf(c) {
   return { url: m, soft: false };
 }
 const bgDimOf = (id) => id in BG_DIMS_OF ? BG_DIMS_OF[id] : BG_DIM;
+const bgPosOf = (id) => BG_POSS.some(([x]) => x === (BG_POSS_OF[id] ?? BG_POS)) ? BG_POSS_OF[id] ?? BG_POS : "center";
+const bgBlurOf = (id, soft) => { const v = id in BG_BLURS_OF ? BG_BLURS_OF[id] : BG_BLUR; return v < 0 ? (soft ? 40 : 0) : v; };
 function bgApply() {   // als function: openChat ruft das schon beim Start
   const el = $("#conv"); if (!el) return;
   const c = S.id && cur(), b = c ? bgOf(c) : null, ok = b && !AV_NO.has(b.url);
-  el.classList.toggle("hasbg", !!ok); el.classList.toggle("bgsoft", !!ok && b.soft);
-  if (ok) { el.style.setProperty("--chatbg", `url("${b.url}")`); el.style.setProperty("--bgdim", bgDimOf(c.id) / 100); } else el.style.removeProperty("--chatbg");
+  const blur = ok ? bgBlurOf(c.id, b.soft) : 0;
+  // Profilbilder sind klein: ohne Weichzeichnen werden sie groß gezogen pixelig – das ist dann gewollt
+  el.classList.toggle("hasbg", !!ok); el.classList.toggle("bgsoft", !!ok && blur > 0); el.classList.toggle("bgpf", !!ok && b.soft);
+  if (ok) { el.style.setProperty("--chatbg", `url("${b.url}")`); el.style.setProperty("--bgdim", bgDimOf(c.id) / 100); el.style.setProperty("--bgblur", `${blur}px`); el.style.setProperty("--bgpos", bgPosOf(c.id)); } else el.style.removeProperty("--chatbg");
 }
 async function bgShrink(f) {   // verkleinern, damit IndexedDB klein bleibt und das Bild schnell da ist
   const img = await createImageBitmap(f), k = Math.min(1, 2000 / Math.max(img.width, img.height));
@@ -4022,10 +4049,29 @@ function bgDimMenu(id) {   // id = null: für alle
     bgApply(); redrawInfo();
   });
 }
+function bgBlurMenu(id) {   // id = null: für alle
+  const items = [...(id ? [["", "blur_on", `Wie alle Chats (${blurName(BG_BLUR)})`, "Folgt der Einstellung für alle"]] : []),
+    ...BG_BLURS.map(([v, t]) => [String(v), v ? "blur_on" : "blur_off", t, v < 0 ? "Profilbild stark verschwommen, eigenes Bild scharf" : v ? `${v} px weichgezeichnet` : "Bild gestochen scharf (Profilbilder werden pixelig)"])];
+  sheetPick(items, id ? (id in BG_BLURS_OF ? String(BG_BLURS_OF[id]) : "") : String(BG_BLUR), (v) => {
+    if (!id) { BG_BLUR = +v; lsPut("chats-bg-blur", BG_BLUR); }
+    else { if (v === "") delete BG_BLURS_OF[id]; else BG_BLURS_OF[id] = +v; lsPut("chats-bg-blurs", BG_BLURS_OF); }
+    bgApply(); redrawInfo();
+  });
+}
+function bgPosMenu(id) {   // id = null: für alle
+  const items = [...(id ? [["", "crop", `Wie alle Chats (${posName(BG_POS)})`, "Folgt der Einstellung für alle"]] : []), ...BG_POSS.map(([v, ic, t, d]) => [v, ic, t, d])];
+  sheetPick(items, id ? BG_POSS_OF[id] ?? "" : BG_POS, (v) => {
+    if (!id) { BG_POS = v; lsPut("chats-bg-pos", BG_POS); }
+    else { if (v === "") delete BG_POSS_OF[id]; else BG_POSS_OF[id] = v; lsPut("chats-bg-poss", BG_POSS_OF); }
+    bgApply(); redrawInfo();
+  });
+}
+function bgResetPoss() { for (const k of Object.keys(BG_POSS_OF)) delete BG_POSS_OF[k]; lsPut("chats-bg-poss", BG_POSS_OF); bgApply(); redrawInfo(); toast("Alle Chats nutzen jetzt denselben Ausschnitt"); }
+function bgResetBlurs() { for (const k of Object.keys(BG_BLURS_OF)) delete BG_BLURS_OF[k]; lsPut("chats-bg-blurs", BG_BLURS_OF); bgApply(); redrawInfo(); toast("Alle Chats nutzen jetzt dasselbe Weichzeichnen"); }
 function bgFollow(id) { if (BG_FOLLOW[id]) delete BG_FOLLOW[id]; else BG_FOLLOW[id] = 1; lsPut("chats-bg-follow", BG_FOLLOW); bgApply(); redrawInfo(); }
-const bgChats = () => [...new Set([...BG.keys(), ...Object.keys(BG_DIMS_OF), ...Object.keys(BG_FOLLOW)])].filter((k) => k !== "*");
+const bgChats = () => [...new Set([...BG.keys(), ...Object.keys(BG_DIMS_OF), ...Object.keys(BG_BLURS_OF), ...Object.keys(BG_POSS_OF), ...Object.keys(BG_FOLLOW)])].filter((k) => k !== "*");
 function bgReset(id) {   // alles Eigene des Chats weg: Bild, Abdunkeln, Filter-Folgen
-  delete BG_DIMS_OF[id]; delete BG_FOLLOW[id]; lsPut("chats-bg-dims", BG_DIMS_OF); lsPut("chats-bg-follow", BG_FOLLOW);
+  delete BG_DIMS_OF[id]; delete BG_BLURS_OF[id]; delete BG_POSS_OF[id]; delete BG_FOLLOW[id]; lsPut("chats-bg-poss", BG_POSS_OF); lsPut("chats-bg-dims", BG_DIMS_OF); lsPut("chats-bg-blurs", BG_BLURS_OF); lsPut("chats-bg-follow", BG_FOLLOW);
   return BG.has(id) ? bgPut(id, null) : (bgApply(), redrawInfo());
 }
 function bgResetDims() { for (const k of Object.keys(BG_DIMS_OF)) delete BG_DIMS_OF[k]; lsPut("chats-bg-dims", BG_DIMS_OF); bgApply(); redrawInfo(); toast("Alle Chats nutzen jetzt dieselbe Abdunklung"); }
@@ -4099,6 +4145,10 @@ function redrawSett() {
       ${row("wallpaper", "Für alle Chats", esc(bgAllText()) + (bgOwnImg("*") ? " – antippen zum Ändern" : ""), 'data-s="bgall"', bgOwnImg("*") ? `<span class="bgthumb" style="background-image:url('${esc(BG.get("*"))}')" aria-hidden="true"></span>` : '<span class="ms" aria-hidden="true">chevron_right</span>')}
       ${row("contrast", "Abdunkeln für alle", esc(dimName(BG_DIM)) + (Object.keys(BG_DIMS_OF).length ? ` – ${Object.keys(BG_DIMS_OF).length} Chat(s) mit eigener Stufe` : " – damit die Nachrichten lesbar bleiben"), 'data-s="bgdim"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
       ${Object.keys(BG_DIMS_OF).length ? row("restart_alt", "Eigene Abdunklung überall zurücksetzen", "Dann gilt für alle Chats dieselbe Stufe", 'data-s="bgdimreset"') : ""}
+      ${row("blur_on", "Weichzeichnen für alle", esc(blurName(BG_BLUR)) + (Object.keys(BG_BLURS_OF).length ? ` – ${Object.keys(BG_BLURS_OF).length} Chat(s) mit eigener Stufe` : " – wie stark das Bild verschwimmt"), 'data-s="bgblur"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
+      ${Object.keys(BG_BLURS_OF).length ? row("restart_alt", "Eigenes Weichzeichnen überall zurücksetzen", "Dann gilt für alle Chats dieselbe Stufe", 'data-s="bgblurreset"') : ""}
+      ${row("crop", "Ausschnitt für alle", esc(posName(BG_POS)) + (Object.keys(BG_POSS_OF).length ? ` – ${Object.keys(BG_POSS_OF).length} Chat(s) mit eigenem` : " – wo das Bild am Rand anliegt"), 'data-s="bgpos"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
+      ${Object.keys(BG_POSS_OF).length ? row("restart_alt", "Eigenen Ausschnitt überall zurücksetzen", "Dann gilt für alle Chats derselbe", 'data-s="bgposreset"') : ""}
       ${(() => { const ids = bgChats(); return ids.length ? row("tune", "Einzelne Chats", `${ids.length} mit eigener Einstellung`, 'data-s="bgchats"', '<span class="ms" aria-hidden="true">chevron_right</span>') : ""; })()}
       <p class="ihint">Pro Chat (eigenes Bild, Profilbild, keins, eigene Abdunklung, bei Zusammenführungen „folgt dem Filter“): oben im Chat auf den Namen → „Hintergrund“. Eigene Bilder liegen auf diesem Gerät und sind sofort da, auch ohne Netz. Handy und PC haben ihre eigenen.</p></div>
     <div class="icard"><small>Privat-Modus</small>
@@ -4188,7 +4238,11 @@ document.addEventListener("click", (e) => {
   if (a === "bgall") return bgMenu("*");
   if (a === "bgdim") return bgDimMenu(null);
   if (a === "bgdimreset") return bgResetDims();
-  if (a === "bgchats") return sheetPick(bgChats().map((id) => [id, "wallpaper", clean(chatOf(id).title || "Chat"), [bgText(id), id in BG_DIMS_OF && `abgedunkelt: ${dimName(BG_DIMS_OF[id])}`, BG_FOLLOW[id] && "folgt dem Filter"].filter(Boolean).join(" · ") + " – antippen setzt zurück"]), null, (id) => bgReset(id));
+  if (a === "bgblur") return bgBlurMenu(null);
+  if (a === "bgblurreset") return bgResetBlurs();
+  if (a === "bgpos") return bgPosMenu(null);
+  if (a === "bgposreset") return bgResetPoss();
+  if (a === "bgchats") return sheetPick(bgChats().map((id) => [id, "wallpaper", clean(chatOf(id).title || "Chat"), [bgText(id), id in BG_DIMS_OF && `abgedunkelt: ${dimName(BG_DIMS_OF[id])}`, id in BG_BLURS_OF && `weichgezeichnet: ${blurName(BG_BLURS_OF[id])}`, id in BG_POSS_OF && `Ausschnitt: ${posName(BG_POSS_OF[id])}`, BG_FOLLOW[id] && "folgt dem Filter"].filter(Boolean).join(" · ") + " – antippen setzt zurück"]), null, (id) => bgReset(id));
   if (a === "pvon") return pvSet({ on: !PV.on });
   if (a === "pvmedia") return pvSet({ media: !PV.media });
   if (a === "pvnames") return pvSet({ names: !PV.names });

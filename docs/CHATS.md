@@ -260,9 +260,16 @@ Bild hinter dem Verlauf, für alle Chats und/oder pro Chat (`frontend/chats/app.
 - **Pro Chat:** Chat-Kopf antippen → Info → „Hintergrund“: „Wie alle Chats“, „Profilbild“, „Eigenes Bild wählen“ oder „Keiner“ (auch
   wenn es einen für alle gibt). Ist ein Hintergrund da, zusätzlich „Hintergrund abdunkeln“ (eigene Stufe oder wie alle). Es geht also
   auch: keiner für alle und nur einzelne Chats mit eigenem Bild. Einstellungen → „Einzelne Chats“ listet alle Chats mit eigener
-  Einstellung, Antippen setzt einen Chat ganz zurück (Bild, Abdunkeln, Filter).
+  Einstellung, Antippen setzt einen Chat ganz zurück (Bild, Abdunkeln, Weichzeichnen, Ausschnitt, Filter).
 - **Profilbild als Hintergrund:** Profilbilder sind klein, deshalb stark weich gezeichnet und etwas satter (`.conv.bgsoft`). Das wirkt
   wie ein Farbverlauf in den Farben des Bilds. Es kommt über `/avatar/{id}` wie in der Liste und ist meist schon im Browser-Cache.
+- **Weichzeichnen:** Einstellungen → „Weichzeichnen für alle“: automatisch/nicht/leicht/mittel/stark/sehr stark (8–80 px). Automatisch
+  (Standard) = Profilbild stark (40 px), eigenes Bild scharf. Pro Chat in der Info „Hintergrund weichzeichnen“ (eigene Stufe oder wie
+  alle), „Eigenes Weichzeichnen überall zurücksetzen“ nimmt die eigenen Stufen weg. `localStorage` `chats-bg-blur`, `chats-bg-blurs`,
+  CSS-Variable `--bgblur`. Ohne Weichzeichnen wird ein Profilbild groß gezogen pixelig.
+- **Ausschnitt:** Einstellungen → „Ausschnitt für alle“ bzw. pro Chat Info → „Hintergrund-Ausschnitt“: wo das Bild bündig anliegt, der
+  Rest wird abgeschnitten (immer formatfüllend): Mitte (Standard), Oben, Unten, Links, Rechts, die vier Ecken. `localStorage`
+  `chats-bg-pos`, `chats-bg-poss`, CSS-Variable `--bgpos` (Wert = `background-position`).
 - **Zusammengeführte Chats:** Info → „Hintergrund folgt dem Filter“. Aus: immer der gewählte Hintergrund (bei „Profilbild“ das Bild der
   Zusammenführung). An: Ist oben rechts der Filter z. B. auf WhatsApp, steht das Profilbild des WhatsApp-Chats dahinter, bei „Alle Apps“
   wieder der gewählte Hintergrund. „Keiner“ bleibt keiner.
