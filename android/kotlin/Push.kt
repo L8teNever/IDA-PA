@@ -250,5 +250,19 @@ class Bridge(private val act: MainActivity, private val web: WebView) {
 
     @JavascriptInterface fun mediaChunk(id: String, video: Boolean, off: Int, len: Int): String = media("") { Media.chunk(act, id.toLong(), video, off, len) }
 
+    // --- Anrufen aus dem Chat-Kopf (Calls.kt): läuft auf dem UI-Thread (Rechte erfragen, Activity starten), Antwort als kurzer Text ---
+    private fun ui(empty: String, run: () -> String): String {
+        val out = java.util.concurrent.atomic.AtomicReference(empty)
+        val done = java.util.concurrent.CountDownLatch(1)
+        act.runOnUiThread { try { if (own()) out.set(run()) } catch (e: Throwable) { } finally { done.countDown() } }
+        return if (done.await(3, java.util.concurrent.TimeUnit.SECONDS)) out.get() else empty
+    }
+
+    @JavascriptInterface fun callPhone(number: String): String = ui("error") { Calls.phone(act, number) }
+
+    @JavascriptInterface fun callWhatsApp(number: String): String = ui("error") { Calls.whatsapp(act, number) }
+
+    @JavascriptInterface fun contactsState(): String = if (try { Calls.contactsAllowed(act) } catch (e: Throwable) { false }) "yes" else "no"
+
     fun open(chat: String) = act.runOnUiThread { event("ida-open", JSONObject().put("chat", chat)) }
 }

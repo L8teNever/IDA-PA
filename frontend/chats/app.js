@@ -7,8 +7,10 @@ const BASE = "/";
 const COLORS = ["rot", "orange", "gelb", "salbei", "gruen", "tuerkis", "blau", "lavendel", "lila", "koralle"];
 let AUTOREAD = new Map();   // automatisch gelesen: ID → "open" (beim Öffnen), "always" (sofort, ohne Öffnen) oder "off" (trotz App-Regel aus)
 let ARNET = {};             // dasselbe pro App (z. B. gmessages = SMS): Netzwerk → "open" oder "always"
-let PREFS = { snaps_quiet: false, snap_join: true, stt_local: false, stt_auto: false, stt_cf: "", snap_open: false, mail_codes: false, mail_ok: false };   // Einstellungen für alle Geräte (im Dienst gespeichert)
+let NEXT_ONLY = null;   // openDm: Filter, der beim nächsten Öffnen dieses Chats gilt
+let PREFS = { snaps_quiet: false, snap_join: true, stt_local: false, stt_auto: false, stt_cf: "", snap_seen: "open", snap_open: false, mail_codes: false, mail_ok: false };   // Einstellungen für alle Geräte (im Dienst gespeichert)
 let MUTES = new Map();   // stummgeschaltete Chats: ID → bis (ms, 0 = bis du es aufhebst)
+const TRAY = [];   // Ablage im Eingabefeld: { file, key, url } (siehe trayAdd)
 const S = { chats: [], next: null, q: "", f: "all", id: null, only: "", pins: [], pinI: 0, pinNote: "", msgs: [], more: false, oldest: null, seq: 0, sending: false, reply: null, edit: null, voice: {}, vopen: {}, vbusy: {} };
 
 const fmtDay = new Intl.DateTimeFormat("de-DE", { weekday: "long", day: "2-digit", month: "long" });
@@ -95,7 +97,7 @@ window.addEventListener("popstate", () => {
 // Zurück schließt sie, ein Neuladen oder ein geteilter Link öffnet sie wieder.
 let OV = null;   // Schließen-Funktion des offenen Vollbilds (ohne Verlauf anzufassen)
 const ovBase = () => urlFor(readUrl());
-const readOv = () => /^chat\/[^/]+\/(foto|video|bild|album)(?:\/|$)/.test(location.pathname.slice(BASE.length)) || /^bild$/.test(location.pathname.slice(BASE.length));
+const readOv = () => /^chat\/[^/]+\/(foto|video|bild|album|loeschen)(?:\/|$)/.test(location.pathname.slice(BASE.length)) || /^bild$/.test(location.pathname.slice(BASE.length));
 function ovPath(sub) { const b = ovBase(); return `${b}${b.endsWith("/") ? "" : "/"}${sub}`; }
 function ovOpen(sub, close) {
   const path = ovPath(sub), was = OV;
@@ -111,13 +113,14 @@ function ovClosed() {   // über den eigenen Knopf, Wischen oder Esc geschlossen
   if (history.state?.ov) history.back(); else history.replaceState(history.state, "", ovBase());
 }
 function openFromUrl() {
-  const m = /^chat\/[^/]+\/(foto|video|bild|album|info|suche)(?:\/([^/]+))?(?:\/(\d+))?/.exec(location.pathname.slice(BASE.length));
+  const m = /^chat\/[^/]+\/(foto|video|bild|album|info|suche|loeschen)(?:\/([^/]+))?(?:\/(\d+))?/.exec(location.pathname.slice(BASE.length));
   if (!m && readOv()) return history.replaceState(history.state, "", ovBase());
   if (!m || !S.id) return;
   if (m[1] === "info") return $("#info") ? undefined : openInfo();
   if (m[1] === "suche") return $("#srch") ? undefined : openSearch();
   const msg = m[2] && S.msgs.find((x) => x.id === decodeURIComponent(m[2]));
   if (m[1] === "album" && msg && albumView(msg.id)) return;
+  if (m[1] === "loeschen" && msg && !msg.pending) return $("#ctx") ? undefined : delSheet(msg);
   if (m[1] === "foto" && msg) {
     const f = msg.files.filter((x) => x.kind === "image" && !x.sticker && x.src)[(+m[3] || 1) - 1];
     if (f) return gallery(f.src);
@@ -156,6 +159,8 @@ function routeNow() {
   S.id = id; S.msgs = cm; S.more = cOk ? c.more : false; S.oldest = cOk ? c.oldest : null; S.reply = null; S.edit = null; S.to = null;
   S.pins = []; S.pinI = 0; S.pinNote = ""; $("#conv")?.classList.remove("haspin");
   S.only = id && filterKeep() ? FILT[id] || "" : "";   // Filter: gemerkt oder – beim Verlassen des Chats – zurückgesetzt
+  if (NEXT_ONLY && NEXT_ONLY.chat === id) { S.only = NEXT_ONLY.only; if (filterKeep()) { FILT[id] = S.only; saveFilt(); } }   // aus der Gruppeninfo: gleich die richtige App
+  NEXT_ONLY = null;
   document.querySelectorAll("#list .row").forEach((r) => r.classList.toggle("sel", r.dataset.id === id));
   if (!$("#list .row") || hadDraft) drawList();
   if (id) { openChat(); clearNotes(id); } else $("#conv").innerHTML = `<div class="conv-empty"><span class="ms">forum</span><p>Wähle einen Chat aus.</p></div>`;
@@ -274,13 +279,13 @@ const saveSeen = () => { try { localStorage.setItem(SEEN_KEY, JSON.stringify(see
 const left = (c) => (c && c.unread && !(c.id in seen && (c.at || "") <= seen[c.id]) ? c.unread : 0);   // ungelesen, bis markiert (oder Neues kommt)
 function markSeen(c) { if (c) seen[c.id] = c.at || ""; }
 function unSeen(c) { for (const x of [c, ...(c.merged || [])]) delete seen[x.id]; saveSeen(); }
-async function markRead(c) {
+async function markRead(c, snaps = false) {   // snaps: Knopf „Als gesehen markieren“ – öffnet Snaps auch bei „Nur per Knopf“
   if (!c || c.marking) return;
   const id = c.id, mem = (c.merged || []).map((x) => known(x.id) || x);
   mem.forEach(markSeen); markSeen(c); saveSeen(); refreshReadBar(); drawList();
   c.marking = true;
   try {
-    await api(`/chats/${encodeURIComponent(id)}/read`, { method: "POST", body: "{}" });
+    await api(`/chats/${encodeURIComponent(id)}/read`, { method: "POST", body: JSON.stringify(snaps ? { snaps: true } : {}) });
     if (isUntis(id)) loadUntis(); if (isIda(id)) loadIda();
   } catch (e) {
     unSeen(c); refreshReadBar(); drawList(); toast(`Als gelesen markieren ging nicht: ${e.message}`);
@@ -292,24 +297,38 @@ async function markRead(c) {
 const snapsLeft = (c) => (c && c.snaps && !(c.id in seen && (c.at || "") <= seen[c.id]) ? c.snaps : 0);
 // Ungeöffneter Snap von jemand anderem: Beeper liefert ihn ohne Bild und Text
 const snapClosed = (m) => !m.mine && !m.deleted && !m.text && !m.files.length && !m.pending && (m.type === "IMAGE" || m.type === "VIDEO") && msgNet(m) === "snapchat";
-function openSnaps(auto = false) {
+// Snap mit Bild (kommt aus Beepers Datenbank), in Snapchat aber noch nicht geöffnet: in Beeper ungelesen (m.unseen)
+const snapUnseen = (m) => !!m && !m.mine && !m.deleted && !!m.unseen && (m.type === "IMAGE" || m.type === "VIDEO") && msgNet(m) === "snapchat";
+function openSnaps(auto = false, byButton = false) {
   const c = cur(); if (!c) return;
   if (Date.now() - (c.snapAt || 0) < 40000) return auto ? undefined : toast("Snap wird schon geöffnet – einen Moment");
-  if (!left(c) && !snapsLeft(c)) return auto ? undefined : toast("Beeper hat diesen Snap nicht – wurde er schon in Snapchat geöffnet?");
+  const unseen = S.msgs.some(snapUnseen);
+  if (!left(c) && !snapsLeft(c) && !unseen) return auto ? undefined : toast("Beeper hat diesen Snap nicht – wurde er schon in Snapchat geöffnet?");
   c.snapAt = Date.now();
   navigator.vibrate?.(15);
-  toast("Snap wird geöffnet – das Bild kommt in ein paar Sekunden");
-  markRead(c);
+  toast(unseen && !S.msgs.some(snapClosed) ? "Snap wird in Snapchat als geöffnet markiert" : "Snap wird geöffnet – das Bild kommt in ein paar Sekunden");
+  for (const m of S.msgs) if (snapUnseen(m)) m.unseen = false;   // Knopf gleich weg; der Dienst bestätigt es beim nächsten Laden
+  markRead(c, byButton);
   const id = c.id;
   for (const ms of [7000, 15000, 27000]) setTimeout(() => { if (S.id === id) loadMsgs({ quiet: true }); }, ms);
   const box = S.id === id && $("#msgs");
   if (box) drawMsgs({ stick: box.scrollHeight - box.scrollTop - box.clientHeight < 120 });   // Hinweis „wird geöffnet …“ statt „antippen“
 }
 // Snaps direkt öffnen: Liegt im offenen Chat ein ungeöffneter Snap, gleich öffnen statt auf Antippen zu warten (nur bei SNAP_OPEN, sichtbarer App, noch ungelesen)
-function autoSnaps() {
-  if (!PREFS.snap_open || document.visibilityState !== "visible" || !S.msgs.some(snapClosed)) return;
-  openSnaps(true);
+function autoSnaps() {   // „Nur per Knopf“: Snaps mit Bild bleiben ungeöffnet, bis du den Knopf am Snap drückst
+  if (!PREFS.snap_open || document.visibilityState !== "visible") return;
+  if (S.msgs.some(snapClosed) || (PREFS.snap_seen !== "button" && S.msgs.some(snapUnseen))) openSnaps(true);
 }
+// Bearbeitung, die das Netzwerk nicht kann (z. B. Snapchat): Beeper zeigt „Message Not Sent“, hier steht es genauso unter der Blase –
+// mit dem, was die anderen weiterhin sehen (die Fassung vor der Bearbeitung, falls gemerkt). Wo es nicht geht, gibt es „Bearbeiten“ gar nicht.
+const CANEDIT = new Map();   // Chat → false, wenn das Netzwerk nicht bearbeiten kann (aus /messages: can_edit)
+function editFail(m) {
+  if (!m.edit_failed) return "";
+  const orig = (m.prev || [])[0], c = cur(), net = netName(m.chat ? known(m.chat)?.network : c?.network);
+  return `<div class="efail"><span class="ms">error</span><span>Bearbeitung nicht gesendet – ${esc(net)} kann keine Nachrichten bearbeiten.${orig ? ` Die anderen sehen noch: „${esc(orig.length > 140 ? orig.slice(0, 140) + "…" : orig)}“` : ""}</span></div>`;
+}
+const seenBtn = (m) => PREFS.snap_open && PREFS.snap_seen === "button" && snapUnseen(m)
+  ? `<button type="button" class="snapseen" data-a="snapseen"><span class="ms">visibility</span>Als gesehen markieren</button>` : "";
 async function markUnread(c, msgId) {   // in Beeper wieder ungelesen – auf Wunsch ab einer bestimmten Nachricht
   if (!c) return;
   const before = c.unread;
@@ -727,6 +746,17 @@ function groupSettings(c) {
 // ---------------- Info-Seite: Tipp auf den Chat-Kopf (wie "Kontaktinfo" bei WhatsApp) ----------------
 const ABOUT = new Map();   // pro Chat kurz gemerkt, damit die Seite beim zweiten Öffnen sofort da ist
 // Die Info-Seite hat eine eigene Adresse (…/chat/<id>/info): die Zurück-Taste am Handy schließt sie.
+// Gruppeninfo → Mitglied antippen: den Einzelchat mit ihm öffnen (gleiche App wie die Gruppe). Steckt er in einem zusammengeführten
+// Chat, öffnet der – mit dem Filter auf genau diesen Chat, damit Schreiben über dieselbe App geht (z. B. WhatsApp-Gruppe → WhatsApp).
+async function openDm(from, user, name) {
+  let id;
+  try { id = (await api(`/chats/${encodeURIComponent(from)}/dm?user=${encodeURIComponent(user)}`)).id; }
+  catch (e) { return toast(/404|kein/i.test(e.message) ? `Noch kein Einzelchat mit ${name}` : `Ging nicht: ${e.message}`); }
+  if (!id) return;
+  const g = grpOf(id), to = g?.id || id;
+  NEXT_ONLY = g && g.id !== id ? { chat: to, only: id } : null;
+  buzz(10); dropInfo(); go(to);
+}
 function dropInfo() {
   const el = $("#info"); if (!el) return;
   el.classList.add("out"); setTimeout(() => el.remove(), 200);
@@ -744,7 +774,7 @@ async function openInfo() {
   const path = `${urlFor(c.id)}/info`;
   if (location.pathname === path) history.replaceState(history.state, "", urlFor(c.id));   // per Link geöffnet: davor liegt der Chat
   pushView({ ...(history.state || {}), info: true }, "", path);
-  const draw = (d) => { if (el.isConnected) el.innerHTML = infoHtml(c, d); };
+  const draw = (d) => { if (el.isConnected) morphHtml(el, infoHtml(c, d)); };   // nur ändern, was anders ist: kein Flackern, Bilder laden nicht neu, Stelle bleibt
   const hit = ABOUT.get(c.id);
   draw(hit?.d || null);
   loadBmFull(c);
@@ -768,8 +798,8 @@ function infoHtml(c, d) {
   const expiry = chats.map((x) => x.expiry).find(Boolean);
   const per = (sec) => sec >= 86400 ? `${Math.round(sec / 86400)} Tag${sec >= 172800 ? "e" : ""}` : sec >= 3600 ? `${Math.round(sec / 3600)} Std.` : `${Math.round(sec / 60)} Min.`;
   return `<div class="ihead"><button class="icon-btn" data-i="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>${isGroup ? "Gruppeninfo" : "Kontaktinfo"}</b></div>
-  <div class="ibody">
-    <div class="ihero">${avatar(title, c.av || c.id)}<h2>${esc(title)}</h2><p>${esc(sub)}</p>
+  <div class="ibody"><div class="icols"><div class="icol l">
+    <div class="iitem" style="--o:1"><div class="ihero">${avatar(title, c.av || c.id)}<h2>${esc(title)}</h2><p>${esc(sub)}</p>
       <div class="iacts">
         <button data-i="chat"><span class="ms">chat</span>Chat</button>
         <button data-i="pin"><span class="ms">push_pin</span>${pinned ? "Gelöst" : "Anpinnen"}</button>
@@ -778,28 +808,30 @@ function infoHtml(c, d) {
         ${ida || untis ? "" : (c.merged || [c]).filter((x) => canOpenApp(netKey(x.network))).map((x) => `<button data-i="openapp" data-chat="${esc(x.id)}"><span class="ms">open_in_new</span>${esc(NET_NAME[netKey(x.network)] || "App")}</button>`).join("")}
         ${ida && one?.ida_url ? `<a href="${esc(one.ida_url)}" target="_blank" rel="noopener"><span class="ms">open_in_new</span>IDA</a>` : ""}
         ${untis && untisCh?.web_url ? `<a href="${esc(untisCh.web_url)}" target="_blank" rel="noopener"><span class="ms">open_in_new</span>WebUntis</a>` : ""}
-      </div></div>
-    ${d?.error ? `<div class="icard ierr"><span class="ms">cloud_off</span>${esc(d.error)}</div>` : ""}
-    ${desc ? `<div class="icard"><small>${isGroup ? "Beschreibung" : "Info"}</small><div class="idesc">${autolink(esc(desc))}</div></div>` : ""}
-    ${untisCh ? `<div class="icard"><small>Unterricht bei dir</small>
+      </div></div></div>
+    ${d?.error ? `<div class="iitem" style="--o:2"><div class="icard ierr"><span class="ms">cloud_off</span>${esc(d.error)}</div></div>` : ""}
+    ${desc ? `<div class="iitem" style="--o:3"><div class="icard"><small>${isGroup ? "Beschreibung" : "Info"}</small><div class="idesc">${autolink(esc(desc))}</div></div></div>` : ""}
+    ${untisCh ? `<div class="iitem" style="--o:4"><div class="icard"><small>Unterricht bei dir</small>
       ${untisCh.class_teacher ? row("verified", "Klassenlehrkraft", untisCh.school || "Deine Klasse") : ""}
       ${(untisCh.subjects || []).length ? `<div class="ufachs">${untisCh.subjects.map((s) => `<span class="ufach">${esc(s)}</span>`).join("")}</div>` : '<p class="ihint">Keine Fächer in WebUntis hinterlegt.</p>'}
-    </div>` : ""}
-    ${ida ? `<div class="icard"><small>Profilbild</small>
+    </div></div>` : ""}
+    ${ida ? `<div class="iitem" style="--o:5"><div class="icard"><small>Profilbild</small>
       ${row("add_a_photo", "Eigenes Profilbild wählen", one?.custom_avatar ? "Eigenes Bild aktiv – antippen zum Ändern" : "Standard-Symbol durch ein eigenes Bild ersetzen", 'data-i="av-up"')}
       ${one?.custom_avatar ? row("delete", "Eigenes Bild entfernen", "Zurück zum Standard-Symbol", 'data-i="av-del"') : ""}
-    </div>` : ""}
-    ${media.length || nLinks || nFiles ? `<div class="icard"><div class="ich"><small>Medien, Links und Dateien</small><small>${media.length} · ${nLinks} · ${nFiles}</small></div>
+    </div></div>` : ""}
+    <div class="iitem" style="--o:9">${isGroup && one ? `<div class="icard"><div class="ich"><small>${one.total} Mitglieder</small></div>${one.people.filter((p) => !p.bot).sort((a, b) => (b.self - a.self) || (b.admin - a.admin) || a.name.localeCompare(b.name)).map((p) =>
+        `<div class="iperson${p.self ? "" : " dm"}"${p.self ? "" : ` data-i="dm" data-user="${esc(p.id)}" data-from="${esc(one.id || c.id)}" data-name="${esc(clean(p.name) || "Unbekannt")}" role="button" tabindex="0" title="Chat öffnen"`}>${avatar(clean(p.name), c.id, p.id)}<span class="it"><b>${p.self ? "Du" : esc(clean(p.name) || "Unbekannt")}</b><small>${esc([p.phone, p.username && "@" + p.username].filter(Boolean).join(" · "))}</small></span>${p.admin ? '<span class="iadm">Admin</span>' : ""}</div>`).join("")}</div>` : ""}</div>
+    <div class="iitem" style="--o:12">${keepCard(c)}</div>
+    </div><div class="icol r">
+    <div class="iitem" style="--o:6">${media.length || nLinks || nFiles ? `<div class="icard"><div class="ich"><small>Medien, Links und Dateien</small><small>${media.length} · ${nLinks} · ${nFiles}</small></div>
       ${media.length ? `<div class="igrid">${media.slice(0, 9).map((f) => `<button class="ithumb" data-i="media" data-src="${esc(f.src || "")}" data-kind="${f.kind}">${f.kind === "image" ? `<img loading="lazy" alt="" src="${mediaUrl(f)}">` : f.poster ? `<img loading="lazy" alt="" src="${mediaUrl({ src: f.poster })}">` : ""}${f.kind === "video" ? '<span class="ms">play_circle</span>' : ""}</button>`).join("")}</div>` : ""}
-      <p class="ihint">Aus den geladenen Nachrichten</p></div>` : ""}
-    ${bmCard(c)}
-    ${c.merged ? `<div class="icard"><small>Zusammengeführte Chats</small>${c.merged.map((x) => { const a = chats.find((y) => y.id === x.id), p = other(a);
+      <p class="ihint">Aus den geladenen Nachrichten</p></div>` : ""}</div>
+    <div class="iitem" style="--o:7">${bmCard(c)}</div>
+    ${c.merged ? `<div class="iitem" style="--o:8"><div class="icard"><small>Zusammengeführte Chats</small>${c.merged.map((x) => { const a = chats.find((y) => y.id === x.id), p = other(a);
         return `<div class="iperson">${netAv(x, true)}<span class="it"><b>${esc(clean(x.title))}</b><small>${esc([netName(x.network), a?.untis && (a.subjects || []).join(", "), p?.phone, p?.username && "@" + p.username].filter(Boolean).join(" · "))}</small></span></div>`; }).join("")}
-      ${row("tune", "Name, Profilbild, Standard", "", 'data-i="gset"')}</div>` : ""}
-    ${isGroup && one ? `<div class="icard"><div class="ich"><small>${one.total} Mitglieder</small></div>${one.people.filter((p) => !p.bot).sort((a, b) => (b.self - a.self) || (b.admin - a.admin) || a.name.localeCompare(b.name)).map((p) =>
-        `<div class="iperson">${avatar(clean(p.name), c.id, p.id)}<span class="it"><b>${p.self ? "Du" : esc(clean(p.name) || "Unbekannt")}</b><small>${esc([p.phone, p.username && "@" + p.username].filter(Boolean).join(" · "))}</small></span>${p.admin ? '<span class="iadm">Admin</span>' : ""}</div>`).join("")}</div>` : ""}
-    ${!isGroup && !c.merged && other(one) && (other(one).username || other(one).email) ? `<div class="icard">${other(one).username ? row("alternate_email", esc(other(one).username), "Benutzername") : ""}${other(one).email ? row("mail", esc(other(one).email), "E-Mail") : ""}</div>` : ""}
-    <div class="icard">
+      ${row("tune", "Name, Profilbild, Standard", "", 'data-i="gset"')}</div></div>` : ""}
+    ${!isGroup && !c.merged && other(one) && (other(one).username || other(one).email) ? `<div class="iitem" style="--o:10"><div class="icard">${other(one).username ? row("alternate_email", esc(other(one).username), "Benutzername") : ""}${other(one).email ? row("mail", esc(other(one).email), "E-Mail") : ""}</div></div>` : ""}
+    <div class="iitem" style="--o:11"><div class="icard">
       ${expiry ? row("timer", "Selbstlöschende Nachrichten", `Nach ${per(expiry)}`) : ""}
       ${isKept(c.id) ? "" : row(isMuted(c.id) ? "notifications_off" : "notifications", isMuted(c.id) ? "Stummgeschaltet" : "Stummschalten", isMuted(c.id) ? muteText(c.id) : "Keine Benachrichtigungen aufs Handy", 'data-i="mute"')}
       ${!ownChat(c.id) ? row("mark_chat_read", "Automatisch als gelesen", esc(AR_TEXT[arOf(c.id)] + (!arOwn(c.id) && arNet(c.id) ? ` (wie alle ${netName(c.network)}-Chats)` : "")), 'data-i="autoread"') : ""}
@@ -810,9 +842,8 @@ function infoHtml(c, d) {
       ${left(c) ? row("done_all", "Als gelesen markieren", "", 'data-i="read"') : !ownChat(c.id) ? row("mark_chat_unread", "Als ungelesen markieren", "", 'data-i="unread"') : ""}
       ${!ida && !isKept(c.id) ? row("call_merge", "Mit anderem Chat zusammenführen", "", 'data-i="merge"') : ""}
       ${c.merged ? `<button class="irow danger" data-i="split"><span class="ms">call_split</span><span class="it"><b>Zusammenführung aufheben</b></span></button>` : ""}
-    </div>
-    ${keepCard(c)}
-  </div>`;
+    </div></div>
+  </div></div></div>`;
 }
 function bmLine(m) {   // eine Zeile für gemerkte Nachrichten (Info-Seite, Suche): Text oder Art der Datei
   const f = m.files?.[0];
@@ -854,7 +885,8 @@ document.addEventListener("click", (e) => {
   const a = e.target.closest("#info [data-i]")?.dataset.i; if (!a) return;
   const c = cur(); if (!c) return;
   if (a === "close" || a === "chat") return closeInfo();
-  if (a === "pin") { togglePin(c); setTimeout(() => { const el = $("#info"); if (el) el.innerHTML = infoHtml(cur(), ABOUT.get(c.id)?.d); }, 50); return; }
+  if (a === "dm") { const t = e.target.closest("[data-i=dm]"); return openDm(t.dataset.from, t.dataset.user, t.dataset.name); }
+  if (a === "pin") { togglePin(c); setTimeout(() => { const el = $("#info"); if (el) morphHtml(el, infoHtml(cur(), ABOUT.get(c.id)?.d)); }, 50); return; }
   if (a === "search") return openSearch();
   if (a === "bm-all") return openSearch({ bm: true });
   if (a === "bm-hit") return openHit((BMP.get(c.id) || [])[+e.target.closest("[data-k]").dataset.k], e.target.closest("[data-k]"));
@@ -1106,7 +1138,11 @@ $("#list").addEventListener("click", (e) => {
     if (a === "lcoff") { LCODE_OFF.add(e.target.closest("[data-k]").dataset.k); lcodeI = 0; lc.classList.add("gone"); setTimeout(drawList, 260); return; }
     if (a === "lcnext") { lcodeI++; return drawList(); }
     if (a === "lcopen") return go(e.target.closest("[data-id]").dataset.id);
-    lc.classList.add("ok"); setTimeout(() => lc.classList.remove("ok"), 1200);
+    // Rückmeldung am Knopf: drückt sich ein, federt zurück, eine Welle läuft raus, das Symbol wird kurz zum Haken
+    const ic = lc.querySelector(".lccp .ms");
+    lc.classList.remove("ok"); void lc.offsetWidth; lc.classList.add("ok");
+    if (ic) ic.textContent = "check";
+    clearTimeout(lc._ok); lc._ok = setTimeout(() => { lc.classList.remove("ok"); if (ic) ic.textContent = "content_copy"; }, 1400);
     return copyText(lc.dataset.v);
   }
   if (rowHeld) { rowHeld = false; return; }
@@ -1387,7 +1423,7 @@ function codeCard() {
   return `<div class="lcode ${fresh ? "new" : ""}" data-a="lcode" data-v="${esc(f.code)}" role="button" tabindex="0" aria-label="Code ${esc(f.code)} kopieren">
     ${f.mail ? `<span class="lcav lcmail" title="${esc(f.subject || "Mail")}"><span class="ms">mail</span></span>` : `<span class="lcav" data-a="lcopen" data-id="${esc(f.chat)}" title="Chat öffnen">${pickAv(c)}</span>`}
     <span class="lctx"><span class="lcl">${f.mail ? `Mail · ${esc(clean(f.from || f.subject || ""))}` : `Code · ${esc(clean(c.title || ""))}`}</span><b class="lcv">${esc(f.code)}</b><span class="lch">Antippen zum Kopieren${n > 1 ? ` · <button type="button" class="lcn" data-a="lcnext">${lcodeI % n + 1}/${n}</button>` : ""}</span></span>
-    <span class="lccp"><svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="16" pathLength="100" style="animation-duration:${CODE_MS}ms;animation-delay:-${CODE_MS - left}ms"/></svg><span class="ms">content_copy</span></span>
+    <span class="lccp"><svg viewBox="0 0 54 54" aria-hidden="true" shape-rendering="geometricPrecision"><circle class="trk" cx="27" cy="27" r="25.5"/><circle class="prg" cx="27" cy="27" r="25.5" transform="rotate(-90 27 27)" style="animation-duration:${CODE_MS}ms;animation-delay:-${CODE_MS - left}ms"/></svg><span class="ms">content_copy</span></span>
     <button type="button" class="lcx" data-a="lcoff" data-k="${esc(f.k)}" aria-label="Ausblenden"><span class="ms">close</span></button></div>`;
 }
 // Codes vom Server: Er prüft auch bei geschlossener App jede neue Chat-Nachricht (SMS, WhatsApp, …) und – eingeschaltet – jede neue Mail.
@@ -1427,7 +1463,44 @@ function head() {
   const c = cur(), title = clean(c?.title || "Chat");
   const sub = [c?.ida ? "Deine Assistentin" : c?.untis ? "WebUntis" : "", c?.type === "group" ? "Gruppe" : ""].filter(Boolean).join(" · ");   // kein App-Name unter dem Namen (WhatsApp, Snapchat …)
   return `<div class="chead"><button class="icon-btn back float" data-a="back" aria-label="Zurück"><span class="ms">arrow_back</span></button><div class="cinfo float" data-a="info" role="button" title="Info anzeigen">${avatar(title, c?.av || S.id)}
-    <div class="t"><b>${esc(title)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</div></div>${c?.merged ? filterBtn() : ""}</div>`;
+    <div class="t"><b>${esc(title)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</div></div>${c?.merged ? filterBtn() : ""}${callBtn()}</div>`;
+}
+// ---------------- Anrufen (Knopf ganz rechts im Kopf): bei Einzelchats, deren Gegenüber eine Telefonnummer hat ----------------
+// Fragt „WhatsApp oder Telefon“. In der Android-App ruft beides direkt an (Calls.kt): Telefon mit Recht „Anrufe“ sofort, sonst Telefon-App mit Nummer;
+// WhatsApp über den Kontakt-Eintrag „Sprachanruf“, den WhatsApp anlegt (braucht Kontakte-Zugriff, Nummer muss in den Kontakten stehen).
+// Ohne die Brücke (Browser, ältere App): tel: bzw. der WhatsApp-Chat (wa.me), dort tippt man selbst auf Anrufen.
+function callPeer(id = S.id) {
+  const c = known(id) || cur();
+  if (!c || c.type === "group" || isIda(id) || isUntis(id) || isKept(id)) return null;
+  const chats = ABOUT.get(c.id)?.d?.chats || [];
+  for (const x of chats) for (const p of x.people || []) if (!p.self && !p.bot && (p.phone || "").replace(/\D/g, "").length >= 6) return { phone: p.phone, name: p.name, wa: chats.some((y) => netKey(y.network) === "whatsapp") };
+  return null;
+}
+function callBtn() { return callPeer() ? '<button class="icon-btn callb float" data-a="call" aria-label="Anrufen" title="Anrufen"><span class="ms">call</span></button>' : ""; }
+function callSheet() {
+  const p = callPeer(); if (!p) return;
+  const num = p.phone.replace(/[^\d+]/g, "");
+  sheetPick([["wa", "videocam", "Per WhatsApp anrufen", p.wa ? "Öffnet WhatsApp und ruft an" : "Falls die Nummer WhatsApp hat"], ["tel", "call", "Per Telefon anrufen", p.phone]], "", (v) => {
+    if (v === "tel") return callTel(num);
+    if (v === "wa") return callWa(num);
+  });
+}
+function callTel(num) {
+  if (NATIVE?.callPhone) { const r = NATIVE.callPhone(num); if (r === "dial") toast("Tipp auf Anrufen – erlaubst du „Anrufe“, geht es nächstes Mal direkt"); if (r !== "error" && r !== "bad") return; }
+  location.href = `tel:${num}`;
+}
+function callWa(num, again = false) {
+  const chat = () => { const u = appUrl("whatsapp", { phone: num }); if (u.startsWith("intent:")) location.href = u; else window.open(u, "_blank", "noopener"); };
+  if (!NATIVE?.callWhatsApp) { toast("WhatsApp-Chat geöffnet – dort auf Anrufen tippen"); return chat(); }
+  const r = NATIVE.callWhatsApp(num);
+  if (r === "ok") return;
+  if (r === "ask" && !again) {   // erst Kontakte erlauben: die Antwort kommt nicht als Ereignis, also kurz nachfragen und dann anrufen
+    toast("Erlaube den Zugriff auf Kontakte, dann ruft WhatsApp an");
+    let n = 0; const t = setInterval(() => { if (++n > 40) return clearInterval(t); if (NATIVE.contactsState?.() === "yes") { clearInterval(t); callWa(num, true); } }, 750);
+    return;
+  }
+  toast(r === "nocontact" ? "Für einen direkten WhatsApp-Anruf muss die Nummer in deinen Kontakten stehen – Chat geöffnet" : r === "nowa" ? "WhatsApp ließ sich nicht starten – Chat geöffnet" : "WhatsApp-Chat geöffnet – dort auf Anrufen tippen");
+  chat();
 }
 // Filter oben rechts (nur bei zusammengeführten Chats): zeigt nur die Nachrichten einer App. Ob er beim Verlassen des Chats zurückgesetzt wird,
 // stellt man in den Einstellungen ein („Filter merken“, nur auf diesem Gerät; aus = zurücksetzen).
@@ -1473,7 +1546,7 @@ async function openChat() {
   $("#conv").innerHTML = `${head()}<div class="msgs" id="msgs"><div class="skel"></div><div class="skel"></div></div>
     <div class="dock" id="dock">${readBar(cur())}<div class="fixbar float" id="fixbar" hidden></div><div class="replybar float" id="replybar" hidden></div><form class="composer" id="form">
     <button class="icon-btn attach" id="attachBtn" type="button" aria-label="Anhängen" title="Foto, Video oder Datei"><span class="ms">add</span></button>
-    <div class="inwrap"><button class="tochip" id="toBtn" type="button" aria-label="Senden an …" hidden></button>
+    <div class="inwrap"><div class="tray" id="tray" hidden></div><button class="tochip" id="toBtn" type="button" aria-label="Senden an …" hidden></button>
     <textarea id="txt" rows="1" placeholder="Nachricht" enterkeyhint="send"></textarea>
     <button class="aibtn" id="aiBtn" type="button" aria-label="Mit KI umschreiben" title="Mit KI umschreiben" hidden><span class="ms">auto_awesome</span></button></div>
     <button class="send mic" id="sendBtn" type="submit" aria-label="Sprachnachricht aufnehmen"><span class="ms">mic</span></button></form>
@@ -1504,7 +1577,8 @@ async function openChat() {
   conv.ondragleave = (e) => { if (e.target === conv || !conv.contains(e.relatedTarget)) conv.classList.remove("drop"); };
   conv.ondrop = (e) => { conv.classList.remove("drop"); const f = [...(e.dataTransfer?.files || [])]; if (f.length) { e.preventDefault(); pickFiles(f); } };
   ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !matchMedia("(pointer: coarse)").matches) { e.preventDefault(); $("#form").requestSubmit(); } });
-  $("#form").addEventListener("submit", (e) => { e.preventDefault(); if (ta.value.trim()) send(); else if (!S.edit && !ownChat(S.id)) startRec(); });
+  $("#form").addEventListener("submit", (e) => { e.preventDefault(); if (TRAY.length && !S.edit) sendTray(); else if (ta.value.trim()) send(); else if (!S.edit && !ownChat(S.id)) startRec(); });
+  trayClear(); trayBind();
   bindSchedPress();
   $("#conv").dataset.net = cur()?.merged ? "" : netKey(cur()?.network);
   if (S.msgs.length) drawMsgs({ stick: true });   // sofort aus dem Speicher, Frisches kommt gleich
@@ -1512,6 +1586,9 @@ async function openChat() {
   await loadMsgs({ first: true });
   S.pinNote = S.msgs.filter(isPinNote).at(-1)?.id || ""; loadMsgPins();
   autoRead(); autoSnaps();
+  if (cur() && cur().type !== "group" && !ownChat(S.id) && !isKept(S.id) && !callPeer()) {   // Telefonnummer fürs Anrufen holen, dann den Knopf zeigen
+    const id = S.id; loadPeople(id).then(() => { if (S.id === id && callPeer() && $(".chead") && !$(".chead .callb")) $(".chead").outerHTML = head(); });
+  }
   if (cur()?.type === "group" && !ABOUT.get(S.id)) { const id = S.id; loadPeople(id).then(() => { if (S.id === id && $("#msgs")) drawMsgs({ stick: atBottom }); }); }
   if (!OV) openFromUrl();
   if (matchMedia("(pointer: fine)").matches) ta.focus();
@@ -1545,6 +1622,7 @@ async function loadMsgs({ first = false, quiet = false, older = false } = {}) {
     const d = await (PRE.get(pk) || api(`/chats/${encodeURIComponent(id)}/messages${pk ? `?cursor=${encodeURIComponent(S.oldest)}&direction=before` : ""}`));
     if (pk) PRE.delete(pk);
     if (id !== S.id || seq !== S.seq) return;
+    if (!older && typeof d.can_edit === "boolean") CANEDIT.set(id, d.can_edit);
     let refit = false;
     if (!older) { const n = S.msgs.length; S.msgs = fitMsgs(S.msgs, grpMode(id, d.items)); if ((refit = S.msgs.length < n)) { S.oldest = null; S.more = d.more; } }   // gerade zusammengeführt oder aufgehoben
     // Liegen aus dem Speicher schon ältere Nachrichten vor als die neueste Seite, bleibt deren Stand für "Ältere laden"
@@ -1553,7 +1631,7 @@ async function loadMsgs({ first = false, quiet = false, older = false } = {}) {
     const keep = new Map(S.msgs.map((m) => [m.id, m]));
     for (const m of d.items) keep.set(m.id, m);
     for (const m of OUTBOX) if (m.chatId === S.id && !m.cancelled) keep.set(m.id, m);   // nach Chatwechsel wieder da
-    const sig = (l) => l.map((m) => `${m.id}|${m.text}|${m.edited ? 1 : 0}${(m.prev || []).length}|${(m.read_by || []).length}|${(m.reactions || []).map((r) => r.key + r.n).join()}|${m.deleted}${m.was ? 1 : 0}|${m.pending ? 1 : 0}|${(m.options || []).join(",")}`).join(";");
+    const sig = (l) => l.map((m) => `${m.id}|${m.text}|${m.edited ? 1 : 0}${m.edit_failed ? 1 : 0}${(m.prev || []).length}|${(m.read_by || []).length}|${(m.reactions || []).map((r) => r.key + r.n).join()}|${m.deleted}${m.was ? 1 : 0}|${m.pending ? 1 : 0}|${(m.options || []).join(",")}`).join(";");
     const before = refit ? "" : sig(S.msgs);   // Speicher passte nicht: auf jeden Fall neu zeichnen
     const landed = (m) => m.pendingFile ? m.sentAt && d.items.some((x) => x.mine && x.files.length && Date.parse(x.at) >= Date.parse(m.at) - 10000)
       : m.pendingFwd ? d.items.some((x) => x.mine && x.ida_kind === "forward" && Date.parse(x.at) >= Date.parse(m.at) - 15000)
@@ -1590,21 +1668,23 @@ function bars(key) {   // Wellenform: aus der Adresse abgeleitet, damit sie pro 
 function fileHtml(f, clips = null) {
   const src = esc(f.src || "");
   if (f.kind === "image") {
-    const r = f.w && f.h ? ` style="aspect-ratio:${f.w}/${f.h}"` : "";
-    return `<img class="pic ${f.sticker ? "stk" : ""}" loading="lazy" data-a="zoom" data-src="${src}" alt="${esc(f.name || "Bild")}"${r} src="${mediaUrl(f)}">`;
+    const r = f.w && f.h ? ` style="aspect-ratio:${f.w}/${f.h}"` : "", url = mediaUrl(f);
+    const img = `<img class="pic ${f.sticker ? "stk" : ""}" loading="lazy" data-a="zoom" data-src="${src}" alt="${esc(f.name || "Bild")}"${r} src="${url}">`;
+    return f.sticker || LOADED.has(url) ? img : `<span class="pl ld">${img}${loadOv(f)}</span>`;
   }
   if (f.kind === "audio") {
-    const t = f.transcript || S.voice[f.src], busy = !t && (S.vbusy[f.src] || f.busy), open = S.vopen[f.src] ?? ((PREFS.stt_auto || f.busy) && !!t);   // f.busy: der Dienst rechnet noch (auch nach Verlassen des Chats oder Neustart)   // bei „Automatisch umwandeln“ steht der Text gleich da, bis man ihn zuklappt
+    const t = S.vredo?.[f.src] ? "" : S.voice[f.src] || f.transcript, busy = !t && (S.vbusy[f.src] || f.busy), open = S.vopen[f.src] ?? ((PREFS.stt_auto || f.busy) && !!t);   // f.busy: der Dienst rechnet noch (auch nach Verlassen des Chats oder Neustart)   // bei „Automatisch umwandeln“ steht der Text gleich da, bis man ihn zuklappt
     const vs = vState(f.src, f.duration || 0), bs = bars(f.src);   // Zustand gleich mitzeichnen: beim Neuzeichnen springt und blinkt nichts
     return `<div class="voice ${vs.cls}" data-src="${src}" data-mime="${esc(f.mime)}" data-dur="${f.duration || 0}"><button class="play" data-a="play" aria-label="${vs.playing ? "Pause" : "Abspielen"}"><span class="ms">${vs.playing ? "pause" : "play_arrow"}</span></button>
       <div class="wave" role="slider" aria-label="Position in der Sprachnachricht" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(vs.p * 100)}">${bs.map((h, i) => `<i${barOn(i, bs.length, vs.p) ? ' class="on"' : ""} style="height:${h.toFixed(0)}%"></i>`).join("")}<b class="knob" style="left:${(vs.p * 100).toFixed(2)}%"></b></div>
       <span class="dur">${vs.time}</span><button class="spd" data-a="speed" aria-label="Tempo">${speedTxt()}</button>
-      <button class="vtbtn ${t ? "has" : ""} ${busy ? "busy" : ""}" data-a="vtext" data-src="${src}" aria-label="Als Text" title="Als Text anzeigen"${busy ? " disabled" : ""}><span class="ms">${busy ? "progress_activity" : "notes"}</span></button></div>${open && t ? `<div class="vtext">${esc(t)}</div>` : busy ? `<div class="vtext vwait"><span class="ms" aria-hidden="true">progress_activity</span>${!PREFS.stt_cf && PREFS.stt_local ? "Wird lokal umgewandelt – kann etwa eine Minute dauern …" : "Wird umgewandelt …"}</div>` : ""}`;
+      <button class="vtbtn ${t ? "has" : ""} ${busy ? "busy" : ""}" data-a="vtext" data-src="${src}" aria-label="Als Text" title="Als Text anzeigen – gedrückt halten: neu umwandeln"${busy ? " disabled" : ""}><span class="ms">${busy ? "progress_activity" : "notes"}</span></button></div>${open && t ? `<div class="vtext">${esc(t)}</div>` : busy ? `<div class="vtext vwait"><span class="ms" aria-hidden="true">progress_activity</span>${!PREFS.stt_cf && PREFS.stt_local ? "Wird lokal umgewandelt – kann etwa eine Minute dauern …" : "Wird umgewandelt …"}</div>` : ""}`;
   }
   if (f.kind === "video") {
     const r = f.w && f.h ? ` style="aspect-ratio:${f.w}/${f.h}"` : "";
     const total = clips ? clips.reduce((a, c) => a + (c.duration || 0), 0) : f.duration;
-    return `<div class="vid"${r} data-a="video" data-src="${src}" data-mime="${esc(f.mime)}">${vidPoster(f)}<span class="ms">play_arrow</span>${total ? `<small>${mmss(total)}</small>` : ""}${clips ? `<i class="vparts">${clips.length} Teile</i>` : ""}</div>`;
+    const pk = vidPosterKey(f);
+    return `<div class="vid ${pk && !LOADED.has(pk) ? "ld" : ""}"${r} data-a="video" data-src="${src}" data-mime="${esc(f.mime)}">${pk && !LOADED.has(pk) ? loadOv(f) : ""}${vidPoster(f)}<span class="ms">play_arrow</span>${total ? `<small>${mmss(total)}</small>` : ""}${clips ? `<i class="vparts">${clips.length} Teile</i>` : ""}</div>`;
   }
   return `<a class="file" href="${mediaUrl(f)}" download="${esc(f.name || "Datei")}"><span class="ms">attach_file</span><span>${esc(f.name || "Datei")}${f.size ? ` <small>${f.size > 1e6 ? (f.size / 1e6).toFixed(1) + " MB" : Math.round(f.size / 1e3) + " KB"}</small>` : ""}</span></a>`;
 }
@@ -1636,7 +1716,7 @@ function replyHead(m, net = null, adj = false) {   // net: im gemeinsamen Verlau
   return `<div class="rqrow ${side} ${m.mine ? "me" : "them"} ${grp ? "grp" : ""}"${dn} data-a="jump" data-id="${esc(m.reply_to)}"><span class="rqline"></span><span class="rq-b">${what}</span></div>`;
 }
 function tmLine(m) {   // klein in der Blase: "bearbeitet", Häkchen – das Netzwerk zeigt die Farbe, die Uhrzeit kommt beim Wischen nach links
-  const bits = m.edited && !m.deleted ? (m.prev?.length ? `<button class="edtog" data-a="edits" data-id="${esc(m.id)}">bearbeitet${S.openEdits?.has(m.id) ? " ▴" : " ▾"}</button>` : "bearbeitet") : "";
+  const bits = m.edit_failed && !m.deleted ? '<span class="efl">nicht bearbeitet</span>' : m.edited && !m.deleted ? (m.prev?.length ? `<button class="edtog" data-a="edits" data-id="${esc(m.id)}">bearbeitet${S.openEdits?.has(m.id) ? " ▴" : " ▾"}</button>` : "bearbeitet") : "";
   const t = ticks(m), bk = isBm(m) ? `<span class="ms bmk" title="${esc(BM.get(bmKey(m))?.note || "Gemerkt")}">bookmark</span>` : "";
   return bits || t || bk ? `<span class="tm">${bk}${bits}${t}</span>` : "";
 }
@@ -1652,6 +1732,21 @@ const stkOnly = (m) => !!m && !m.deleted && !m.text && m.files.length > 0 && m.f
 const picOnly = (m) => m && !m.deleted && !m.pending && !m.text && !m.reply_to && m.files.length && m.files.every((f) => (f.kind === "image" || f.kind === "video") && !f.sticker && f.src) && !snapClip(m);
 const ALBUMS = new Map();   // ID der ersten Nachricht → alle Dateien des Albums (für die Übersicht)
 // Vorschau im Chat: Vorschaubild von Beeper, sonst (z. B. Snapchat-Videos) das erste Bild des Videos selbst – nur die Metadaten und ein Bild werden geladen
+// Ladeanzeige für Bilder und Videos: ein Lichtbogen in der Netzwerkfarbe läuft um die Kachel, in der Mitte Symbol und „… lädt“;
+// dahinter das Bild selbst unscharf (es baut sich beim Laden auf) über einem weichen Farbschein. Ist es da, wird es scharf und die
+// Anzeige blendet aus. Einmal Geladenes merkt LOADED – beim Neuzeichnen blinkt so nichts erneut auf.
+const LOADED = new Set();
+const isSnapFile = (f) => /^SNAP-/i.test(f.name || "");
+const loadOv = (f) => `<span class="plov" aria-hidden="true"><span class="ms">${isSnapFile(f) ? "photo_camera" : f.kind === "video" ? "videocam" : "image"}</span><span class="plt">${isSnapFile(f) ? "Snap" : f.kind === "video" ? "Video" : "Bild"} lädt …</span></span>`;
+const vidPosterKey = (f) => f.poster ? mediaUrl({ src: f.poster }) : f.src || f.local ? `${mediaUrl(f)}#t=0.1` : "";
+function loadedMedia(el, ok = true) {
+  const box = el.closest(".pl, .vid"); if (!box?.classList.contains("ld")) return;
+  if (ok) LOADED.add(el.tagName === "VIDEO" ? el.getAttribute("src") : el.getAttribute("src"));
+  box.classList.remove("ld"); if (!ok) box.classList.add("lderr");
+}
+document.addEventListener("load", (e) => { const t = e.target; if (t.matches?.(".pl > img, .vid > img.poster")) loadedMedia(t); }, true);
+document.addEventListener("loadeddata", (e) => { const t = e.target; if (t.matches?.(".vid > video.poster")) loadedMedia(t); }, true);
+document.addEventListener("error", (e) => { const t = e.target; if (t.matches?.(".pl > img, .vid > .poster")) loadedMedia(t, false); }, true);
 const vidPoster = (f) => f.poster ? `<img class="poster" loading="lazy" alt="" src="${mediaUrl({ src: f.poster })}">`
   : f.src || f.local ? `<video class="poster" muted playsinline preload="metadata" tabindex="-1" aria-hidden="true" src="${esc(mediaUrl(f))}#t=0.1"></video>` : "";
 const thumbOf = (f) => f.kind === "image" ? mediaUrl(f) : f.poster ? mediaUrl({ src: f.poster }) : "";
@@ -1706,6 +1801,45 @@ function soleLink(m) {
 const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return ""; } };
 // Geteilter Instagram-Beitrag: Beeper schickt ihn als EINE Nachricht – das Bild des Beitrags als Datei und als Text „Benutzername Beschreibung“, direkt dahinter (ohne Leerzeichen)
 // der Link und gleich noch einmal „(Link?…)“. Daran erkennt man das Teilen (getippte Links haben die Klammer nicht). Reine Links (Reels) macht soleLink().
+// Instagram-Story (Erwähnung, Antwort, Reaktion): Beeper liefert Bild/Video + „https://instagram.com/stories/<name>/<id>?… Mentioned you in their story“.
+// Daraus wird eine Karte wie bei geteilten Beiträgen: Story-Bild hochkant, darunter wer was gemacht hat – ohne den rohen Link.
+const IG_STORY = /(https?:\/\/(?:www\.)?instagram\.com\/stories\/([a-z0-9._]{1,30})\/(\d+)[^\s)]*)/i;
+function igStory(m) {
+  if (!m || m.deleted || m.pending || !m.text) return null;
+  const x = IG_STORY.exec(m.text); if (!x) return null;
+  let rest = m.text.replace(x[1], "").trim(), what = "story";
+  const phr = [[/mentioned you in (?:their|his|her) story/i, "mention"], [/replied to (?:your|their) story/i, "reply"], [/reacted (?:with \S+ )?to (?:your|their) story/i, "react"]];
+  for (const [re, k] of phr) if (re.test(rest)) { what = k; rest = rest.replace(re, "").trim(); break; }
+  return { url: x[1], user: x[2], what, note: rest.replace(/^[:\s–-]+/, "").trim() };
+}
+function storyHtml(m, st) {
+  const f = m.files.find((x) => (x.kind === "image" || x.kind === "video") && x.src && !x.sticker);
+  const title = clean(cur()?.title || "");
+  const label = st.what === "mention" ? (m.mine ? `Du hast ${title ? esc(title) : "jemanden"} in deiner Story erwähnt` : "Hat dich in der Story erwähnt")
+    : st.what === "reply" ? (m.mine ? "Du hast auf die Story geantwortet" : "Hat auf deine Story geantwortet")
+    : st.what === "react" ? (m.mine ? "Du hast auf die Story reagiert" : "Hat auf deine Story reagiert") : "Story";
+  const r = f?.w && f?.h ? ` style="aspect-ratio:${f.w}/${f.h}"` : ' style="aspect-ratio:9/16"';
+  const pic = !f ? "" : f.kind === "video" ? fileHtml(f)
+    : `<button type="button" class="lp-pic" data-a="zoom" data-src="${esc(f.src)}"><img loading="lazy" alt=""${r} src="${mediaUrl(f)}"></button>`;
+  return `<div class="lp share igcard igstory">${pic}<div class="ig-txt"><a class="ig-head" href="${esc(st.url)}" target="_blank" rel="noopener noreferrer"><span class="ig-ic" aria-hidden="true">${netMark("instagram")}</span><span class="st-t"><b>${label}</b><small>@${esc(st.user)} · Story</small></span><span class="ms">open_in_new</span></a>${st.note ? `<p class="ig-cap">${autolink(esc(st.note))}</p>` : ""}</div></div>`;
+}
+// Geteiltes Instagram-Profil: „Shared Kati's profile: @justkati2024 (https://www.instagram.com/justkati2024)“ + Link-Vorschau der Seite.
+// Daraus eine Profil-Karte: rundes Bild, Name, @Name, Follower/gefolgt/Beiträge und „Profil ansehen“.
+const IG_PROFILE = /^\s*shared\s+(.+?)['’]s?\s+profile:?\s*@([a-z0-9._]{1,30})\s*\(\s*(https?:\/\/(?:www\.)?instagram\.com\/[^\s)]+)\s*\)\s*$/i;
+function igProfile(m) {
+  if (!m || m.deleted || m.pending || !m.text) return null;
+  const x = IG_PROFILE.exec(m.text); if (!x) return null;
+  const l = (m.links || []).find((y) => lk(y.url) === lk(x[3])) || (m.links || []).find((y) => /instagram\.com/i.test(y.url));
+  const name = (l?.title && /^(.+?)\s*\(@/.exec(l.title)?.[1]) || x[1];
+  const stats = (l?.summary || "").split(/\s[–-]\s/)[0].replace(/,\s*/g, " · ").trim();
+  return { name: name.trim(), user: x[2], url: x[3], img: l?.img ? (l.ext || mediaUrl({ src: l.img })) : "", stats: /\d/.test(stats) ? stats : "" };
+}
+function profileHtml(m, p) {
+  const av = p.img ? `<img loading="lazy" alt="" src="${p.img}">` : `<span>${esc((p.name || p.user).slice(0, 1).toUpperCase())}</span>`;
+  return `<div class="lp share igprof"><small class="pf-h">${netMark("instagram")}${m.mine ? "Du hast ein Profil geteilt" : "Hat ein Profil geteilt"}</small>
+    <a class="pf" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer"><span class="pf-av">${av}</span><span class="pf-t"><b>${esc(clean(p.name))}</b><small>@${esc(p.user)}</small>${p.stats ? `<small class="pf-st">${esc(p.stats)}</small>` : ""}</span></a>
+    <a class="pf-btn" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">Profil ansehen</a></div>`;
+}
 const IG_SHARE = /^([\s\S]*?)(https?:\/\/(?:www\.)?instagram\.com\/(p|reels?|tv)\/([\w-]+)\/?)(?:\?[^\s)]*)?\s*\(\s*https?:\/\/(?:www\.)?instagram\.com\/[^\s)]+\s*\)\s*$/i;
 function igShare(m) {
   if (!m || m.deleted || m.pending || !m.text) return null;
@@ -1715,7 +1849,7 @@ function igShare(m) {
   return { url: x[2].replace(/\/?$/, "/"), kind: x[3].toLowerCase(), author: who ? who[1] : "", caption: (who ? who[2] || "" : pre).trim() };
 }
 // Text einer Nachricht für Zitate und die Antwortleiste: bei einem geteilten Beitrag „Name · Beschreibung“ statt zwei roher Links
-const quoteText = (m) => { const g = igShare(m); return g ? [g.author, g.caption].filter(Boolean).join(" · ") || "Instagram-Beitrag" : m.text || ""; };
+const quoteText = (m) => { if (igStory(m)) return "📷 Instagram-Story"; const pf = igProfile(m); if (pf) return `👤 ${pf.name} (@${pf.user})`; const g = igShare(m); return g ? [g.author, g.caption].filter(Boolean).join(" · ") || "Instagram-Beitrag" : m.text || ""; };
 const igPic = (m) => igShare(m) && m.files.length === 1 && m.files[0].kind === "image" && !m.files[0].sticker && m.files[0].src ? m.files[0] : null;   // das echte Bild des Beitrags
 const IGOPEN = new Set();   // Beschreibungen, die aufgeklappt sind (Nachrichten-IDs)
 function igHtml(m, ig, pic) {   // eine Karte: Bild in echtem Seitenverhältnis, darunter Name und Beschreibung (nicht das zugeschnittene Vorschaubild der Seite und nicht die Link-Zeilen)
@@ -1754,8 +1888,9 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   const share = sole && !stack && m.files.length === 1 && m.files[0].kind === "image" && !m.files[0].sticker && m.files[0].src && !m.pending ? m.files[0] : null;
   const hasVid = !m.deleted && m.files.some((f) => f.kind === "video");
   const hideSoleVid = !!(sole && hasVid && embedOf(sole));
-  const ig = !m.deleted && !stack ? igShare(m) : null, igFile = ig ? igPic(m) : null;
-  const igOn = !!ig && (!!igFile || !m.files.length);   // Beitragskarte: mit dem Bild des Beitrags, sonst (ganz ohne Datei) mit dem Vorschaubild der Seite
+  const story = !m.deleted && !stack ? igStory(m) : null, prof = !m.deleted && !stack && !story && !m.files.length ? igProfile(m) : null;
+  const ig = !m.deleted && !stack && !story && !prof ? igShare(m) : null, igFile = ig ? igPic(m) : null;
+  const igOn = (!!ig && (!!igFile || !m.files.length)) || !!story || !!prof;   // Beitragskarte: mit dem Bild des Beitrags, sonst (ganz ohne Datei) mit dem Vorschaubild der Seite
   const visual = !share && !igOn && !m.deleted && m.files.length && m.files.every((f) => (f.kind === "image" || f.kind === "video") && !f.sticker);
   const files = share || igOn ? "" : stack ? stackHtml(stack) : visual && !m.pending ? `<div class="mwrap"><div class="mcol">${m.files.map((f) => fileHtml(f, CLIPS.get(m.id) || null)).join("")}</div></div>` : m.files.map((f) => fileHtml(f)).join("");
   const prev = hideSoleVid || igOn ? [] : (m.links || []).filter((l) => l.title || l.img);
@@ -1780,7 +1915,7 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   const nodisp = !snapPh && !m.deleted && !m.pending && !m.pendingFile && !m.text && !m.files.length && !(m.links || []).length && !ownChat(S.id)
     ? `<span class="nodisp-w"><span class="nodisp"><span class="ms">info</span>Diese Nachricht kann hier nicht angezeigt werden. Öffne ${esc(appN)}, um sie zu sehen.</span>${openBtn}</span>` : "";
   const body = snapPh ? snapPh : poll ? poll : nodisp ? nodisp : m.deleted ? `<span class="gone"><span class="ms">block</span>${m.mine ? "Du hast diese Nachricht gelöscht" : "Diese Nachricht wurde gelöscht"}</span>${was}` : m.text && !onlyLink ? `<span class="tx">${mentionHtml(autolink(esc(m.text)))}</span>${prevHtml}` : "";
-  const links = m.deleted ? "" : igOn ? igHtml(m, ig, igFile) : share ? lpHtml(prev.find((l) => lk(l.url) === lk(sole)) || { url: sole }, share) : prev.map((l) => lpHtml(l)).join("");
+  const links = m.deleted ? "" : story ? storyHtml(m, story) : prof ? profileHtml(m, prof) : igOn ? igHtml(m, ig, igFile) : share ? lpHtml(prev.find((l) => lk(l.url) === lk(sole)) || { url: sole }, share) : prev.map((l) => lpHtml(l)).join("");
   const ikind = isIda(S.id) ? (m.ida_kind || (m.notice ? "notice" : "chat")) : "";
   const itag = ikind === "notice" ? `<span class="ikind-tag"><span class="ms">notifications</span>${esc(m.sender && m.sender !== "Ida" ? `Mitteilung · ${clean(m.sender)}` : "Mitteilung von Ida")}</span>`
     : ikind === "forward" ? `<span class="ikind-tag"><span class="ms">forward</span>${m.mine ? "Weitergeleitet an Ida" : "Antwort zur Weiterleitung"}</span>` : "";
@@ -1796,7 +1931,7 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   const prog = m.pendingFile ? `<div class="prog"><i style="width:${Math.round((m.progress || 0) * 100)}%"></i></div>` : "";
   const mc = cur()?.merged, net = mc ? netKey((mc.find((x) => x.id === (m.chat || target())) || {}).network) : null;
   const rh = m.reply_to && !m.deleted && rmode !== "cont";
-  return `${name}${rh ? replyHead(m, net, rmode === "adj") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""}">${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, split || visual)}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? fmtTime.format(new Date(m.at)) : ""}</span></div>`;
+  return `${name}${rh ? replyHead(m, net, rmode === "adj") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""} ${holdB(m, true)}"${m.abort ? ` style="--hd:-${holdT(m)}ms"` : ""}>${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, (visual && !split) || stkOnly(m))}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${editFail(m)}${seenBtn(m)}${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? fmtTime.format(new Date(m.at)) : ""}</span></div>`;
 }
 const NETS = [["ida", "ida"], ["untis", "untis"], ["snapchat", "snapchat"], ["instagram", "instagram"], ["whatsapp", "whatsapp"], ["signal", "signal"], ["telegram", "telegram"], ["discord", "discord"],
   ["messenger", "messenger"], ["facebook", "messenger"], ["gmessages", "gmessages"], ["google messages", "gmessages"], ["googlechat", "googlechat"], ["google chat", "googlechat"],
@@ -1902,11 +2037,13 @@ $("#conv").addEventListener("click", (e) => {
   if (a.dataset.a === "gset") return groupSettings(cur());
   if (a.dataset.a === "info") return openInfo();
   if (a.dataset.a === "filter") return filterMenu();
+  if (a.dataset.a === "call") return callSheet();
   if (a.dataset.a === "pin") return jumpPin();
   if (a.dataset.a === "code") return copyText(a.dataset.v);
   if (a.dataset.a === "sched") return schedMenu(a.dataset.id);
   if (a.dataset.a === "older") return loadMsgs({ older: true });
   if (a.dataset.a === "snapopen") return openSnaps();
+  if (a.dataset.a === "snapseen") return openSnaps(false, true);
   if (a.dataset.a === "openapp") return openApp(a.dataset.chat || null);
   if (a.dataset.a === "reply") return setReply(S.msgs.find((m) => m.id === a.dataset.id));
   if (a.dataset.a === "undo") return OUTBOX.find((m) => m.id === a.dataset.id)?.abort?.();
@@ -2017,11 +2154,11 @@ document.addEventListener("pointercancel", (e) => scrubEnd(e, false));   // z. B
 // Lokal auf dem Prozessor dauert eine Nachricht eine Weile: der Dienst antwortet nach ~50 s mit „pending“ (sonst bricht Cloudflare bei ~100 s ab) – dann einfach noch einmal fragen
 // Der Dienst rechnet auch weiter, wenn man den Chat verlässt oder die App zugeht; ist er fertig, meldet er „stt“ und der Chat lädt den Text.
 // Nachgefragt wird nur, solange der Chat offen ist und die App vorne – sonst kostet das Warten nichts.
-async function transcript(src, mime, chat) {
+async function transcript(src, mime, chat, redo = false) {
   const until = Date.now() + 10 * 60000;
   for (let first = true; ; first = false) {
     let r;
-    try { r = await api(`/transcript?src=${encodeURIComponent(src)}&mime=${encodeURIComponent(mime)}${first && chat ? `&chat=${encodeURIComponent(chat)}` : ""}`); }
+    try { r = await api(`/transcript?src=${encodeURIComponent(src)}&mime=${encodeURIComponent(mime)}${first && chat ? `&chat=${encodeURIComponent(chat)}` : ""}${first && redo ? "&redo=true" : ""}`); }
     catch (e) { if (first) throw e; r = { pending: true }; }   // Netz kurz weg (App im Hintergrund): weiter warten, der Dienst rechnet ja
     if (!r.pending) return r.text;
     if (Date.now() > until) throw new Error("Das Umwandeln dauert gerade zu lange – gleich noch einmal versuchen");
@@ -2040,6 +2177,25 @@ async function voiceText(btn) {
     finally { delete S.vbusy[src]; }
   }
   drawMsgs();
+}
+// Text-Knopf lange drücken (am PC Rechtsklick): neu umwandeln – mit dem Modell, das gerade in den Einstellungen gewählt ist; der neue Text ersetzt den alten
+async function voiceRedo(src) {
+  if (!src || S.vbusy[src]) return;
+  const f = S.msgs.flatMap((m) => m.files).find((x) => x.src === src);
+  S.vredo ||= {}; S.vredo[src] = true; S.vbusy[src] = true; S.vopen[src] = true; buzz(15); drawMsgs();
+  toast(PREFS.stt_cf ? "Wird neu umgewandelt (Cloudflare) …" : PREFS.stt_local ? "Wird neu lokal umgewandelt …" : "Wird neu umgewandelt (Beeper) …");
+  try { const t = await transcript(src, f?.mime || "", S.id, true); if (t !== null) S.voice[src] = t || "(kein Text erkannt)"; }
+  catch (e) { toast(e.message); }
+  finally { delete S.vbusy[src]; delete S.vredo[src]; }
+  drawMsgs();
+}
+{ let t = 0, fired = false;
+  const stop = () => clearTimeout(t);
+  document.addEventListener("pointerdown", (e) => { const b = e.target.closest?.("#msgs .vtbtn"); if (!b || e.button) return; fired = false; stop();
+    t = setTimeout(() => { fired = true; voiceRedo(b.dataset.src); }, 500); });
+  for (const ev of ["pointerup", "pointercancel"]) document.addEventListener(ev, stop, true);
+  document.addEventListener("click", (e) => { if (fired && e.target.closest?.(".vtbtn")) { fired = false; e.preventDefault(); e.stopPropagation(); } }, true);   // Loslassen danach klappt nicht zu
+  document.addEventListener("contextmenu", (e) => { const b = e.target.closest?.("#msgs .vtbtn"); if (!b) return; e.preventDefault(); stop(); voiceRedo(b.dataset.src); });
 }
 // Video-Player wie in Beeper: oben "Video · MP4 Video", groß in der Mitte, dicker Spulbalken, Text der Nachricht, unten Pause, Reaktion, Antworten, Download
 function playVideo(el) {
@@ -2147,11 +2303,13 @@ function lightbox(src, items = null, start = 0) {
     <div class="lb-track">${list.map((x) => `<div class="lb-slide"><img alt="" decoding="async" ${Math.abs(list.indexOf(x) - start) < 2 ? "" : 'loading="lazy" '}src="${x.url}"></div>`).join("")}</div>
     <div class="lb-bot"><div class="vp-rx" hidden>${QUICK.map((k) => `<button data-r="${esc(k)}">${esc(k)}</button>`).join("")}</div>
     <div class="vp-acts"><button data-lb="emo" aria-label="Reagieren"><span class="ms">add_reaction</span></button><button data-lb="reply" aria-label="Antworten"><span class="ms">reply</span></button>
-      <button data-lb="fwd" aria-label="Weiterleiten"><span class="ms">forward</span></button><a data-lb="dl" aria-label="Herunterladen" download><span class="ms">download</span></a></div></div>`;
-  const track = d.querySelector(".lb-track"), info = d.querySelector(".lb-info"), dl = d.querySelector("[data-lb=dl]"), rx = d.querySelector(".vp-rx");
+      <button data-lb="fwd" aria-label="Weiterleiten"><span class="ms">forward</span></button><button data-lb="stk" aria-label="Zu Sticker-Favoriten" title="Zu Sticker-Favoriten"><span class="ms">favorite</span></button><a data-lb="dl" aria-label="Herunterladen" download><span class="ms">download</span></a></div></div>`;
+  const track = d.querySelector(".lb-track"), info = d.querySelector(".lb-info"), dl = d.querySelector("[data-lb=dl]"), rx = d.querySelector(".vp-rx"), stk = d.querySelector("[data-lb=stk]");
+  const stkBtn = () => { const x = list[cur_] || {}, on = stkHas(x); stk.hidden = !x.src || !!x.av; stk.classList.toggle("on", on);   // Bild oder Sticker als Sticker-Favorit merken
+    stk.querySelector(".ms").textContent = on ? "heart_minus" : "favorite"; stk.title = on ? "Aus Sticker-Favoriten" : "Zu Sticker-Favoriten"; stk.setAttribute("aria-label", stk.title); };
   let cur_ = start;
   const show = () => { const x = list[cur_] || {}; ovSet(x.sub || "bild"); info.innerHTML = `<b>${esc(x.who || "")}</b><small>${x.at ? `${fmtDay.format(new Date(x.at))}, ${fmtTime.format(new Date(x.at))}` : ""}${list.length > 1 ? ` · ${cur_ + 1} von ${list.length}` : ""}</small>`; dl.href = x.url; dl.download = x.name || "bild.jpg";
-    for (const b of d.querySelectorAll("[data-lb=emo], [data-lb=reply], [data-lb=fwd]")) b.hidden = !x.m; rx.hidden = true; };
+    for (const b of d.querySelectorAll("[data-lb=emo], [data-lb=reply], [data-lb=fwd]")) b.hidden = !x.m; rx.hidden = true; stkBtn(); };
   track.addEventListener("scroll", () => { const i = Math.round(track.scrollLeft / track.clientWidth); if (i !== cur_) { cur_ = i; show(); } }, { passive: true });
   const close = (fromHistory) => { if (fromHistory !== true) ovClosed(); d.classList.add("out"); setTimeout(() => d.remove(), 180); };
   d.addEventListener("click", (e) => {
@@ -2161,6 +2319,9 @@ function lightbox(src, items = null, start = 0) {
     if (a === "emo") { rx.hidden = !rx.hidden; return; }
     if (a === "reply" && m) { close(); return setReply(m); }
     if (a === "fwd" && m) { close(); return forwardPick(m); }
+    if (a === "stk") { const x = list[cur_]; if (!x?.src || stk.disabled) return; stk.disabled = true;
+      const fav = STK.items?.find((y) => y.src === x.src);
+      return (fav ? stkRemove(fav.id) : stkAdd(x)).finally(() => { stk.disabled = false; if (d.isConnected) stkBtn(); }); }
     if (a === "close" || e.target.classList.contains("lb-slide")) close();
   });
   let y0 = null, dy = 0;   // nach unten wischen schließt
@@ -2172,11 +2333,16 @@ function lightbox(src, items = null, start = 0) {
   document.body.append(d);
   ovOpen(list[start]?.sub || "bild", () => close(true));
   track.scrollLeft = start * track.clientWidth; show();
+  if (!STK.items) stkLoad().then(() => d.isConnected && stkBtn());
 }
 function gallery(src) {   // alle Bilder des geladenen Chats, beim angetippten anfangen
-  const pics = S.msgs.flatMap((m) => m.deleted ? [] : m.files.filter((f) => f.kind === "image" && !f.sticker && f.src).map((f, n) => ({ src: f.src, url: mediaUrl(f), at: m.at, sub: `foto/${encodeURIComponent(m.id)}${n ? `/${n + 1}` : ""}`, m, name: f.name, who: m.mine ? "Du" : clean(m.sender) || clean(cur()?.title || "") })));
+  const who = (m) => m.mine ? "Du" : clean(m.sender) || clean(cur()?.title || "");
+  const pics = S.msgs.flatMap((m) => m.deleted ? [] : m.files.filter((f) => f.kind === "image" && !f.sticker && f.src).map((f, n) => ({ src: f.src, mime: f.mime, url: mediaUrl(f), at: m.at, sub: `foto/${encodeURIComponent(m.id)}${n ? `/${n + 1}` : ""}`, m, name: f.name, who: who(m) })));
   const i = pics.findIndex((p) => p.src === src);
-  if (i < 0) return lightbox(mediaUrl({ src }));
+  if (i < 0) {   // z. B. ein Sticker: einzeln zeigen, aber mit Absender, Reaktion und „Zu Sticker-Favoriten“
+    const m = S.msgs.find((x) => !x.deleted && x.files.some((f) => f.src === src)), f = m?.files.find((y) => y.src === src);
+    return lightbox(null, [{ src, mime: f?.mime, url: mediaUrl(f || { src }), at: m?.at, m, name: f?.name, who: m ? who(m) : "" }], 0);
+  }
   lightbox(null, pics, i);
 }
 function avatarBig(el) {   // Profilbild groß ansehen
@@ -2217,8 +2383,8 @@ function menu(m) {
     const un = isUntis(S.id) && !m.pending;
     d.innerHTML = `<div class="ctx-back"></div><div class="ctx-stack ${m.mine ? "me" : ""}"><div class="ctx-msg"></div><div class="ctx-box">
       ${un && !m.mine && m.can_reply !== false ? '<button data-c="reply"><span class="ms">reply</span>Antworten</button>' : ""}
-      ${m.text ? '<button data-c="copy" title="Gedrückt halten: Smart Copy"><span class="ms">content_copy</span>Text kopieren<span class="ms sc-hint" aria-hidden="true">auto_awesome</span></button>' : ""}
       ${!m.pending && (m.text || m.files.length) ? '<button data-c="fwd"><span class="ms">forward</span>Weiterleiten</button>' : ""}
+      ${m.text ? '<button data-c="copy" title="Gedrückt halten: Smart Copy"><span class="ms">content_copy</span>Text kopieren<span class="ms sc-hint" aria-hidden="true">auto_awesome</span></button>' : ""}
       ${!m.pending && !m.typing ? (isBm(m) ? '<button data-c="bmnote"><span class="ms">edit_note</span>' + (BM.get(bmKey(m))?.note ? "Notiz bearbeiten" : "Notiz hinzufügen") + '</button><button data-c="bm"><span class="ms">bookmark_remove</span>Nicht mehr merken</button>' : '<button data-c="bm"><span class="ms">bookmark_add</span>Merken</button>') : ""}
       ${un && IDA ? '<button data-c="ida"><span class="ms">auto_awesome</span>An Ida schicken</button>' : ""}
       ${m.files[0] ? '<button data-c="open"><span class="ms">open_in_new</span>Datei öffnen</button>' : ""}</div></div>`;
@@ -2228,18 +2394,17 @@ function menu(m) {
     <div class="ctx-msg"></div>
     <div class="ctx-box">
       <button data-c="reply"><span class="ms">reply</span>Antworten</button>
+      ${!m.pending && !m.deleted && (m.text || m.files.length) ? '<button data-c="fwd"><span class="ms">forward</span>Weiterleiten</button>' : ""}
       ${m.pending ? "" : '<button data-c="info"><span class="ms">info</span>Info</button>'}
       ${m.text ? '<button data-c="copy" title="Gedrückt halten: Smart Copy"><span class="ms">content_copy</span>Text kopieren<span class="ms sc-hint" aria-hidden="true">auto_awesome</span></button>' : ""}
-      ${m.mine && m.text && !m.files.length && !m.pending && !m.deleted ? '<button data-c="edit"><span class="ms">edit</span>Bearbeiten</button>' : ""}
-      ${!m.pending && !m.deleted && (m.text || m.files.length) ? '<button data-c="fwd"><span class="ms">forward</span>Weiterleiten</button>' : ""}
+      ${m.mine && m.text && !m.files.length && !m.pending && !m.deleted && CANEDIT.get(S.id) !== false ? '<button data-c="edit"><span class="ms">edit</span>Bearbeiten</button>' : ""}
       ${!m.pending && !m.typing ? (isBm(m) ? '<button data-c="bmnote"><span class="ms">edit_note</span>' + (BM.get(bmKey(m))?.note ? "Notiz bearbeiten" : "Notiz hinzufügen") + '</button><button data-c="bm"><span class="ms">bookmark_remove</span>Nicht mehr merken</button>' : '<button data-c="bm"><span class="ms">bookmark_add</span>Merken</button>') : ""}
       ${IDA && !m.pending && (m.text || m.files.length || m.was) ? '<button data-c="ida"><span class="ms">auto_awesome</span>An Ida schicken</button>' : ""}
       ${stkFile(m) ? (stkHas(stkFile(m)) ? '<button data-c="stkdel"><span class="ms">heart_minus</span>Aus Sticker-Favoriten</button>' : '<button data-c="stkfav"><span class="ms">favorite</span>Zu Sticker-Favoriten</button>') : ""}
       ${m.files[0] ? '<button data-c="open"><span class="ms">open_in_new</span>Datei öffnen</button>' : ""}
       ${m.mine || m.pending ? "" : '<button data-c="unread"><span class="ms">mark_chat_unread</span>Ab hier ungelesen</button>'}
       ${m.deleted && m.was?.text ? '<button data-c="copywas"><span class="ms">content_copy</span>Text kopieren</button>' : ""}
-      ${m.mine && !m.pending && !m.deleted ? '<button class="danger" data-c="delall"><span class="ms">delete_forever</span>Für alle löschen</button>' : ""}
-      ${m.pending ? "" : `<button class="danger" data-c="delme"><span class="ms">delete</span>${m.mine && !m.deleted ? "Nur für mich löschen" : "Für mich löschen"}</button>`}
+      ${m.pending ? "" : '<button class="danger" data-c="del"><span class="ms">delete</span>Löschen</button>'}
     </div></div>`;
   const clone = src.cloneNode(true);
   clone.removeAttribute("id"); clone.querySelectorAll("[id]").forEach((x) => x.removeAttribute("id"));
@@ -2263,8 +2428,7 @@ function menu(m) {
     if (c === "copy") navigator.clipboard?.writeText(m.text).then(() => toast("Kopiert"), () => toast("Kopieren nicht möglich"));
     if (c === "unread") markUnread(m.chat ? { ...(known(m.chat) || { id: m.chat }), id: m.chat } : cur(), mid(m));
     if (c === "copywas") navigator.clipboard?.writeText(m.was.text).then(() => toast("Kopiert"), () => toast("Kopieren nicht möglich"));
-    if (c === "delall") deleteMsg(m, true);
-    if (c === "delme") deleteMsg(m, false);
+    if (c === "del") delSheet(m);
     if (c === "open") window.open(mediaUrl(m.files[0]), "_blank", "noopener");
     if (c === "stkfav") stkAdd(stkFile(m));
     if (c === "stkdel") stkRemove(STK.items.find((x) => x.src === stkFile(m).src)?.id);
@@ -2410,8 +2574,28 @@ async function toggleReaction(m, key) {
     m.reactions = JSON.parse(before); drawMsgs(); toast(`Reaktion ging nicht: ${e.message}`);
   }
 }
-async function deleteMsg(m, everyone) {
-  if (!await sure(everyone ? "Für alle löschen?" : "Nur bei dir löschen?", everyone ? "Das lässt sich nicht rückgängig machen." : "", "Löschen", true)) return;
+// Löschen: ein Knopf im Menü, dann ein Blatt mit eigener Adresse (…/loeschen/<Nachricht>, Zurück schließt es): für alle (nur eigene) oder nur für mich
+function delSheet(m) {
+  closeMenu();
+  const all = m.mine && !m.deleted && !ownChat(S.id);
+  const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx"; d.dataset.ov = "1";
+  const prev = m.text ? esc(m.text.slice(0, 120)) + (m.text.length > 120 ? "…" : "") : m.files?.length ? "Anhang" : "";
+  d.innerHTML = `<div class="ctx-back"></div><div class="sheet picksheet delsheet"><div class="del-h"><b>Nachricht löschen?</b>${prev ? `<small>${prev}</small>` : ""}</div>
+    ${all ? '<button class="danger" data-v="all"><span class="ms">delete_forever</span><span class="pk-t"><b>Für alle löschen</b><small>Verschwindet bei allen im Chat, lässt sich nicht rückgängig machen</small></span></button>' : ""}
+    <button class="danger" data-v="me"><span class="ms">delete</span><span class="pk-t"><b>${all ? "Nur für mich löschen" : "Für mich löschen"}</b><small>${m.mine ? "Die anderen sehen sie weiterhin" : "Nur bei dir weg, die anderen sehen sie weiterhin"}</small></span></button>
+    <button data-v="no"><span class="ms">close</span><span class="pk-t"><b>Abbrechen</b></span></button></div>`;
+  const close = (fromHistory) => { if (!d.isConnected) return; delete d.dataset.ov; if (fromHistory !== true) ovClosed(); d.remove(); };
+  d.addEventListener("click", (e) => {
+    const v = e.target.closest("[data-v]")?.dataset.v;
+    if (!v && !e.target.classList.contains("ctx-back")) return;
+    close();
+    if (v === "all" || v === "me") deleteMsg(m, v === "all", false);
+  });
+  document.body.append(d);
+  ovOpen(`loeschen/${encodeURIComponent(m.id)}`, () => close(true));
+}
+async function deleteMsg(m, everyone, ask = true) {
+  if (ask && !await sure(everyone ? "Für alle löschen?" : "Nur bei dir löschen?", everyone ? "Das lässt sich nicht rückgängig machen." : "", "Löschen", true)) return;
   const id = S.id;
   try {
     await api(`/chats/${encodeURIComponent(cid(m))}/messages/${encodeURIComponent(mid(m))}${everyone ? "?everyone=true" : ""}`, { method: "DELETE" });
@@ -2423,9 +2607,29 @@ async function deleteMsg(m, everyone) {
     setTimeout(() => loadMsgs({ quiet: true }), 1500);
   } catch (e) { toast(`Löschen ging nicht: ${e.message}`); }
 }
-const closeMenu = () => { document.getElementById("ctx")?.remove(); document.querySelectorAll(".bw.lifted").forEach((x) => x.classList.remove("lifted")); };
+const closeMenu = () => { const c = document.getElementById("ctx"); if (c?.dataset.ov && OV) ovClosed(); c?.remove(); document.querySelectorAll(".bw.lifted").forEach((x) => x.classList.remove("lifted")); };
 // Jedes Menü/Sheet (#ctx, z. B. das Long-Press-Menü) bekommt eine eigene Adresse (…/menue): die Zurück-Taste am Handy schließt es.
 // Ein Beobachter erledigt das für alle Menüs an einer Stelle; ersetzt ein Menü direkt das nächste, bleibt es bei einem Eintrag.
+// Menüs und Blätter (.ctx) weich wechseln: Schließen blendet aus statt hart zu verschwinden (gilt auch für d.remove() in den einzelnen Menüs).
+// Kommt gleich danach ein neues Menü (z. B. Menü → „Löschen“-Blatt), bleibt der abgedunkelte Hintergrund einfach stehen und nur der Inhalt
+// wechselt. Nach dem Auftritt laufen die Einblend-Animationen nicht mehr: zeichnet ein Blatt sich neu (Auswahl geändert), flackert nichts.
+const CTX_OUT = 170;
+function ctxLeave(c) {
+  if (c.classList.contains("leaving")) return;
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return Element.prototype.remove.call(c);
+  if (c.id === "ctx") c.removeAttribute("id");
+  c.classList.add("leaving");
+  setTimeout(() => Element.prototype.remove.call(c), CTX_OUT);
+}
+new MutationObserver((rs) => {
+  for (const r of rs) for (const n of r.addedNodes) {
+    if (!n.classList?.contains("ctx") || n.classList.contains("leaving")) continue;
+    n.remove = () => ctxLeave(n);
+    const old = [...document.querySelectorAll(".ctx.leaving")];
+    if (old.length) { n.classList.add("swap"); old.forEach((o) => o.classList.add("swapped")); }   // Hintergrund bleibt, nur der Inhalt wechselt
+    setTimeout(() => n.classList.add("shown"), 320);
+  }
+}).observe(document.body, { childList: true });
 const MENU = "menue";
 const readMenu = () => /(?:^|\/)menue$/.test(location.pathname.slice(BASE.length));
 const menuBase = () => { const p = location.pathname.replace(/menue$/, ""); return p === BASE ? p : p.replace(/\/$/, ""); };
@@ -2438,6 +2642,17 @@ new MutationObserver(() => {
   else if (readMenu()) { if (history.state?.ctx) history.back(); else history.replaceState(history.state, "", menuBase()); }
 }).observe(document.body, { childList: true });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
+// Langes Drücken öffnet ein Menü (#ctx) genau unter dem Finger: das Loslassen löst sonst einen Klick auf den Knopf aus, der jetzt dort liegt
+// (z. B. „Info“). Geht das Menü auf, während noch ein Finger liegt, wird der erste Klick darin kurz nach dem Loslassen geschluckt.
+let fingers = 0, liftBlock = false, liftT = 0;
+document.addEventListener("touchstart", (e) => { fingers = e.touches.length; }, { capture: true, passive: true });
+for (const ev of ["touchend", "touchcancel"]) document.addEventListener(ev, (e) => {
+  fingers = e.touches.length;
+  if (liftBlock && !fingers) { clearTimeout(liftT); liftT = setTimeout(() => { liftBlock = false; }, 400); }
+}, { capture: true, passive: true });
+document.addEventListener("click", (e) => { if (liftBlock && e.target.closest?.("#ctx")) { liftBlock = false; clearTimeout(liftT); e.preventDefault(); e.stopPropagation(); } }, true);
+new MutationObserver((rs) => { if (fingers && rs.some((r) => [...r.addedNodes].some((n) => n.id === "ctx"))) { liftBlock = true; clearTimeout(liftT); } })
+  .observe(document.body, { childList: true });
 const gest = { w: null, x: 0, y: 0, dx: 0, t: 0, lock: false, armed: false, dir: 1 };
 function gestEnd() {
   clearTimeout(gest.t);
@@ -2746,11 +2961,11 @@ function unhold(tmp) { const i = OUTBOX.indexOf(tmp); if (i >= 0) OUTBOX.splice(
 // Solange man zurückholen kann: Textblase ist erst nur ein Umriss und füllt sich von rechts nach links mit ihrer Farbe (HOLD ms); links daneben ein ✕
 // mit ablaufendem Ring. ✕ oder die Blase antippen holt sie zurück (Text wieder ins Eingabefeld).
 const holdT = (m) => Math.min(HOLD, Date.now() - (m.holdAt || 0));
-const holdB = (m, media) => m.abort && !media ? "hold" : "";
+const holdB = (m, media) => !m.abort ? "" : media ? "holdm" : "hold";   // Text: Farbe füllt sich; Bild/Video/Sticker: Farbe kommt von rechts ins graue Bild
 const undoBtn = (m) => m.abort ? `<button class="undo" data-a="undo" data-id="${esc(m.id)}" aria-label="Zurückholen" title="Zurückholen"><span class="ms">close</span><svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="16" pathLength="100" style="animation-delay:-${holdT(m)}ms"/></svg></button>` : "";
 function sendMode() {   // leeres Feld: Mikrofon (wie in Beeper), sonst Senden
   const b = $("#sendBtn"), ta = $("#txt"); if (!b || !ta) return;
-  const txt = !!ta.value.trim() || ownChat(S.id);   // Ida: immer Senden (keine Sprachnachrichten)
+  const txt = !!ta.value.trim() || ownChat(S.id) || TRAY.length > 0;   // Ida: immer Senden (keine Sprachnachrichten); Anhänge in der Ablage: Senden
   b.classList.toggle("mic", !txt); b.querySelector(".ms").textContent = txt ? "send" : "mic";
   b.setAttribute("aria-label", txt ? "Senden" : "Sprachnachricht aufnehmen");
   b.title = txt && !ownChat(S.id) ? "Senden – gedrückt halten für „Später senden“" : "";
@@ -2914,7 +3129,7 @@ function bindSchedPress() {   // Senden-Knopf lange drücken (oder Rechtsklick) 
 // Ohne die Brücke (Browser, ältere App) gibt es nur die Leiste.
 function attachMenu() { return $("#attpanel") ? closeAtt() : openAtt(); }
 function closeAtt() {
-  $("#attpanel")?.remove(); attIO?.disconnect(); attQ.length = 0;
+  $("#attpanel")?.remove(); attIO?.disconnect(); attQ.length = 0; NFILE.clear();
   const b = $("#attachBtn");
   if (b) { b.classList.remove("open"); const i = b.querySelector(".ms"); if (i) i.textContent = "add"; b.setAttribute("aria-label", "Anhängen"); }
 }
@@ -2935,7 +3150,7 @@ function openAtt() {
   p.addEventListener("click", (e) => {
     if (e.target.closest("#stkgrid")) return;   // die Sticker-Ansicht hat eigene Klicks
     const t = e.target.closest("[data-p], [data-id]"); if (!t) return;
-    if (t.dataset.id) return pickNative(t);
+    if (t.dataset.id) return pickNative(t, { peek: !e.target.closest(".asel") });
     const k = t.dataset.p;
     if (k === "allow") return attAllow();
     if (k === "sticker") return stkPanel(t);
@@ -2943,7 +3158,7 @@ function openAtt() {
     inp.type = "file"; inp.multiple = k !== "camera";
     if (k === "media") inp.accept = "image/*,video/*";
     if (k === "camera") { inp.accept = "image/*"; inp.capture = "environment"; }
-    inp.onchange = () => { if (inp.files.length) { closeAtt(); pickFiles([...inp.files]); } };
+    inp.onchange = () => { if (inp.files.length) pickFiles([...inp.files]); };
     inp.click();
   });
   if (native) attGrid();
@@ -2959,11 +3174,13 @@ function attGrid() {
   g.classList.remove("ask");
   let list = []; try { list = JSON.parse(NATIVE.mediaList(60) || "[]"); } catch { /* dann leer */ }
   g.innerHTML = '<button type="button" class="atile cam" data-p="camera" aria-label="Foto aufnehmen"><span class="ms">photo_camera</span></button>'
-    + list.map((x) => `<button type="button" class="atile" data-id="${esc(x.id)}" data-v="${x.video ? 1 : 0}" aria-label="${x.video ? "Video" : "Foto"} senden"><img alt="" hidden>${x.video ? `<span class="dur"><span class="ms">play_arrow</span>${x.dur ? mmss(x.dur) : ""}</span>` : ""}</button>`).join("");
+    + list.map((x) => `<button type="button" class="atile" data-id="${esc(x.id)}" data-v="${x.video ? 1 : 0}" aria-label="${x.video ? "Video" : "Foto"} ansehen"><img alt="" hidden><span class="asel" aria-hidden="true"></span>${x.video ? `<span class="dur"><span class="ms">play_arrow</span>${x.dur ? mmss(x.dur) : ""}</span>` : ""}</button>`).join("");
   attIO?.disconnect();
   attIO = new IntersectionObserver((es) => { for (const e of es) if (e.isIntersecting) { attIO.unobserve(e.target); attQ.push(e.target); } attPump(); }, { root: g, rootMargin: "240px" });
   g.querySelectorAll(".atile[data-id]").forEach((t) => attIO.observe(t));
+  attMark();
 }
+document.addEventListener("visibilitychange", () => { if (!document.hidden && $("#attgrid") && !$("#attgrid").classList.contains("ask")) { NFILE.clear(); attGrid(); } });   // zurück in der App (z. B. neues Foto gemacht): Galerie frisch
 function attPump() {   // Vorschaubilder nacheinander holen, damit die Oberfläche flüssig bleibt
   if (attBusy) return; attBusy = true;
   const step = () => {
@@ -2985,27 +3202,132 @@ function attAllow() {
     if (NATIVE.mediaState() === "yes") { clearInterval(t); attGrid(); }
   }, 800);
 }
-async function pickNative(t) {   // Foto/Video antippen: aus der Galerie holen und in die Vorschau mit Bildunterschrift
+const NFILE = new Map();   // Galerie-Dateien, die schon geholt sind (Vorschau und Ablage brauchen dieselbe)
+async function nativeFile(id, video) {   // Foto/Video aus der Galerie der App holen (in Stücken über die Brücke)
+  const k = `${video ? "v" : "i"}${id}`;
+  if (NFILE.has(k)) return NFILE.get(k);
+  const info = JSON.parse(NATIVE.mediaInfo(id, video) || "{}");
+  if (!info.size) throw new Error("leer");
+  if (info.size > MAX_UP) throw new Error(`${info.name || "Datei"} zu groß (höchstens 95 MB)`);
+  const parts = [], CH = 1048576;
+  for (let off = 0, i = 0; off < info.size; off += CH, i++) {
+    const b64 = NATIVE.mediaChunk(id, video, off, Math.min(CH, info.size - off));
+    if (!b64) throw new Error("abgebrochen");
+    const bin = atob(b64), u = new Uint8Array(bin.length);
+    for (let j = 0; j < bin.length; j++) u[j] = bin.charCodeAt(j);
+    parts.push(u);
+    if (i % 4 === 3) await new Promise((r) => setTimeout(r));   // bei Videos zwischendurch Luft für die Oberfläche
+  }
+  const f = new File(parts, info.name || "datei", { type: info.mime || "" });
+  NFILE.set(k, f);
+  return f;
+}
+async function pickNative(t, { peek = false } = {}) {   // Kreis antippen: in die Ablage (nochmal: wieder raus); Bild antippen: erst groß ansehen
+  const key = `n${t.dataset.v === "1" ? "v" : "i"}${t.dataset.id}`;
+  if (!peek && TRAY.some((x) => x.key === key)) return trayRemove(key);
   if (t.classList.contains("busy")) return;
-  const id = t.dataset.id, video = t.dataset.v === "1";
   t.classList.add("busy");
   try {
-    const info = JSON.parse(NATIVE.mediaInfo(id, video) || "{}");
-    if (!info.size) throw new Error("leer");
-    if (info.size > MAX_UP) return toast(`${info.name || "Datei"} zu groß (höchstens 95 MB)`);
-    const parts = [], CH = 1048576;
-    for (let off = 0, i = 0; off < info.size; off += CH, i++) {
-      const b64 = NATIVE.mediaChunk(id, video, off, Math.min(CH, info.size - off));
-      if (!b64) throw new Error("abgebrochen");
-      const bin = atob(b64), u = new Uint8Array(bin.length);
-      for (let k = 0; k < bin.length; k++) u[k] = bin.charCodeAt(k);
-      parts.push(u);
-      if (i % 4 === 3) await new Promise((r) => setTimeout(r));   // bei Videos zwischendurch Luft für die Oberfläche
-    }
-    closeAtt();
-    pickFiles([new File(parts, info.name || "datei", { type: info.mime || "" })]);
-  } catch { toast("Das ließ sich nicht aus der Galerie lesen"); }
+    const f = await nativeFile(t.dataset.id, t.dataset.v === "1");
+    if (peek) trayPeek([{ file: f, key }], 0, { pick: true });
+    else trayAdd([f], key);
+  } catch (e) { toast(/zu groß/.test(e.message) ? e.message : "Das ließ sich nicht aus der Galerie lesen"); }
   finally { t.classList.remove("busy"); }
+}
+function attMark() {   // in der Galerie zeigen, was schon in der Ablage liegt (mit Nummer)
+  for (const t of document.querySelectorAll("#attgrid .atile[data-id]")) {
+    const i = TRAY.findIndex((x) => x.key === `n${t.dataset.v === "1" ? "v" : "i"}${t.dataset.id}`);
+    t.classList.toggle("sel", i >= 0);
+    const c = t.querySelector(".asel"); if (c) c.textContent = i >= 0 ? String(i + 1) : "";
+  }
+}
+// ---------------- Ablage im Eingabefeld (wie Beeper): ausgewählte Fotos/Dateien als kleine Kacheln über dem Text, ✕ nimmt sie raus,
+// antippen zeigt sie groß; Senden schickt alle auf einmal (der Text geht mit dem ersten mit) ----------------
+function trayAdd(files, key = "") {
+  files = files.filter((f) => f.size > 0);
+  const big = files.filter((f) => f.size > MAX_UP);
+  if (big.length) toast(`${big.length > 1 ? "Dateien" : big[0].name} zu groß (höchstens 95 MB)`);
+  files = files.filter((f) => f.size <= MAX_UP);
+  const room = 10 - TRAY.length;
+  if (files.length > room) toast("Höchstens 10 Anhänge auf einmal");
+  for (const f of files.slice(0, Math.max(0, room))) {
+    if (key && TRAY.some((x) => x.key === key)) continue;
+    TRAY.push({ file: f, key: key || `f${Date.now()}${Math.random()}`, url: /^(image|video)\//.test(f.type) ? URL.createObjectURL(f) : "" });
+  }
+  trayDraw();
+}
+function trayRemove(key) {
+  const i = TRAY.findIndex((x) => x.key === key); if (i < 0) return;
+  const [x] = TRAY.splice(i, 1); if (x.url) setTimeout(() => URL.revokeObjectURL(x.url), 1000);
+  trayDraw();
+}
+function trayClear() { for (const x of TRAY.splice(0)) if (x.url) URL.revokeObjectURL(x.url); trayDraw(); }
+function trayDraw() {
+  const t = $("#tray");
+  if (t) {
+    const keep = new Map([...t.querySelectorAll(".tthumb")].map((el) => [el.dataset.k, el]));   // Vorschaubilder nicht neu laden
+    t.hidden = !TRAY.length;
+    t.replaceChildren(...TRAY.map((x) => {
+      let el = keep.get(x.key);
+      if (!el) {
+        el = document.createElement("div"); el.className = "tthumb"; el.dataset.k = x.key;
+        const ty = x.file.type || "";
+        el.innerHTML = `<button type="button" class="tview" data-t="view" aria-label="Ansehen">${ty.startsWith("image/") ? `<img alt="" src="${x.url}">`
+          : ty.startsWith("video/") ? `<video src="${x.url}#t=0.1" muted playsinline preload="metadata"></video><span class="ms tplay">play_arrow</span>`
+          : `<span class="ms">description</span><small>${esc(x.file.name)}</small>`}</button><button type="button" class="trx" data-t="del" aria-label="Entfernen"><span class="ms">close</span></button>`;
+      }
+      return el;
+    }));
+    $("#form")?.classList.toggle("hastray", TRAY.length > 0);
+  }
+  attMark(); sendMode();
+}
+function trayBind() {
+  $("#tray")?.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-t]"); if (!b) return;
+    const k = b.closest(".tthumb")?.dataset.k;
+    if (b.dataset.t === "del") return trayRemove(k);
+    trayPeek(TRAY, Math.max(0, TRAY.findIndex((x) => x.key === k)));
+  });
+}
+function trayPeek(list, i, { pick = false } = {}) {   // groß ansehen: Ablage (mit Entfernen, wischen/Pfeile) oder ein Galeriebild (mit Hinzufügen)
+  document.querySelector(".tpeek")?.remove();
+  const own = list.map((x) => x.url ? null : (/^(image|video)\//.test(x.file.type) ? URL.createObjectURL(x.file) : ""));
+  const src = (j) => list[j].url || own[j];
+  const d = document.createElement("div"); d.className = "ctx tpeek";
+  const draw = () => {
+    const x = list[i], ty = x.file.type || "", inTray = TRAY.some((y) => y.key === x.key);
+    d.innerHTML = `<div class="ctx-back"></div><div class="preview">
+      <div class="ptop"><button class="icon-btn" data-x="close" aria-label="Schließen"><span class="ms">close</span></button><b>${pick ? "Vorschau" : `${i + 1} von ${list.length}`}</b></div>
+      <div class="pitems">${ty.startsWith("image/") ? `<img src="${src(i)}" alt="">` : ty.startsWith("video/") ? `<video src="${src(i)}" controls autoplay playsinline></video>`
+        : `<div class="pfile"><span class="ms">description</span><b>${esc(x.file.name)}</b><small>${size(x.file.size)}</small></div>`}</div>
+      <div class="tpbar">${list.length > 1 ? `<button class="icon-btn" data-x="prev" aria-label="Zurück" ${i ? "" : "disabled"}><span class="ms">chevron_left</span></button>` : ""}
+        ${pick && !inTray ? '<button class="tpbtn on" data-x="add"><span class="ms">add</span>Hinzufügen</button>' : `<button class="tpbtn" data-x="del"><span class="ms">delete</span>Entfernen</button>`}
+        ${list.length > 1 ? `<button class="icon-btn" data-x="next" aria-label="Weiter" ${i < list.length - 1 ? "" : "disabled"}><span class="ms">chevron_right</span></button>` : ""}</div></div>`;
+  };
+  const close = (fromHistory) => { if (fromHistory !== true) ovClosed(); own.forEach((u) => u && URL.revokeObjectURL(u)); d.remove(); };
+  d.addEventListener("click", (e) => {
+    const a = e.target.closest("[data-x]")?.dataset.x;
+    if (a === "close" || e.target.classList.contains("ctx-back")) return close();
+    if (a === "prev" && i > 0) { i--; return draw(); }
+    if (a === "next" && i < list.length - 1) { i++; return draw(); }
+    if (a === "add") { trayAdd([list[i].file], list[i].key); return close(); }
+    if (a === "del") { trayRemove(list[i].key); if (pick || !TRAY.length) return close(); list = TRAY; i = Math.min(i, list.length - 1); return draw(); }
+  });
+  let x0 = null;   // wischen blättert
+  d.addEventListener("touchstart", (e) => { x0 = e.touches.length === 1 ? e.touches[0].clientX : null; }, { passive: true });
+  d.addEventListener("touchend", (e) => { if (x0 === null) return; const dx = e.changedTouches[0].clientX - x0; x0 = null;
+    if (Math.abs(dx) > 60) { const j = i + (dx < 0 ? 1 : -1); if (j >= 0 && j < list.length) { i = j; draw(); } } });
+  draw();
+  document.body.append(d);
+  ovOpen("bild", () => close(true));
+}
+function sendTray() {
+  const ta = $("#txt"), text = ta?.value.trim() || "", files = TRAY.splice(0).map((x) => { if (x.url) setTimeout(() => URL.revokeObjectURL(x.url), 1000); return x.file; });
+  trayDraw(); closeAtt();
+  if (ta) { ta.value = ""; fitTxt(ta); sendMode(); setDraft(S.id, ""); }
+  const runs = files.map((f, i) => prepFile(f, { text: i === 0 ? text : "" }));   // alle gleich als wartend zeigen, dann nacheinander hochladen
+  runs.reduce((p, r) => p.then(r), Promise.resolve());
 }
 // ---------------- Sticker-Favoriten: lange auf einen Sticker drücken → „Zu Sticker-Favoriten“; im Plus-Menü unter „Sticker“ alle Favoriten ----------------
 // Die Datei liegt im Dienst (Volume), der Favorit bleibt also, auch wenn die Nachricht weg ist. Gesendet wird als echter Sticker (Beeper-Typ „sticker“).
@@ -3073,48 +3395,18 @@ function stkPanel(chip) {   // Sticker-Chip im Plus-Menü: statt der Fotos die F
 function stkDraw() {
   const g = $("#stkgrid"); if (!g) return;
   const items = STK.items;
-  const head = `<div class="stkhead"><b>Sticker-Favoriten</b>${items?.length ? `<button type="button" class="chip" data-s="edit">${STK.edit ? "Fertig" : "Bearbeiten"}</button>` : ""}</div>`;
+  const head = `<div class="stkhead"><b>Sticker-Favoriten</b>${items?.length ? `<button type="button" class="stkedit${STK.edit ? " on" : ""}" data-s="edit"><span class="ms">${STK.edit ? "check" : "edit"}</span>${STK.edit ? "Fertig" : "Bearbeiten"}</button>` : ""}</div>`;
   if (!items) { g.innerHTML = `${head}<div class="stknone"><span class="ms spin">progress_activity</span></div>`; return; }
-  if (!items.length) { g.innerHTML = `${head}<div class="stknone"><span class="ms">sentiment_satisfied</span><b>Noch keine Lieblings-Sticker</b><small>Halte im Chat einen Sticker gedrückt (am PC Rechtsklick) und tippe auf „Zu Sticker-Favoriten“.</small></div>`; return; }
+  if (!items.length) { g.innerHTML = `${head}<div class="stknone"><span class="ms">sentiment_satisfied</span><b>Noch keine Lieblings-Sticker</b><small>Halte im Chat einen Sticker gedrückt (am PC Rechtsklick) oder öffne ihn bzw. ein Bild groß und tippe auf das Herz.</small></div>`; return; }
   const keep = new Map([...g.querySelectorAll(".stile")].map((t) => [t.dataset.sid, t.querySelector("img")]));   // Bilder nicht neu laden
   g.innerHTML = `${head}<div class="stkitems ${STK.edit ? "edit" : ""}">${items.map((x) => `<button type="button" class="stile" data-sid="${esc(x.id)}" aria-label="${STK.edit ? "Sticker entfernen" : "Sticker senden"}" title="${STK.edit ? "Entfernen" : "Senden"}"><img alt="" loading="lazy" draggable="false" src="${API}/stickers/${esc(x.id)}">${STK.edit ? '<span class="ms stkx">close</span>' : ""}</button>`).join("")}</div>`;
   for (const t of g.querySelectorAll(".stile")) { const im = keep.get(t.dataset.sid); if (im) t.querySelector("img").replaceWith(im); }
 }
 setTimeout(() => stkLoad(), 1500);   // einmal vorab: dann weiß das Menü gleich, ob ein Sticker schon Favorit ist
 const MAX_UP = 95 * 1024 * 1024;
-function pickFiles(files) {
-  files = files.filter((f) => f.size > 0);
-  const big = files.filter((f) => f.size > MAX_UP);
-  if (big.length) toast(`${big.length > 1 ? "Dateien" : big[0].name} zu groß (höchstens 95 MB)`);
-  files = files.filter((f) => f.size <= MAX_UP).slice(0, 10);
-  if (!files.length) return;
-  closeMenu();
-  const urls = files.map((f) => (/^(image|video)\//.test(f.type) ? URL.createObjectURL(f) : ""));
-  const d = document.createElement("div");
-  d.className = "ctx"; d.id = "ctx";
-  const prev = files.map((f, i) => f.type.startsWith("image/") ? `<img src="${urls[i]}" alt="">`
-    : f.type.startsWith("video/") ? `<video src="${urls[i]}" muted playsinline></video>`
-    : `<div class="pfile"><span class="ms">description</span><b>${esc(f.name)}</b><small>${size(f.size)}</small></div>`).join("");
-  d.innerHTML = `<div class="ctx-back"></div><div class="preview">
-    <div class="ptop"><button class="icon-btn" data-x="close" aria-label="Abbrechen"><span class="ms">close</span></button><b>${files.length > 1 ? `${files.length} Dateien` : "Senden"}</b></div>
-    <div class="pitems ${files.length > 1 ? "many" : ""}">${prev}</div>
-    <form class="composer pcomp"><textarea rows="1" placeholder="Bildunterschrift" enterkeyhint="send"></textarea>
-    <button class="send" type="submit" aria-label="Senden"><span class="ms">send</span></button></form></div>`;
-  const done = () => { urls.forEach((u) => u && URL.revokeObjectURL(u)); closeMenu(); };
-  d.addEventListener("click", (e) => { if (e.target.closest("[data-x=close]") || e.target.classList.contains("ctx-back")) done(); });
-  const cap = d.querySelector("textarea");
-  cap.value = $("#txt")?.value || "";
-  cap.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !matchMedia("(pointer: coarse)").matches) { e.preventDefault(); d.querySelector("form").requestSubmit(); } });
-  d.querySelector("form").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const text = cap.value.trim();
-    done();
-    if ($("#txt")) { $("#txt").value = ""; fitTxt($("#txt")); sendMode(); setDraft(S.id, ""); }
-    const runs = files.map((f, i) => prepFile(f, { text: i === 0 ? text : "" }));   // alle gleich als wartend zeigen, dann nacheinander hochladen
-    runs.reduce((p, r) => p.then(r), Promise.resolve());
-  });
-  document.body.append(d);
-  if (matchMedia("(pointer: fine)").matches) cap.focus();
+function pickFiles(files) {   // Galerie/Dateien/Einfügen/Ziehen: alles landet in der Ablage im Eingabefeld
+  if (!$("#tray")) return;
+  trayAdd(files);
 }
 const size = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1).replace(".", ",")} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 function kindOf(t) { return t.startsWith("image/") ? "image" : t.startsWith("video/") ? "video" : t.startsWith("audio/") ? "audio" : "file"; }
@@ -3377,9 +3669,19 @@ function morphHtml(el, html) {
   const nb = el.querySelector(".ibody"); if (nb && y != null && nb.scrollTop !== y) nb.scrollTop = y;
 }
 function morphKids(a, b) {
-  const an = [...a.childNodes], bn = [...b.childNodes];
+  // Elemente mit data-key/data-src (z. B. Bilder in „Medien“) werden über diesen Schlüssel wiedergefunden und nur verschoben –
+  // rutscht die Liste durch eine neue Nachricht weiter, lädt so kein Bild neu
+  const keyOf = (n) => n.nodeType === 1 ? n.getAttribute("data-key") || n.getAttribute("data-src") : null;
+  const keyed = new Map();
+  for (const o of a.childNodes) { const k = keyOf(o); if (k && !keyed.has(k)) keyed.set(k, o); }
+  const bn = [...b.childNodes];   // Kopie: append/replaceWith nehmen die Knoten aus b heraus
+  const want = new Set(bn.map(keyOf).filter(Boolean));
   bn.forEach((n, i) => {
-    const o = an[i];
+    let o = a.childNodes[i];
+    const k = keyOf(n), m = k && keyed.get(k);
+    if (m) { if (m !== o) a.insertBefore(m, o || null); o = m; keyed.delete(k); }
+    else if (o && keyOf(o) && want.has(keyOf(o)) && keyed.get(keyOf(o)) === o) return a.insertBefore(n, o);   // o wird weiter hinten gebraucht: Neues davor
+    else if (o && keyOf(o)) keyed.delete(keyOf(o));
     if (!o) return a.append(n);
     if (o.nodeType !== n.nodeType || o.nodeName !== n.nodeName) return o.replaceWith(n);
     if (n.nodeType !== 1) { if (o.nodeValue !== n.nodeValue) o.nodeValue = n.nodeValue; return; }
@@ -3388,7 +3690,7 @@ function morphKids(a, b) {
     if (o.tagName === "INPUT" && o !== document.activeElement) { o.value = n.value; o.checked = n.checked; }
     morphKids(o, n);
   });
-  for (let k = an.length - 1; k >= bn.length; k--) an[k].remove();
+  while (a.childNodes.length > bn.length) a.lastChild.remove();
 }
 function redrawSett() {
   const el = $("#sett"); if (!el) return;
@@ -3422,6 +3724,7 @@ function redrawSett() {
       <p class="ihint">Kommt ein Code per Chat (auch SMS) oder Mail, steht er 3 Minuten oben auf der Startseite zum Kopieren – der Server prüft das auch, wenn die App zu ist. Der Server prüft jede neue Mail, auch wenn die App zu ist, mit derselben einfachen Regel wie im Chat (keine KI). Gilt auf allen Geräten.</p></div>
     <div class="icard"><small>Snapchat</small>
       ${row("photo_camera", "Snaps nicht als neue Nachricht", PREFS.snaps_quiet ? "An – nur Textnachrichten melden sich und schieben den Chat nach oben" : "Aus – jeder Snap zählt wie eine Nachricht", 'data-s="snaps"', `<span class="sw${PREFS.snaps_quiet ? " on" : ""}" aria-hidden="true"></span>`)}
+      ${PREFS.snap_open ? row("visibility", "Snaps als gesehen markieren", PREFS.snap_seen === "button" ? "Nur per Knopf – du siehst das Bild, in Snapchat gilt er erst als geöffnet, wenn du am Snap auf „Als gesehen markieren“ tippst" : "Beim Öffnen des Chats – sobald du den Chat öffnest, gilt der Snap in Snapchat als geöffnet", 'data-s="snapseen"', '<span class="ms" aria-hidden="true">chevron_right</span>') : ""}
       ${row("movie", "Video-Stücke zusammenfügen", PREFS.snap_join ? "An – Snapchat teilt lange Videos in Stücke, hier werden sie ein Video" : "Aus – jedes Stück steht einzeln da", 'data-s="snapjoin"', `<span class="sw${PREFS.snap_join ? " on" : ""}" aria-hidden="true"></span>`)}
       <p class="ihint">Gilt auf allen Geräten. Snaps siehst du weiter: im Chat und in der Liste als kleines gelbes Kamera-Zeichen, nur ohne Meldung und ohne Hochrutschen.</p></div>
     <div class="icard"><small>Geplante Nachrichten</small>
@@ -3468,6 +3771,9 @@ document.addEventListener("click", (e) => {
   if (a === "fcmfile") return fcmUpload(t.dataset.k);
   if (a === "fcmdel") return fcmRemove();
   if (a === "snapjoin") return setPref("snap_join", !PREFS.snap_join);
+  if (a === "snapseen") return sheetPick([["open", "visibility", "Beim Öffnen des Chats", "Wie in Snapchat: Chat auf, Snap gilt als geöffnet"],
+    ["button", "touch_app", "Nur per Knopf", "Du siehst das Bild sofort; der Absender sieht „geöffnet“ erst, wenn du am Snap auf „Als gesehen markieren“ tippst"]],
+    PREFS.snap_seen || "open", (v) => setPrefs({ snap_seen: v }));
   if (a === "sttengine") { loadStt(); return sttMenu(); }
   if (a === "sttauto") return setPref("stt_auto", !PREFS.stt_auto);
   if (a === "fkeep") return setFilterKeep(!filterKeep());
@@ -3611,7 +3917,7 @@ function muteText(id) {
 async function loadMutes() {
   try { const r = await api("/mutes"); MUTES = new Map(r.items.map((x) => [x.id, x.until * 1000])); drawList(); redrawSett(); } catch { /* bleibt */ }
 }
-function redrawInfo() { const el = $("#info"), c = cur(); if (el && c) el.innerHTML = infoHtml(c, ABOUT.get(c.id)?.d); redrawSett(); }
+function redrawInfo() { const el = $("#info"), c = cur(); if (el && c) morphHtml(el, infoHtml(c, ABOUT.get(c.id)?.d)); redrawSett(); }
 async function setMute(c, hours) {
   const was = MUTES.get(c.id);
   if (hours === null) MUTES.delete(c.id); else MUTES.set(c.id, hours ? Date.now() + hours * 36e5 : 0);

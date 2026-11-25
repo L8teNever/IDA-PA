@@ -166,11 +166,74 @@ def is_poll(m: dict) -> bool:
     return not m.get("type") and "isHidden" in m and "isDeleted" in m and bool((m.get("text") or "").strip())
 
 
+def _iso(s: str) -> float:
+    try:
+        return datetime.fromisoformat(str(s or "").replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def real_edit(m: dict) -> bool:
+    """Bearbeitet – aber nicht, wenn die „Bearbeitung“ binnen Sekunden nach dem Senden kam: das ist die Brücke (z. B. Snapchat),
+    die ihre eigene Nachricht gleich nach dem Senden noch einmal schreibt, nicht du."""
+    e = m.get("editedTimestamp")
+    if not e:
+        return False
+    a, b = _iso(m.get("timestamp") or ""), _iso(e)
+    return not (a and b and 0 <= b - a < EDIT_ECHO_S)
+
+
+EDIT_ECHO_S = 3
+
+
+# Was ein Netzwerk kann, steht an jedem Chat (capabilities). Fehlt „edit“ (z. B. Snapchat), schlägt jede Bearbeitung fehl – Beeper zeigt dann
+# „Message Not Sent. this bridge does not support edits“, die REST-API liefert aber nur den neuen Text. 1 Stunde gemerkt.
+CAPS_TTL = 3600
+_caps: dict[str, tuple[float, dict | None]] = {}
+
+
+async def chat_caps(chat_id: str) -> dict | None:
+    if chat_id.startswith(("untis:", "ida")) or chat_id in ("ida",):
+        return None
+    hit = _caps.get(chat_id)
+    if hit and time.monotonic() - hit[0] < CAPS_TTL:
+        return hit[1]
+    caps = None
+    try:
+        r = await rest_get(f"/v1/chats/{quote(chat_id, safe='')}")
+        if r.status_code == 200 and isinstance((d := r.json()), dict) and isinstance(d.get("capabilities"), dict):
+            caps = d["capabilities"]
+    except (HTTPException, ValueError, httpx.HTTPError):
+        return None
+    if len(_caps) > 2000:
+        _caps.clear()
+    _caps[chat_id] = (time.monotonic(), caps)
+    return caps
+
+
+def caps_edit(caps: dict | None) -> bool | None:
+    """True/False, ob das Netzwerk Bearbeiten kann; None = unbekannt (dann nichts behaupten)."""
+    if not isinstance(caps, dict):
+        return None
+    v = caps.get("edit")
+    return bool(v) and not (isinstance(v, (int, float)) and v <= 0)
+
+
+async def mark_failed_edits(chat_id: str, items: list[dict]) -> None:
+    """Eigene bearbeitete Nachrichten in Netzwerken ohne Bearbeiten: edit_failed – die anderen sehen noch die alte Fassung."""
+    if not any(m.get("mine") and m.get("edited") and not m.get("deleted") for m in items):
+        return
+    if caps_edit(await chat_caps(chat_id)) is False:
+        for m in items:
+            if m.get("mine") and m.get("edited") and not m.get("deleted"):
+                m["edit_failed"] = True
+
+
 def message(m: dict, me: set[str] | None = None, names: dict[str, str] | None = None) -> dict:
     return {
         "read_by": seen_by(m, me or set(), names or {}), "sender_id": m.get("senderID") or "",
-        "id": m.get("id"), "at": m.get("timestamp"), "mine": bool(m.get("isSender")), "sender": m.get("senderName") or "",
-        "type": (m.get("type") or "TEXT").upper(), "sys": is_system(m), "poll": is_poll(m), "text": plain(m.get("text") or ""), "deleted": bool(m.get("isDeleted")), "edited": bool(m.get("editedTimestamp")),
+        "id": m.get("id"), "at": m.get("timestamp"), "mine": bool(m.get("isSender")), "unseen": bool(m.get("isUnread")) and not m.get("isSender"), "sender": m.get("senderName") or "",
+        "type": (m.get("type") or "TEXT").upper(), "sys": is_system(m), "poll": is_poll(m), "text": plain(m.get("text") or ""), "deleted": bool(m.get("isDeleted")), "edited": real_edit(m),
         "reply_to": m.get("linkedMessageID") or None, "reactions": reactions(m, me),
         # Erwähnungen: wen (IDs) – und ob du gemeint bist (auch @room = alle)
         "mentions": [x for x in m.get("mentions") or [] if isinstance(x, str)][:50],
@@ -655,6 +718,8 @@ async def messages(chat_id: str, cursor: str = "", direction: str = "before"):
         return hit[1]   # ältere Seiten ändern sich kaum: "Ältere laden" kommt dann sofort
     d = await fetch_messages(chat_id, cursor[:300], direction)
     out = shape_messages(d, chat_id)
+    await mark_failed_edits(chat_id, out["items"])
+    out["can_edit"] = caps_edit(await chat_caps(chat_id)) is not False   # die Seite bietet „Bearbeiten“ nur an, wo das Netzwerk es kann
     if key:
         if len(_older) > 400:
             _older.clear()
@@ -1017,7 +1082,9 @@ async def group_messages(members: list[str], cursor: str) -> dict:
             if c.startswith("untis:"):
                 from . import untis
                 return c, await untis.messages(c[len("untis:"):], cur[c][:300], "before")
-            return c, shape_messages(await fetch_messages(c, cur[c][:300], "before"), c)
+            p = shape_messages(await fetch_messages(c, cur[c][:300], "before"), c)
+            await mark_failed_edits(c, p["items"])
+            return c, p
         except HTTPException:
             return c, None
     pages = await asyncio.gather(*(one(c) for c in todo))
@@ -1624,8 +1691,12 @@ async def archive_chat(chat_id: str, body: Archive):
     return {"ok": True}
 
 
+class ReadBody(BaseModel):
+    snaps: bool = False   # Knopf „Als gesehen markieren“ am Snap: auch bei „Nur per Knopf“ öffnen
+
+
 @router.post("/chats/{chat_id}/read")
-async def mark_read(chat_id: str):
+async def mark_read(chat_id: str, body: ReadBody | None = None):
     """Chat in Beeper als gelesen markieren – damit auch in Beeper und (je nach Netzwerk) beim Absender."""
     check_ids(chat_id)
     errs: list[Exception] = []
@@ -1638,7 +1709,7 @@ async def mark_read(chat_id: str):
                 from . import ida
                 await ida.ida_read()
             else:
-                await beeper_read(c)
+                await beeper_read(c, bool(body and body.snaps))
         except Exception as e:  # noqa: BLE001
             log.warning("Chat %s gelesen markieren fehlgeschlagen: %s", c, getattr(e, "detail", e))
             errs.append(e)
@@ -1648,13 +1719,21 @@ async def mark_read(chat_id: str):
     return {"ok": True}
 
 
-async def newest_incoming(chat_id: str) -> tuple[str | None, str]:
-    """(ID der neuesten Nachricht vom Gegenüber, Netzwerk des Chats) – auf die ID zeigt die Lesebestätigung."""
+def unread_snap(items: list[dict]) -> bool:
+    """Liegt ein noch nicht geöffneter Snap vom Gegenüber da (Bild/Video, in Beeper ungelesen)?"""
+    return any(not m.get("isSender") and m.get("isUnread") and (m.get("type") or "").upper() in ("IMAGE", "VIDEO") for m in items)
+
+
+async def newest_incoming(chat_id: str, out: dict | None = None) -> tuple[str | None, str]:
+    """(ID der neuesten Nachricht vom Gegenüber, Netzwerk des Chats) – auf die ID zeigt die Lesebestätigung.
+    out bekommt "snap": ob ein ungeöffneter Snap dabei ist."""
     try:
         r = await rest_get(f"/v1/chats/{quote(chat_id, safe='')}/messages")
         items = r.json().get("items") or [] if r.status_code < 400 else []
     except (HTTPException, ValueError):
         return None, ""
+    if out is not None:
+        out["snap"] = unread_snap(items)
     net = next((str(m.get("accountID") or "").lower() for m in items if m.get("accountID")), "")
     for m in items:
         if not m.get("isSender") and m.get("id") and re.match(r"^[\w!:.@=+$-]{1,300}$", str(m["id"])):
@@ -1685,7 +1764,7 @@ async def merged_parts(chat_id: str) -> list[tuple[str, bool]]:
     return [p for p in await asyncio.gather(*(part(x) for x in subs)) if p]
 
 
-async def beeper_read(chat_id: str) -> None:
+async def beeper_read(chat_id: str, snaps: bool = False) -> None:
     """In Beeper gelesen markieren. Ein Sammelchat von Beeper (mehrere Chats zu einem) wird über die Chats dahinter gelesen markiert,
     die noch Ungelesenes haben; geht einer nicht, kommen die übrigen trotzdem dran, danach der erste Fehler."""
     errs: list[HTTPException] = []
@@ -1694,7 +1773,7 @@ async def beeper_read(chat_id: str) -> None:
         if not unread:
             continue
         try:
-            await read_chat(sub)
+            await read_chat(sub, snaps)
         except HTTPException as e:
             log.warning("Chat %s (Teil von %s) gelesen markieren fehlgeschlagen: %s", sub, chat_id, e.detail)
             errs.append(e)
@@ -1702,11 +1781,16 @@ async def beeper_read(chat_id: str) -> None:
         raise errs[0]
 
 
-async def read_chat(chat_id: str) -> None:
+async def read_chat(chat_id: str, snaps: bool = False) -> None:
     """In Beeper gelesen markieren – ausdrücklich bis zur neuesten Nachricht. Snapchat reicht das nicht: dort gilt ein Snap
     erst als geöffnet, wenn der Chat in Beeper Desktop wirklich aufgeht, und zwar solange er noch ungelesen ist. Deshalb
     öffnet open_in_beeper den Chat ZUERST und markiert erst danach als gelesen."""
-    mid, net = await newest_incoming(chat_id)
+    info: dict = {}
+    mid, net = await newest_incoming(chat_id, info)
+    # Einstellung „Snaps als gesehen markieren“: „button“ = nur über den Knopf am Snap (snaps=True). Sonst bleibt ein Chat mit
+    # ungeöffnetem Snap in Beeper ungelesen – sonst gälte der Snap nie mehr als geöffnet und der Knopf ginge nicht mehr.
+    if mid and any(n in net for n in OPEN_NETS) and info.get("snap") and not snaps and push.prefs()["snap_seen"] == "button":
+        return
     if mid and get_settings().snap_open and any(n in net for n in OPEN_NETS):   # SNAP_OPEN (Standard an)
         t = asyncio.create_task(open_in_beeper(chat_id, mid))
         _open_tasks.add(t)
@@ -2068,6 +2152,8 @@ async def edit(chat_id: str, msg_id: str, body: Edit):
     text = body.text.strip()
     if not text:
         raise HTTPException(400, "Leere Nachricht")
+    if caps_edit(await chat_caps(chat_id)) is False:
+        raise HTTPException(400, "Dieses Netzwerk kann keine Nachrichten bearbeiten")
     await rest_call("PUT", f"/v1/chats/{quote(chat_id, safe='')}/messages/{quote(msg_id, safe='')}", {"text": text})
     for k in [k for k in _older if k[0] == chat_id]:   # ältere Seiten dieses Chats neu holen, sonst stünde dort der alte Text
         _older.pop(k, None)
@@ -2157,7 +2243,52 @@ async def about_one(chat_id: str) -> dict:
     return {"id": chat_id, "title": (d.get("title") or "").strip(), "network": net,
             "description": plain(d.get("description") or "")[:2000], "type": d.get("type") or "", "muted": bool(d.get("isMuted")),
             "archived": bool(d.get("isArchived")), "pinned": bool(d.get("isPinned")), "expiry": d.get("messageExpirySeconds") or 0,
+            "can_edit": caps_edit(d.get("capabilities")) is not False,
             "total": int((d.get("participants") or {}).get("total") or len(people)), "people": people[:300]}
+
+
+# ---------------- Einzelchat mit einem Gruppenmitglied (Gruppeninfo → Mitglied antippen) ----------------
+# Beeper kann nicht nach Teilnehmern suchen; die ganze Chatliste (alle Seiten, ~1 s für 500 Chats) gibt aber zu jedem Einzelchat
+# den Gegenüber. Daraus ein Verzeichnis Konto + Person → Chat, 5 Minuten gemerkt (bei einem Fehltreffer frühestens nach 30 s neu).
+_dm_index: tuple[float, dict] | None = None
+
+
+async def dm_index(fresh: bool = False) -> dict:
+    global _dm_index
+    age = time.monotonic() - _dm_index[0] if _dm_index else 1e9
+    if _dm_index and age < (30 if fresh else 300):
+        return _dm_index[1]
+    idx: dict[tuple[str, str], str] = {}
+    cur = None
+    for _ in range(25):
+        kw = {"limit": 200, **({"cursor": cur, "direction": "before"} if cur else {})}
+        r = await rest_get("/v1/chats", **kw)
+        if r.status_code != 200:
+            raise HTTPException(502, "Beeper: Chats nicht lesbar")
+        d = r.json()
+        for c in d.get("items") or []:
+            if isinstance(c, dict) and c.get("type") == "single":
+                for p in (c.get("participants") or {}).get("items") or []:
+                    if isinstance(p, dict) and p.get("id") and not p.get("isSelf"):
+                        idx.setdefault((c.get("accountID") or "", p["id"]), str(c.get("localChatID") or c.get("id")))
+        cur = d.get("oldestCursor")
+        if not d.get("hasMore") or not d.get("items") or not cur:
+            break
+    _dm_index = (time.monotonic(), idx)
+    return idx
+
+
+@router.get("/chats/{chat_id}/dm")
+async def dm_of(chat_id: str, user: str):
+    """Der Einzelchat mit einem Mitglied der Gruppe chat_id (gleiches Konto, also gleiche App) – 404, wenn es keinen gibt."""
+    r = await rest_get(f"/v1/chats/{quote(chat_id, safe='')}")
+    acc = (r.json().get("accountID") or "") if r.status_code == 200 else ""
+    for fresh in (False, True):
+        idx = await dm_index(fresh)
+        hit = idx.get((acc, user)) or next((v for (a, u), v in idx.items() if u == user), None)
+        if hit:
+            return {"id": hit}
+    raise HTTPException(404, "Noch kein Einzelchat mit dieser Person")
 
 
 @router.get("/chats/{chat_id}/about")

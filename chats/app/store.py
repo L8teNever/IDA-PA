@@ -97,11 +97,12 @@ def transcripts(srcs: list[str]) -> dict[str, str]:
     return out
 
 
-def save_transcript(src: str, text: str, engine: str, lang: str = "") -> None:
-    """Text sichern. Ein vorhandener Text bleibt; nur ein leerer wird ersetzt (z. B. wenn Beeper den Text später nachliefert)."""
+def save_transcript(src: str, text: str, engine: str, lang: str = "", force: bool = False) -> None:
+    """Text sichern. Ein vorhandener Text bleibt; nur ein leerer wird ersetzt (z. B. wenn Beeper den Text später nachliefert).
+    force (neu umwandeln): der neue Text ersetzt immer."""
     with _lock:
         db().execute("INSERT INTO transcripts (src, text, engine, lang, at) VALUES (?,?,?,?,?) ON CONFLICT (src) DO UPDATE SET "
-                     "text=excluded.text, engine=excluded.engine, lang=excluded.lang, at=excluded.at WHERE transcripts.text = ''",
+                     "text=excluded.text, engine=excluded.engine, lang=excluded.lang, at=excluded.at" + ("" if force else " WHERE transcripts.text = ''"),
                      (tkey(src), (text or "").strip()[:MAX_TRANSCRIPT], engine, lang, time.time()))
         db().commit()
 

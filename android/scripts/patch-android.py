@@ -71,6 +71,7 @@ if not SRC.is_dir():
 shutil.copy("kotlin/Push.kt", SRC / "Push.kt")
 shutil.copy("kotlin/Links.kt", SRC / "Links.kt")
 shutil.copy("kotlin/Media.kt", SRC / "Media.kt")
+shutil.copy("kotlin/Calls.kt", SRC / "Calls.kt")
 
 # ---- Links: fremde Seiten nicht in der App laden, sondern in der passenden App/im Browser öffnen (Links.kt) ----
 # RustWebViewClient.kt gibt es hier noch nicht: wry erzeugt sie erst beim Rust-Build innerhalb von Gradle (rustBuild…). Deshalb

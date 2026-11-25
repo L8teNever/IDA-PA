@@ -446,7 +446,7 @@ def test_gruppe_lesen_ein_fehler_haelt_die_anderen_nicht_auf(client, monkeypatch
     from app import api
     done = []
 
-    async def fake_read(c):
+    async def fake_read(c, snaps=False):
         done.append(c)
         if c == "1":
             raise api.HTTPException(502, "Beeper: kaputt")
@@ -523,10 +523,10 @@ def test_snaps_still(client, monkeypatch):
         return msgs
     monkeypatch.setattr(api, "fetch_messages", fake_fetch)
     api._snap_cache.clear()
-    assert client.get(f"{API}/prefs").json() == {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_open": True, "mail_ok": False}
+    assert client.get(f"{API}/prefs").json() == {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_seen": "open", "snap_open": True, "mail_ok": False}
     assert [c["id"] for c in client.get(f"{API}/chats").json()["items"]] == ["1", "2"] and not calls   # aus: wie Beeper
-    assert client.put(f"{API}/prefs", json={"snaps_quiet": True}).json() == {"snaps_quiet": True, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": ""}
-    assert client.put(f"{API}/prefs", json={"snap_join": False}).json() == {"snaps_quiet": True, "snap_join": False, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": ""}
+    assert client.put(f"{API}/prefs", json={"snaps_quiet": True}).json() == {"snaps_quiet": True, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_seen": "open"}
+    assert client.put(f"{API}/prefs", json={"snap_join": False}).json() == {"snaps_quiet": True, "snap_join": False, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_seen": "open"}
     client.put(f"{API}/prefs", json={"snap_join": True})
     items = client.get(f"{API}/chats").json()["items"]
     assert [c["id"] for c in items] == ["2", "1"]   # der Snap schiebt den Chat nicht mehr nach oben
@@ -1036,3 +1036,36 @@ def test_lesezeichen(client, monkeypatch):
     assert s(q="Schichtplan") == ["8", "7"]
     client.delete(f"{API}/bookmarks/1/8")
     assert [x["id"] for x in client.get(f"{API}/bookmarks").json()["items"]] == ["7"]
+
+
+def test_snap_nur_per_knopf(client, monkeypatch):
+    """„Snaps als gesehen markieren: Nur per Knopf“: Chat mit ungeöffnetem Snap bleibt in Beeper ungelesen – außer über den Knopf."""
+    import asyncio
+    from app import api, push
+    calls = []
+
+    async def fake_newest(cid, out=None):
+        if out is not None:
+            out["snap"] = True
+        return "5", "snapchat.me"
+
+    async def fake_send(cid, mid):
+        calls.append(("read", cid))
+
+    async def fake_open(cid, mid):
+        calls.append(("open", cid))
+    monkeypatch.setattr(api, "newest_incoming", fake_newest)
+    monkeypatch.setattr(api, "send_read", fake_send)
+    monkeypatch.setattr(api, "open_in_beeper", fake_open)
+    push.set_prefs({"snap_seen": "button"})
+    try:
+        async def run(snaps):
+            await api.read_chat("7", snaps)
+            await asyncio.sleep(0)   # open_in_beeper läuft als Aufgabe
+        asyncio.run(run(False))
+        assert calls == []
+        asyncio.run(run(True))
+        assert calls == [("open", "7")]
+        assert api.unread_snap([{"type": "IMAGE", "isUnread": True}]) and not api.unread_snap([{"type": "IMAGE", "isUnread": True, "isSender": True}])
+    finally:
+        push.set_prefs({"snap_seen": "open"})

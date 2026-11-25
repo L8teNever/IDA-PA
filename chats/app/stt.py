@@ -107,7 +107,7 @@ async def _cloud(src: str, mime: str, model: str) -> tuple[str, str]:
     return str(d.get("text") or "").strip(), str(d.get("language") or "")[:8]
 
 
-async def _work(src: str, mime: str, gate: asyncio.Semaphore | None) -> str:
+async def _work(src: str, mime: str, gate: asyncio.Semaphore | None, force: bool = False) -> str:
     async def run() -> str:
         if (model := push.prefs()["stt_cf"]):
             engine = "cloudflare"
@@ -119,7 +119,7 @@ async def _work(src: str, mime: str, gate: asyncio.Semaphore | None) -> str:
             engine, lang = "beeper", ""
             text = (await api.call(api.beeper().text, "transcribe_voice_message", {"srcURL": src})).strip()
         if text or engine in ("lokal", "cloudflare"):   # Whisper „hört nichts“ ist ein Ergebnis (Stille wird übersprungen); ein leerer Beeper-Text heißt eher „noch nicht fertig“
-            store.save_transcript(src, text, engine, lang)
+            store.save_transcript(src, text, engine, lang, force=force)
         return text
     if gate:
         async with gate:
@@ -127,17 +127,19 @@ async def _work(src: str, mime: str, gate: asyncio.Semaphore | None) -> str:
     return await run()
 
 
-def _start(src: str, mime: str, gate: asyncio.Semaphore | None = None) -> asyncio.Task:
+def _start(src: str, mime: str, gate: asyncio.Semaphore | None = None, force: bool = False) -> asyncio.Task:
     k = store.tkey(src)
     t = _flight.get(k)
     if t is None:
-        t = _flight[k] = asyncio.get_running_loop().create_task(_work(src, mime, gate))
+        t = _flight[k] = asyncio.get_running_loop().create_task(_work(src, mime, gate, force))
         t.add_done_callback(lambda x: (_flight.pop(k, None), x.cancelled() or x.exception()))   # Fehler holen, sonst meckert asyncio
     return t
 
 
 async def text_of(src: str, mime: str = "") -> str:
-    """Text einer Sprachnachricht: aus chats.db, sonst jetzt umwandeln (und sichern)."""
+    """Text einer Sprachnachricht: läuft gerade eine Umwandlung, deren Ergebnis; sonst aus chats.db, sonst jetzt umwandeln (und sichern)."""
+    if (t := _flight.get(store.tkey(src))) is not None:   # z. B. „Neu umwandeln“: nicht den alten Text aus der Datenbank nehmen
+        return await asyncio.shield(t)
     got = store.transcripts([src]).get(store.tkey(src))
     if got is not None:
         return got
@@ -200,15 +202,21 @@ def mark_busy(items: list[dict]) -> None:
 
 
 @router.get("/transcript")
-async def transcript(src: str, mime: str = "", chat: str = ""):
+async def transcript(src: str, mime: str = "", chat: str = "", redo: bool = False):
     """Sprachnachricht als Text (Beeper oder lokal, je nach Einstellung); einmal umgewandelt, kommt der Text danach aus chats.db.
     Dauert es länger als WAIT_S, kommt {"text": "", "pending": true} – dieselbe Anfrage später wiederholen.
-    Mit chat meldet der Dienst das Ende als Ereignis „stt“: wer den Chat verlassen hat oder die App neu startet, bekommt den Text trotzdem."""
+    Mit chat meldet der Dienst das Ende als Ereignis „stt“: wer den Chat verlassen hat oder die App neu startet, bekommt den Text trotzdem.
+    redo=true (langes Drücken auf den Text-Knopf): neu umwandeln mit der Einstellung von jetzt, der neue Text ersetzt den alten."""
     api.check_src(src)
     if src.startswith(("untis:", "ida:")):
         raise HTTPException(400, "Nur Sprachnachrichten aus Beeper lassen sich umwandeln")
     k = store.tkey(src)
-    if chat and k not in _flight and store.transcripts([src]).get(k) is None:
+    if redo and k not in _flight:
+        _fail.pop(k, None)
+        t = _start(src, mime[:100], force=True)
+        if chat:
+            t.add_done_callback(partial(_finished, k=k, chat_id=chat[:300]))
+    elif chat and k not in _flight and store.transcripts([src]).get(k) is None:
         _start(src, mime[:100]).add_done_callback(partial(_finished, k=k, chat_id=chat[:300]))   # nur beim ersten Anstoß, nicht bei jeder Nachfrage
     try:
         return {"text": await asyncio.wait_for(text_of(src, mime[:100]), WAIT_S)}

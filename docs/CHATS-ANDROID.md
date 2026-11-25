@@ -47,6 +47,8 @@ Die Seite nennt nur eine ID, die Adresse baut `Media.kt` selbst aus `MediaStore`
 Rechte: ab Android 13 `READ_MEDIA_IMAGES`/`READ_MEDIA_VIDEO` (ab 14 auch „nur ausgewählte Fotos“, `READ_MEDIA_VISUAL_USER_SELECTED`), davor `READ_EXTERNAL_STORAGE`; gefragt wird erst beim
 ersten Öffnen des Menüs („Zugriff erlauben“). Das braucht eine neue APK; die ältere App zeigt weiter nur die Leiste.
 
+Anrufen aus dem Chat-Kopf (`android/kotlin/Calls.kt`, Brücke `callPhone`, `callWhatsApp`, `contactsState`): Telefon ruft mit dem Recht `CALL_PHONE` direkt an, sonst öffnet sich die Telefon-App mit der Nummer (das Recht wird dabei erfragt). WhatsApp hat keinen öffentlichen Anruf-Link; `Calls.kt` sucht in den Kontakten die Zeile „Sprachanruf“ (`vnd.com.whatsapp.voip.call`), die WhatsApp zu jeder Nummer mit WhatsApp anlegt, und öffnet sie. Dafür braucht es `READ_CONTACTS`, und die Nummer muss in den Kontakten stehen; sonst öffnet die Seite den WhatsApp-Chat (`wa.me`).
+
 ## Name, Symbol und Links
 
 - Die App heißt auf dem Handy nur **„Chats“** (`productName` in `android/src-tauri/tauri.conf.json`).

@@ -245,4 +245,16 @@ def test_automatisch_fehler_wird_nicht_gesichert_und_nicht_gehaemmert(client, fa
 
 
 def test_stt_prefs_standard(client):
-    assert client.get(f"{API}/prefs").json() == {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_open": True, "mail_ok": False}
+    assert client.get(f"{API}/prefs").json() == {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_seen": "open", "snap_open": True, "mail_ok": False}
+
+
+def test_neu_umwandeln_ersetzt_den_alten_text(client, fake):
+    """Text-Knopf lange drücken: redo=true wandelt noch einmal um (mit der Einstellung von jetzt), der neue Text ersetzt den alten."""
+    from app import store
+    store.save_transcript("mxc://x/voice9", "alter Text", "beeper")
+    n = len(transcribed(fake))
+    assert client.get(f"{API}/transcript", params={"src": "mxc://x/voice9"}).json() == {"text": "alter Text"}
+    assert len(transcribed(fake)) == n   # ohne redo: aus der Datenbank
+    assert client.get(f"{API}/transcript", params={"src": "mxc://x/voice9", "redo": "true"}).json() == {"text": "Hallo Welt"}
+    assert len(transcribed(fake)) == n + 1
+    assert store.transcripts(["mxc://x/voice9"]) == {"mxc://x/voice9": "Hallo Welt"}
