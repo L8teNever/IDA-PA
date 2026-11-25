@@ -154,8 +154,9 @@ def set_net_autoread(net: str, mode: str) -> None:
 # ---------------- Einstellungen (für alle Geräte gleich) ----------------
 # snaps_quiet: Snapchat-Snaps zählen nicht als neue Nachricht (keine Meldung, Chat rutscht nicht nach oben)
 # snap_join: Snapchat-Videostücke desselben Absenders zeigt die Oberfläche als ein Video
+# mail_codes: neue Mails nach Bestätigungscodes durchsuchen und sie auf der Startseite zeigen (mailcodes.py)
 # stt_local: Sprachnachrichten lokal mit Whisper in Text umwandeln (aus = Beeper), stt_auto: neue Sprachnachrichten von selbst umwandeln (aus = erst beim Antippen)
-PREFS = {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False}
+PREFS = {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False}
 # stt_cf: Cloudflare-Modell fürs Umwandeln (z. B. @cf/openai/whisper-large-v3-turbo); leer = nicht Cloudflare. Gesetzt geht es vor stt_local.
 STR_PREFS = {"stt_cf": ""}
 
@@ -441,18 +442,21 @@ class Prefs(BaseModel):
     snap_join: bool | None = None
     stt_local: bool | None = None
     stt_auto: bool | None = None
+    mail_codes: bool | None = None
     stt_cf: str | None = Field(default=None, max_length=80, pattern=r"^(@cf/[\w./-]+)?$")
 
 
 @router.get("/prefs")
 async def get_prefs():
-    return {**prefs(), "snap_open": get_settings().snap_open}   # snap_open: nur lesen (SNAP_OPEN), steuert „Snap antippen zum Öffnen“
+    return {**prefs(), "snap_open": get_settings().snap_open, "mail_ok": bool(get_settings().mail_url)}   # snap_open: nur lesen (SNAP_OPEN), steuert „Snap antippen zum Öffnen“
 
 
 @router.put("/prefs")
 async def put_prefs(body: Prefs):
     if body.stt_local and not get_settings().whisper_url:
         raise HTTPException(409, "Der Whisper-Dienst ist nicht eingerichtet (WHISPER_URL)")
+    if body.mail_codes and not get_settings().mail_url:
+        raise HTTPException(409, "Der Mail-Dienst ist nicht eingerichtet (MAIL_URL)")
     return set_prefs({k: v for k, v in body.model_dump().items() if v is not None})
 
 

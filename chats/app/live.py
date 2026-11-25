@@ -6,7 +6,7 @@ import asyncio
 import logging
 import re
 
-from . import api, bus, push, store
+from . import api, bus, mailcodes, push, store
 from .api import archive
 from .config import get_settings
 
@@ -25,6 +25,10 @@ async def remember(ids: list[str]) -> None:
 async def check(state: dict) -> None:
     # Dieselbe erste Seite, die die App bekommt (Beeper-Sammelchats aufgeteilt, Snaps still) – gebaut und gleich für die App gemerkt
     items = (await api.build_first_page())["items"]
+    try:
+        mailcodes.from_chats(items)   # Bestätigungscodes aus Chats merken, auch wenn die App zu ist
+    except Exception as e:  # noqa: BLE001
+        log.warning("Codes aus Chats: %s", e)
     sig = {c["id"]: (c["at"], c["unread"]) for c in items}
     old = state.get("sig")
     state["sig"] = sig

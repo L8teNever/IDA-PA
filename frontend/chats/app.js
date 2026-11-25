@@ -7,7 +7,7 @@ const BASE = "/";
 const COLORS = ["rot", "orange", "gelb", "salbei", "gruen", "tuerkis", "blau", "lavendel", "lila", "koralle"];
 let AUTOREAD = new Map();   // automatisch gelesen: ID → "open" (beim Öffnen), "always" (sofort, ohne Öffnen) oder "off" (trotz App-Regel aus)
 let ARNET = {};             // dasselbe pro App (z. B. gmessages = SMS): Netzwerk → "open" oder "always"
-let PREFS = { snaps_quiet: false, snap_join: true, stt_local: false, stt_auto: false, stt_cf: "", snap_open: false };   // Einstellungen für alle Geräte (im Dienst gespeichert)
+let PREFS = { snaps_quiet: false, snap_join: true, stt_local: false, stt_auto: false, stt_cf: "", snap_open: false, mail_codes: false, mail_ok: false };   // Einstellungen für alle Geräte (im Dienst gespeichert)
 let MUTES = new Map();   // stummgeschaltete Chats: ID → bis (ms, 0 = bis du es aufhebst)
 const S = { chats: [], next: null, q: "", f: "all", id: null, only: "", pins: [], pinI: 0, pinNote: "", msgs: [], more: false, oldest: null, seq: 0, sending: false, reply: null, edit: null, voice: {}, vopen: {}, vbusy: {} };
 
@@ -1092,7 +1092,7 @@ function drawList() {
   const tile = (c) => `<button type="button" class="ptile ${left(c) ? "unread" : ""} ${c.id === S.id ? "sel" : ""}" data-id="${esc(c.id)}">
       <span class="pav">${pickAv(c)}${left(c) ? `<span class="cnt">${c.unread}</span>` : ""}</span>
       <span class="pname"><span>${esc(clean(c.title))}</span>${isMuted(c.id) ? '<span class="ms">notifications_off</span>' : ""}</span></button>`;
-  $("#list").innerHTML = (pinned.length ? `<div class="pins">${pinned.map(tile).join("")}</div>` : "") + rest.map((c) => row(c, false)).join("")
+  $("#list").innerHTML = (pinned.length ? `<div class="pins">${pinned.map(tile).join("")}</div>` : "") + (showPins ? codeCard() : "") + rest.map((c) => row(c, false)).join("")
     + (S.q && S.busyQ ? '<div class="more" id="qbusy"><span class="ms">refresh</span></div>' : "")
     + (S.next ? '<button class="more" id="more" aria-label="Mehr laden"><span class="ms">refresh</span></button>' : "");
   moreObs.disconnect(); if ($("#more")) moreObs.observe($("#more"));   // kommt das Ende in Sicht, lädt die nächste Seite von selbst
@@ -1100,6 +1100,15 @@ function drawList() {
 }
 $("#list").addEventListener("click", (e) => {
   if (e.target.closest("#more")) return loadChats({ more: true });
+  const lc = e.target.closest(".lcode");
+  if (lc) {
+    const a = e.target.closest("[data-a]")?.dataset.a;
+    if (a === "lcoff") { LCODE_OFF.add(e.target.closest("[data-k]").dataset.k); lcodeI = 0; lc.classList.add("gone"); setTimeout(drawList, 260); return; }
+    if (a === "lcnext") { lcodeI++; return drawList(); }
+    if (a === "lcopen") return go(e.target.closest("[data-id]").dataset.id);
+    lc.classList.add("ok"); setTimeout(() => lc.classList.remove("ok"), 1200);
+    return copyText(lc.dataset.v);
+  }
   if (rowHeld) { rowHeld = false; return; }
   const av = e.target.closest(".row .av"); if (av && avatarBig(av)) return;
   const r = e.target.closest(".row, .ptile");
@@ -1337,8 +1346,8 @@ function findCode() {
     const m = S.msgs[i], t = m.at ? Date.parse(m.at) : NaN;
     if (isNaN(t) || now - t > CODE_MS) { if (!isNaN(t) && now - t > CODE_MS) break; continue; }
     if (m.mine || m.pending || m.typing || m.deleted || !m.text || (only && m.chat && m.chat !== only)) continue;
-    const x = CODE_AFTER.exec(m.text) || CODE_BEFORE.exec(m.text);
-    if (x) return { id: m.id, code: x[1].trim(), left: CODE_MS - (now - t) };
+    const code = codeIn(m.text);
+    if (code) return { id: m.id, code, left: CODE_MS - (now - t) };
   }
   return null;
 }
@@ -1350,6 +1359,57 @@ function codeBar() {
   const html = `<button class="codebar float" id="codebar" type="button" data-a="code" data-v="${esc(f.code)}" aria-label="Code kopieren"><span class="ms">key</span><span class="cl">Code</span><b class="pt">${esc(f.code)}</b><span class="cc">Antippen zum Kopieren</span><span class="ms">content_copy</span></button>`;
   if (old && old.dataset.v === f.code) { /* bleibt */ } else if (old) old.outerHTML = html; else $(".chead")?.insertAdjacentHTML("afterend", html);
   codeTimer = setTimeout(codeBar, Math.min(f.left + 200, 30000));
+}
+const codeIn = (t) => { const x = CODE_AFTER.exec(t || "") || CODE_BEFORE.exec(t || ""); return x ? x[1].trim() : ""; };
+// Dasselbe auf der Startseite: kam in einem Chat ein Code (gleiche Erkennung, gleiche 3 Minuten), steht er als Karte unter den
+// angepinnten Chats. Erkannt wird an der letzten Nachricht der Chatliste und gemerkt, damit er bleibt, auch wenn danach noch etwas kommt.
+// Immer nur der neueste Code; gibt es mehrere, schaltet „1/2“ weiter. ✕ blendet ihn aus.
+const LCODES = new Map(), LCODE_OFF = new Set();
+let lcodeI = 0, lcodeShown = "", lcodeTimer = 0;
+function listCodes() {
+  const now = Date.now();
+  for (const c of [...S.chats, ...PINS]) {
+    const l = c.last, t = l && Date.parse(l.at || c.at || "");
+    if (!l || l.mine || !l.text || isNaN(t) || now - t > CODE_MS || ownChat(c.id) || visOf(c) === "hidden") continue;
+    const code = codeIn(l.text), k = `${c.id}|${code}`;
+    if (code && !LCODES.has(k)) LCODES.set(k, { k, chat: c.id, code, at: t });
+  }
+  for (const [k, x] of LCODES) if (now - x.at > CODE_MS || LCODE_OFF.has(k)) LCODES.delete(k);
+  return [...LCODES.values()].sort((a, b) => b.at - a.at);
+}
+function codeCard() {
+  clearTimeout(lcodeTimer);
+  const all = listCodes();
+  if (!all.length) { lcodeShown = ""; return ""; }
+  const f = all[lcodeI % all.length], c = f.mail ? null : known(f.chat) || { id: f.chat, title: "", network: "" }, n = all.length, left = CODE_MS - (Date.now() - f.at);
+  const fresh = f.k !== lcodeShown; lcodeShown = f.k;
+  lcodeTimer = setTimeout(drawList, Math.min(left + 200, 60000));
+  return `<div class="lcode ${fresh ? "new" : ""}" data-a="lcode" data-v="${esc(f.code)}" role="button" tabindex="0" aria-label="Code ${esc(f.code)} kopieren">
+    ${f.mail ? `<span class="lcav lcmail" title="${esc(f.subject || "Mail")}"><span class="ms">mail</span></span>` : `<span class="lcav" data-a="lcopen" data-id="${esc(f.chat)}" title="Chat öffnen">${pickAv(c)}</span>`}
+    <span class="lctx"><span class="lcl">${f.mail ? `Mail · ${esc(clean(f.from || f.subject || ""))}` : `Code · ${esc(clean(c.title || ""))}`}</span><b class="lcv">${esc(f.code)}</b><span class="lch">Antippen zum Kopieren${n > 1 ? ` · <button type="button" class="lcn" data-a="lcnext">${lcodeI % n + 1}/${n}</button>` : ""}</span></span>
+    <span class="lccp"><svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="16" pathLength="100" style="animation-duration:${CODE_MS}ms;animation-delay:-${CODE_MS - left}ms"/></svg><span class="ms">content_copy</span></span>
+    <button type="button" class="lcx" data-a="lcoff" data-k="${esc(f.k)}" aria-label="Ausblenden"><span class="ms">close</span></button></div>`;
+}
+// Codes vom Server: Er prüft auch bei geschlossener App jede neue Chat-Nachricht (SMS, WhatsApp, …) und – eingeschaltet – jede neue Mail.
+// Funde kommen als Live-Ereignis „code“/„mailcode“ und beim Start/Zurückholen über /codes; sie landen in derselben Karte.
+function addCode(x) {
+  if (!x?.code) return;
+  if (x.chat) {   // gleicher Schlüssel wie die Erkennung in der Liste: kein doppelter Eintrag
+    const k = `${x.chat}|${x.code}`, c = known(x.chat);
+    if (!LCODES.has(k) && !LCODE_OFF.has(k) && !(c && visOf(c) === "hidden")) LCODES.set(k, { k, chat: x.chat, code: x.code, at: x.at || Date.now() });
+    return;
+  }
+  if (!x.id || !PREFS.mail_codes) return;
+  const k = `mail:${x.id}|${x.code}`;
+  if (!LCODES.has(k) && !LCODE_OFF.has(k)) LCODES.set(k, { k, mail: true, code: x.code, from: x.from || "", subject: x.subject || "", at: x.at || Date.now() });
+}
+async function loadCodes() {
+  try {
+    const items = (await api("/codes")).items || [];
+    for (const [k, x] of LCODES) if (x.mail) LCODES.delete(k);
+    for (const x of items) addCode(x);
+  } catch { /* nächstes Mal */ }
+  drawList();
 }
 async function jumpPin() {
   const pins = S.pins || []; if (!pins.length) return;
@@ -1559,9 +1619,11 @@ function seenRow(m) {
 }
 // Antworten wie in Beeper: über der Blase wer wem geantwortet hat, darunter die zitierte Nachricht gedimmt als kleine Blase,
 // an der Seite eine dünne Linie, die beides verbindet. Antippen springt zur Nachricht.
-function replyHead(m, net = null) {   // net: im gemeinsamen Verlauf die Farbe des Netzwerks dieser Nachricht
+function replyHead(m, net = null, adj = false) {   // net: im gemeinsamen Verlauf die Farbe des Netzwerks dieser Nachricht
   const dn = net !== null ? ` data-net="${net}"` : "";
   const q = S.msgs.find((x) => x.id === m.reply_to);
+  // Zitierte Nachricht steht direkt darüber: kein zweites Zitat, nur ein kurzer Bogen von ihr nach unten (wie in Beeper)
+  if (adj && q) return `<div class="rqrow adj ${q.mine ? "r" : "l"} ${m.mine ? "me" : "them"} ${cur()?.type === "group" && !q.mine ? "grp" : ""}"${dn} data-a="jump" data-id="${esc(m.reply_to)}" aria-label="Antwort auf die Nachricht darüber"><span class="rqline"></span></div>`;
   const f = q && !q.deleted && q.files[0];
   const th = !q?.text && f && !f.sticker && f.src && (f.kind === "image" || f.kind === "video")
     ? (f.kind === "image" || f.poster ? `<img class="rq-th" loading="lazy" alt="" src="${mediaUrl(f.kind === "image" ? f : { src: f.poster })}">`
@@ -1684,7 +1746,7 @@ function sysIcon(t) {
     : /\b(joined|added|invited)\b|beigetreten|hinzugefügt|eingeladen/.test(t) ? "person_add" : /\bcall\b|anruf/.test(t) ? "call"
     : /\b(name|photo|picture|icon|description|avatar)\b|bild|beschreibung/.test(t) ? "edit" : /encrypt|disappearing|security|verschlüssel|sicher/.test(t) ? "lock" : "info";
 }
-function bubble(m, tail = true, stack = null, head = true) {
+function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rmode: "adj" = Zitierte steht direkt darüber, "cont" = wie die Nachricht davor
   if (isSys(m)) return `<div class="sysrow" id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="ms" aria-hidden="true">${sysIcon(m.text)}</span><span>${esc(m.text)}</span></div>`;
   if (m.typing) return `<div class="bw" id="m-typing" data-id="typing"><div class="bcol"><div class="b typing" aria-label="Ida schreibt"><span class="dots"><i></i><i></i><i></i></span></div></div></div>`;
   // Geteilter Beitrag: nur der Link als Text und genau ein Bild (sein Vorschaubild) → eine Karte statt Bild + Link + zweitem Bild
@@ -1733,7 +1795,8 @@ function bubble(m, tail = true, stack = null, head = true) {
   const face = cur()?.type === "group" && !m.mine ? (tail ? avatar(clean(m.sender), cid(m), m.sender_id) : '<span class="av gap"></span>') : "";
   const prog = m.pendingFile ? `<div class="prog"><i style="width:${Math.round((m.progress || 0) * 100)}%"></i></div>` : "";
   const mc = cur()?.merged, net = mc ? netKey((mc.find((x) => x.id === (m.chat || target())) || {}).network) : null;
-  return `${name}${m.reply_to && !m.deleted ? replyHead(m, net) : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${m.reply_to && !m.deleted ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""}">${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${undoBtn(m)}${more}</div><span class="st">${m.at && !m.pending ? fmtTime.format(new Date(m.at)) : ""}</span></div>`;
+  const rh = m.reply_to && !m.deleted && rmode !== "cont";
+  return `${name}${rh ? replyHead(m, net, rmode === "adj") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""}">${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, split || visual)}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? fmtTime.format(new Date(m.at)) : ""}</span></div>`;
 }
 const NETS = [["ida", "ida"], ["untis", "untis"], ["snapchat", "snapchat"], ["instagram", "instagram"], ["whatsapp", "whatsapp"], ["signal", "signal"], ["telegram", "telegram"], ["discord", "discord"],
   ["messenger", "messenger"], ["facebook", "messenger"], ["gmessages", "gmessages"], ["google messages", "gmessages"], ["googlechat", "googlechat"], ["google chat", "googlechat"],
@@ -1785,7 +1848,9 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
     const n = L[j + 1];   // Bild nur an der letzten Nachricht einer Folge vom selben Absender (wie in Beeper)
     const p = L[i - 1];   // Name nur an der ersten Nachricht einer Folge vom selben Absender
     const lm = L.slice(i, j + 1).some((x) => x.id === lastMine);
-    html += bubble(m, !n || isSys(n) || n.mine || n.sender_id !== m.sender_id || (n.at && dayKey(n.at) !== k), files, !p || isSys(p) || p.mine || p.sender_id !== m.sender_id || (p.at && dayKey(p.at) !== k));
+    // Antworten: mehrere hintereinander auf dieselbe Nachricht zeigen das Zitat nur einmal; steht die zitierte direkt darüber, gar nicht
+    const rmode = !m.reply_to || m.deleted || !p || isSys(p) ? "" : p.reply_to === m.reply_to && !p.deleted && p.mine === m.mine && p.sender_id === m.sender_id ? "cont" : p.id === m.reply_to ? "adj" : "";
+    html += bubble(m, !n || isSys(n) || n.mine || n.sender_id !== m.sender_id || (n.at && dayKey(n.at) !== k), files, !p || isSys(p) || p.mine || p.sender_id !== m.sender_id || (p.at && dayKey(p.at) !== k), rmode);
     if (lm) html += seenRow(L.find((x) => x.id === lastMine));
     i = j;
   }
@@ -2678,7 +2743,11 @@ function hold(tmp, chatId, after, onUndo) {   // → Promise: true = jetzt sende
   });
 }
 function unhold(tmp) { const i = OUTBOX.indexOf(tmp); if (i >= 0) OUTBOX.splice(i, 1); }
-const undoBtn = (m) => m.abort ? `<button class="undo" data-a="undo" data-id="${esc(m.id)}"><span class="ms">undo</span>Rückgängig<i style="animation-delay:-${Math.min(HOLD, Date.now() - (m.holdAt || 0))}ms"></i></button>` : "";
+// Solange man zurückholen kann: Textblase ist erst nur ein Umriss und füllt sich von rechts nach links mit ihrer Farbe (HOLD ms); links daneben ein ✕
+// mit ablaufendem Ring. ✕ oder die Blase antippen holt sie zurück (Text wieder ins Eingabefeld).
+const holdT = (m) => Math.min(HOLD, Date.now() - (m.holdAt || 0));
+const holdB = (m, media) => m.abort && !media ? "hold" : "";
+const undoBtn = (m) => m.abort ? `<button class="undo" data-a="undo" data-id="${esc(m.id)}" aria-label="Zurückholen" title="Zurückholen"><span class="ms">close</span><svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="16" pathLength="100" style="animation-delay:-${holdT(m)}ms"/></svg></button>` : "";
 function sendMode() {   // leeres Feld: Mikrofon (wie in Beeper), sonst Senden
   const b = $("#sendBtn"), ta = $("#txt"); if (!b || !ta) return;
   const txt = !!ta.value.trim() || ownChat(S.id);   // Ida: immer Senden (keine Sprachnachrichten)
@@ -3168,6 +3237,7 @@ function live(on) {
   es.onmessage = (e) => {
     let d = {};
     try { d = JSON.parse(e.data); } catch { return; }
+    if (d.type === "code" || d.type === "mailcode") { addCode(d); drawList(); return; }   // Bestätigungscode in einer neuen Nachricht/Mail
     if (d.type === "merges") { loadMerges(); return; }   // Beeper-Sammelchat wurde als Gruppe übernommen
     if (d.type === "sched") { loadSched(); setTimeout(() => { if (S.id) loadMsgs({ quiet: true }); }, 500); return; }   // Geplantes wurde gesendet/geändert
     const gid = d.id && (grpOf(d.id)?.id || d.id);
@@ -3190,7 +3260,7 @@ document.addEventListener("visibilitychange", () => {
   poll(!document.hidden);
   if (document.hidden) { flushDrafts(); return live(false); }
   loadChats({ quiet: true }); if (S.id) { loadMsgs({ quiet: true }); clearNotes(S.id); }
-  loadMutes(); loadOrg(); loadSched(); loadDrafts(); loadBm(); live(true); checkVersion();
+  loadMutes(); loadOrg(); loadSched(); loadDrafts(); loadBm(); loadCodes(); live(true); checkVersion();
 });
 // Nach einem Update: ein offener Tab hätte sonst noch den alten Code im Speicher. Beim Zurückholen (höchstens einmal pro Minute)
 // kurz die Version abfragen und neu laden, wenn sie sich geändert hat und gerade nichts getippt wird.
@@ -3302,7 +3372,9 @@ function morphHtml(el, html) {
   if (el._html === html) return;   // nichts Neues
   el._html = html;
   const t = document.createElement("template"); t.innerHTML = html;
+  const box = el.querySelector(".ibody"), y = box?.scrollTop;   // Stelle halten: nie nach oben springen, auch wenn sich Zeilen ändern
   morphKids(el, t.content);
+  const nb = el.querySelector(".ibody"); if (nb && y != null && nb.scrollTop !== y) nb.scrollTop = y;
 }
 function morphKids(a, b) {
   const an = [...a.childNodes], bn = [...b.childNodes];
@@ -3345,6 +3417,9 @@ function redrawSett() {
       ${row("graphic_eq", "Umwandeln mit", PREFS.stt_cf ? `Cloudflare – ${esc(cfName(PREFS.stt_cf))}` : PREFS.stt_local ? `Lokal – ${esc(sttLocal())}` : "Beeper – die Umwandlung von Beeper Desktop", 'data-s="sttengine"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
       ${row("bolt", "Automatisch umwandeln", PREFS.stt_auto ? "An – neue Sprachnachrichten werden von selbst umgewandelt, auch wenn die App zu ist" : "Aus – erst, wenn du auf das Text-Symbol an der Sprachnachricht tippst", 'data-s="sttauto"', `<span class="sw${PREFS.stt_auto ? " on" : ""}" aria-hidden="true"></span>`)}
       <p class="ihint">Jeder Text wird nur einmal umgewandelt und dann auf dem Server gespeichert${STT.saved ? ` (bisher ${STT.saved})` : ""} – er bleibt bei Updates erhalten und steht auf allen Geräten. Automatisch gilt für neue Sprachnachrichten anderer, die nach dem Einschalten kommen (bis 10 Minuten Länge); ältere wandelst du per Antippen um. Lokal läuft auf dem Prozessor und braucht für eine Nachricht einen Moment. Gilt auf allen Geräten.</p></div>
+    <div class="icard"><small>Bestätigungscodes</small>
+      ${row("mail", "Codes aus Mails", !PREFS.mail_ok ? "Nicht verfügbar – der Mail-Dienst ist nicht eingerichtet (MAIL_URL)" : PREFS.mail_codes ? "An – neue Mails werden nach Codes durchsucht und oben auf der Startseite gezeigt" : "Aus – nur Codes aus Chats erscheinen oben", 'data-s="mailcodes"', `<span class="sw${PREFS.mail_codes ? " on" : ""}" aria-hidden="true"></span>`)}
+      <p class="ihint">Kommt ein Code per Chat (auch SMS) oder Mail, steht er 3 Minuten oben auf der Startseite zum Kopieren – der Server prüft das auch, wenn die App zu ist. Der Server prüft jede neue Mail, auch wenn die App zu ist, mit derselben einfachen Regel wie im Chat (keine KI). Gilt auf allen Geräten.</p></div>
     <div class="icard"><small>Snapchat</small>
       ${row("photo_camera", "Snaps nicht als neue Nachricht", PREFS.snaps_quiet ? "An – nur Textnachrichten melden sich und schieben den Chat nach oben" : "Aus – jeder Snap zählt wie eine Nachricht", 'data-s="snaps"', `<span class="sw${PREFS.snaps_quiet ? " on" : ""}" aria-hidden="true"></span>`)}
       ${row("movie", "Video-Stücke zusammenfügen", PREFS.snap_join ? "An – Snapchat teilt lange Videos in Stücke, hier werden sie ein Video" : "Aus – jedes Stück steht einzeln da", 'data-s="snapjoin"', `<span class="sw${PREFS.snap_join ? " on" : ""}" aria-hidden="true"></span>`)}
@@ -3389,6 +3464,7 @@ document.addEventListener("click", (e) => {
   if (a === "push") return PUSH === "on" ? pushOff() : pushOn();
   if (a === "test") return pushTest();
   if (a === "snaps") return setPref("snaps_quiet", !PREFS.snaps_quiet);
+  if (a === "mailcodes") { if (!PREFS.mail_ok) return toast("Der Mail-Dienst ist nicht eingerichtet (MAIL_URL)"); return setPref("mail_codes", !PREFS.mail_codes).then(loadCodes); }
   if (a === "fcmfile") return fcmUpload(t.dataset.k);
   if (a === "fcmdel") return fcmRemove();
   if (a === "snapjoin") return setPref("snap_join", !PREFS.snap_join);
@@ -3508,11 +3584,14 @@ async function untisOff() {
   catch (e) { toast(`Ging nicht: ${e.message}`); }
 }
 async function loadPrefs() {
+  try { await loadPrefs0(); } finally { loadCodes(); }
+}
+async function loadPrefs0() {
   try { const was = [PREFS.snap_join, PREFS.stt_auto]; PREFS = { ...PREFS, ...(await api("/prefs")) }; redrawSett(); if ((was[0] !== PREFS.snap_join || was[1] !== PREFS.stt_auto) && $("#msgs") && S.msgs.length) drawMsgs(); } catch { /* bleibt */ }
 }
 async function setPrefs(obj) {   // mehrere auf einmal (z. B. Umwandeln mit: Cloudflare-Modell und lokal aus)
   const was = PREFS; PREFS = { ...PREFS, ...obj }; redrawSett();
-  try { PREFS = { ...PREFS, ...(await api("/prefs", { method: "PUT", body: JSON.stringify(obj) })) }; }
+  try { PREFS = { ...PREFS, ...(await api("/prefs", { method: "PUT", body: JSON.stringify(obj) })) }; }   // redrawSett danach ändert nur, was der Dienst anders sieht
   catch (e) { PREFS = was; toast(`Ging nicht: ${e.message}`); }
   redrawSett();
 }
@@ -3621,8 +3700,9 @@ async function orgCall(path, body, method = "PUT") {
 function sheetPick(items, now, done) {   // kleines Auswahl-Blatt: [[Wert, Symbol, Titel, Hinweis], …]
   closeMenu();
   const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
-  d.innerHTML = `<div class="ctx-back"></div><div class="sheet">${items.map(([k, ic, t, sm]) =>
-    `<button data-v="${esc(k)}"${k === now ? ' class="on"' : ""}><span class="ms">${k === now ? "check" : ic}</span>${esc(t)}${sm ? `<small>${esc(sm)}</small>` : ""}</button>`).join("")}</div>`;
+  // Symbol links, Titel und Erklärung untereinander, das Gewählte grün hinterlegt mit Häkchen rechts
+  d.innerHTML = `<div class="ctx-back"></div><div class="sheet picksheet">${items.map(([k, ic, t, sm]) =>
+    `<button data-v="${esc(k)}"${k === now ? ' class="on" aria-current="true"' : ""}><span class="ms">${ic}</span><span class="pk-t"><b>${esc(t)}</b>${sm ? `<small>${esc(sm)}</small>` : ""}</span>${k === now ? '<span class="ms pk-ok">check</span>' : ""}</button>`).join("")}</div>`;
   d.addEventListener("click", (e) => { const v = e.target.closest("[data-v]")?.dataset.v; closeMenu(); if (v !== undefined && v !== now) done(v); });
   document.body.append(d);
 }

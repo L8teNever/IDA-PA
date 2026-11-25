@@ -75,7 +75,7 @@ button { cursor: pointer; font: inherit; }
 .b .who { display: block; font-size: 12px; color: var(--accent); margin-bottom: 2px; white-space: normal; }
 .b .tm { display: block; font-size: 11px; color: var(--muted); text-align: right; margin-top: 2px; white-space: normal; }
 .b.me .tm { color: inherit; opacity: .6; }
-.b.pending { opacity: .55; }
+.b.pending { opacity: .8; }   /* nach dem Zurückholen-Fenster: fast voll, damit es nach dem Füllen nicht flackert */
 .b .gone { display: flex; align-items: center; gap: 6px; opacity: .6; font-style: italic; font-size: 14px; white-space: normal; }
 .b .gone .ms { font-size: 16px; }
 .b .tm .edtog { all: unset; cursor: pointer; text-decoration: underline dotted; }
@@ -675,6 +675,17 @@ body.kb .dock .recbar { margin-bottom: 8px; }
 .rqrow.me .rqline { right: 8px; border-left: 0; border-bottom: 0; border-top-right-radius: 14px; }
 .rqrow.me.l .rqline { width: 30px; }
 .bw.isrep { margin-top: 0; }
+/* Zitierte Nachricht direkt darüber: nur ein kurzer Bogen unter ihr, der zur Antwort hin abbiegt (kein doppeltes Zitat) */
+.rqrow.adj { height: 16px; margin-top: 0; padding: 0; }
+.rqrow.adj .rqline { top: -2px; bottom: 2px; width: 16px; }
+.rqrow.adj.l .rqline { left: 14px; right: auto; border: 0; border-left: 2px solid; border-bottom: 2px solid; border-color: inherit; border-radius: 0 0 0 10px; }
+.rqrow.adj.l.grp .rqline { left: 48px; }
+.rqrow.adj.r .rqline { right: 14px; left: auto; border: 0; border-right: 2px solid; border-bottom: 2px solid; border-color: inherit; border-radius: 0 0 10px 0; }
+.rqrow.adj .rqline { border-color: color-mix(in srgb, var(--on-surface) 28%, transparent); }
+/* Antwort-Pfeil (nur mit Maus) nimmt keinen Platz weg: Blasen, Zitate und Bögen stehen bündig am Rand */
+.bw > .rep { position: absolute; top: 50%; translate: 0 -50%; }
+.bw:not(.me) > .rep { left: 100%; margin-left: 4px; }
+.bw.me > .rep { right: 100%; margin-right: 4px; }
 [data-net]:not([data-net=""]) .rqrow .rq-b, .rqrow[data-net]:not([data-net=""]) .rq-b { border-color: var(--acc); color: var(--acc); }
 .rqrow[data-net]:not([data-net=""]):active .rq-b, .rqrow[data-net]:not([data-net=""]):hover .rq-b { background: color-mix(in srgb, var(--acc) 12%, transparent); }
 /* zitiertes Bild/Video: kleines Vorschaubild statt "📷 Foto" / "🎬 Video" */
@@ -780,6 +791,16 @@ html, body { max-width: 100%; }
 .rsub .mute { flex: none; font-size: 15px; color: var(--muted); margin-left: auto; }
 .rsub .mute + .pin, .rsub .mute + .cnt { margin-left: 0; }
 .sheet button small { margin-left: auto; padding-left: 12px; font-size: 13px; color: var(--muted); text-align: right; }
+/* Auswahl-Blatt (sheetPick): Titel und Erklärung untereinander, linksbündig, umbrechend; lange Listen scrollen im Blatt */
+.sheet.picksheet { display: flex; flex-direction: column; gap: 2px; max-height: min(80dvh, 640px); overflow-y: auto; overscroll-behavior: contain; }
+.sheet.picksheet button { height: auto; min-height: 56px; padding: 10px 14px; gap: 14px; text-align: left; flex: none; transition: background-color .15s; }
+.sheet.picksheet button > .ms:first-child { flex: none; width: 26px; font-size: 24px; color: var(--muted); }
+.sheet.picksheet .pk-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sheet.picksheet .pk-t b { font-weight: 500; font-size: 16px; line-height: 1.3; overflow-wrap: anywhere; }
+.sheet.picksheet .pk-t small { margin: 0; padding: 0; text-align: left; font-size: 13px; line-height: 1.35; color: var(--muted); white-space: normal; }
+.sheet.picksheet button.on { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.sheet.picksheet button.on > .ms:first-child { color: var(--accent); }
+.sheet.picksheet .pk-ok { flex: none; font-size: 22px; color: var(--accent); }
 /* Erwähnungen: @Name farbig, an dich gerichtet zusätzlich hinterlegt; Blase mit Erwähnung von dir bekommt einen Rand */
 .ment { font-weight: 600; color: var(--accent); }
 .b.me .ment { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
@@ -883,6 +904,31 @@ body.setts .ldock { display: none; }
 .ptile .pav .cnt { position: absolute; top: 0; right: 0; margin: 0; box-shadow: 0 0 0 3px var(--surface, #000); }
 .ptile .pname { max-width: 100%; display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 13px; color: var(--muted); }
 .ptile .pname > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Code-Karte auf der Startseite (unter den angepinnten Chats): Bestätigungscode groß, Antippen kopiert, der Ring zeigt die restliche Zeit */
+.lcode { position: relative; margin: 2px 10px 8px; padding: 12px 44px 12px 12px; border-radius: 24px; background: var(--container); color: var(--on-container); display: flex; align-items: center; gap: 12px;
+  cursor: pointer; -webkit-tap-highlight-color: transparent; user-select: none; transition: transform .12s var(--ease-out, ease), opacity .25s; }
+.lcode.new { animation: lcin .35s cubic-bezier(.2,.9,.3,1); }
+@keyframes lcin { from { opacity: 0; transform: translateY(-12px) scale(.97); } }
+.lcode:active { transform: scale(.98); }
+.lcode.gone { opacity: 0; transform: translateY(-8px) scale(.97); }
+.lcode .lcav { flex: none; width: 44px; height: 44px; position: relative; }
+.lcode .lcav .av, .lcode .lcav .avw { width: 100%; height: 100%; }
+.lcode .lcmail { border-radius: 50%; background: color-mix(in srgb, var(--on-container) 14%, transparent); color: var(--on-container); display: grid; place-items: center; }
+.lcode .lcmail .ms { font-size: 22px; }
+.lcode .lcav .nbadge { box-shadow: 0 0 0 2px var(--container); }
+.lcode .lctx { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.lcode .lcl { font-size: 12px; opacity: .8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lcode .lcv { font-size: 24px; line-height: 1.2; font-weight: 700; letter-spacing: .12em; font-variant-numeric: tabular-nums; color: var(--on-surface); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lcode .lch { font-size: 11px; opacity: .7; display: flex; align-items: center; gap: 4px; }
+.lcode .lcn { border: 0; background: color-mix(in srgb, var(--on-container) 16%, transparent); color: inherit; font: inherit; font-weight: 600; padding: 1px 8px; border-radius: 9px; cursor: pointer; }
+.lcode .lccp { flex: none; position: relative; width: 44px; height: 44px; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; transition: background-color .2s; }
+.lcode .lccp svg { position: absolute; inset: -5px; width: 54px; height: 54px; transform: rotate(-90deg); pointer-events: none; }
+.lcode .lccp circle { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 100; animation: lcring linear forwards; }
+@keyframes lcring { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 100; } }
+.lcode.ok .lccp { background: var(--on-container); }
+.lcode .lcx { position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; border: 0; border-radius: 50%; background: none; color: inherit; opacity: .6; display: grid; place-items: center; cursor: pointer; }
+.lcode .lcx .ms { font-size: 18px; }
+@media (prefers-reduced-motion: reduce) { .lcode.new { animation: none; } .lcode .lccp circle { animation: none; } }
 .ptile .pname .ms { font-size: 15px; flex: none; }
 .ptile.unread .pname { color: var(--on-surface); font-weight: 600; }
 
@@ -1124,13 +1170,21 @@ button.snapph { padding: 0; border: 0; background: none; font: inherit; font-wei
 }
 
 /* Senden mit Rückgängig: Knopf unter der wartenden Nachricht, der Strich läuft die Wartezeit (3 s) ab */
-.undo { position: relative; overflow: hidden; display: inline-flex; align-items: center; gap: 6px; height: 30px; margin-top: 4px; padding: 0 12px 0 10px; border: 0; border-radius: 15px;
-  background: var(--surface-high); color: var(--accent); font-size: 13px; font-weight: 600; }
-.undo .ms { font-size: 18px; }
+/* Zurückholen vor dem Senden: runder ✕-Knopf links neben der Blase, der Ring läuft in HOLD (3 s) ab */
+.undo { position: relative; flex: none; align-self: flex-end; width: 32px; height: 32px; margin: 0 4px 2px 0; border: 0; border-radius: 50%; background: var(--surface-high); color: var(--on-surface);
+  display: grid; place-items: center; cursor: pointer; animation: undoIn .2s ease-out; }
+@keyframes undoIn { from { opacity: 0; transform: scale(.6); } }
+.undo .ms { font-size: 17px; }
 .undo:hover { background: var(--surface-highest); }
-.undo i { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent); transform-origin: left; animation: undoT 3s linear forwards; }
-@keyframes undoT { from { transform: scaleX(1); } to { transform: scaleX(0); } }
-@media (prefers-reduced-motion: reduce) { .undo i { animation: none; opacity: .4; } }
+.undo svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); pointer-events: none; }
+.undo circle { fill: none; stroke: var(--accent); stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 100; animation: undoRing 3s linear forwards; }
+@keyframes undoRing { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 100; } }
+/* Die wartende Textblase: Umriss in Netzwerkfarbe, Farbe läuft von rechts nach links hinein; antippen holt sie zurück */
+.b.me.hold { background: transparent !important; color: var(--on-surface) !important; box-shadow: inset 0 0 0 1.5px var(--nc, var(--accent)); opacity: 1; cursor: pointer; isolation: isolate; overflow: hidden; }
+.b.me.hold::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--nb, var(--container)); opacity: .9; transform-origin: right; transform: scaleX(0);
+  animation: holdFill 3s linear forwards; animation-delay: var(--hd, 0ms); }
+@keyframes holdFill { to { transform: scaleX(1); } }
+@media (prefers-reduced-motion: reduce) { .undo circle, .b.me.hold::before { animation: none; } .b.me.hold::before { transform: none; opacity: .4; } }
 
 /* KI-Knopf im Eingabefeld (rechts, vor Senden) und das Blatt „Mit KI umschreiben“ */
 .composer .aibtn { flex: none; width: 40px; height: 40px; margin: 4px 4px 4px 0; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--accent); display: grid; place-items: center; cursor: pointer; }

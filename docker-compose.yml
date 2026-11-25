@@ -148,11 +148,13 @@ services:
     environment:
       BEEPER_MCP_URL: ${BEEPER_MCP_URL:-}
       BEEPER_MCP_TOKEN: ${BEEPER_MCP_TOKEN:-}
+      BEEPER_SSH: ${BEEPER_SSH:-}   # ssh://Benutzer:Passwort@Host:Port des Windows-Rechners mit Beeper Desktop: Snap-Bilder aus dessen Datenbank; leer = aus
       CHATS_PUBLIC_URL: ${CHATS_PUBLIC_URL:-}
       IDA_PUBLIC_URL: ${IDA_PUBLIC_URL:-}         # Link „IDA“ beim Chat mit Ida
       ANDROID_PACKAGE: ${CHATS_ANDROID_PACKAGE:-}  # Paketname der Android-App (wie die GitHub-Variable ANDROID_PACKAGE)
       VOICE_PUBLIC_URL: ${VOICE_PUBLIC_URL:-}   # Mikrofon-Knopf in der Leiste unten: öffnet die Live-App (Stella) und startet das Gespräch
       KORREKTUR_URL: ${KORREKTUR_URL:-http://korrektur:8000}   # leer = keine Korrekturvorschläge
+      MAIL_URL: ${CHATS_MAIL_URL:-http://mail:8000}            # Codes aus Mails (Einstellungen → Bestätigungscodes); leer = aus
       WHISPER_URL: ${WHISPER_URL:-http://whisper:8000}         # lokale Umwandlung von Sprachnachrichten (Dienst whisper); leer = nur Beeper
       IDA_URL: ${CHATS_IDA_URL:-http://app:8000}   # Tippfehler per Claude Haiku (Einstellungen → Tippfehler in IDA); leer = nur das lokale T5-Modell
     volumes:

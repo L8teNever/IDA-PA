@@ -669,17 +669,23 @@ _older: dict[tuple[str, str], tuple[float, dict]] = {}
 async def fetch_messages(chat_id: str, cursor: str, direction: str) -> dict:
     """Erst die REST-API von Beeper (JSON, ~100 ms), sonst über MCP (gleiche Daten, langsamer)."""
     params = {"cursor": cursor, "direction": direction} if cursor else {}
+    d = None
     try:
         r = await rest_get(f"/v1/chats/{quote(chat_id, safe='')}/messages", **params)
-        if r.status_code == 200 and isinstance((d := r.json()), dict) and "items" in d:
-            return d
+        if r.status_code == 200 and isinstance((x := r.json()), dict) and "items" in x:
+            d = x
     except (HTTPException, ValueError):
         pass
-    args = {"chatID": chat_id, **params}
-    try:
-        return json.loads(await call(beeper().text, "list_messages", args))
-    except ValueError as e:
-        raise HTTPException(502, "Beeper: unerwartete Antwort") from e
+    if d is None:
+        args = {"chatID": chat_id, **params}
+        try:
+            d = json.loads(await call(beeper().text, "list_messages", args))
+        except ValueError as e:
+            raise HTTPException(502, "Beeper: unerwartete Antwort") from e
+    if isinstance(d, dict) and isinstance(d.get("items"), list):
+        from . import snapdb   # Snaps zum einmal Ansehen: Beeper liefert sie ohne Anhang – Bild aus Beepers Datenbank (BEEPER_SSH)
+        await snapdb.fill(d["items"])
+    return d
 
 
 def shape_messages(d: dict, chat_id: str = "") -> dict:
