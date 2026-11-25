@@ -63,7 +63,12 @@ function pushView(state, title, path) {
   if (history.state?.ctx) { const { ctx, ...rest } = state || {}; history.replaceState(rest, title, path); }
   else history.pushState(state, title, path);
 }
-const urlFor = (id) => BASE + (id ? `chat/${encodeURIComponent(id)}` : "");
+const urlFor = (id) => BASE + (id ? `chat/${encodeURIComponent(id)}` : S.f && S.f !== "all" ? `filter/${encodeURIComponent(S.f)}` : "");   // Übersicht: mit gesetztem Filter dessen Adresse
+// Listen-Filter (Ungelesen, Archiv, Listen …) hat eine eigene Adresse (…/filter/<Filter>): Zurück führt zum vorigen Filter
+const readFilter = () => { const m = /^filter\/([^/]+)/.exec(location.pathname.slice(BASE.length)); return m ? decodeURIComponent(m[1]) : "all"; };
+const onListUrl = () => /^(filter\/[^/]+)?\/?(menue)?$/.test(location.pathname.slice(BASE.length));   // Übersicht (ohne Suche/Einstellungen/Chat)
+// Plus-Menü (Galerie, Kamera, Dateien, Sticker) offen: …/chat/<id>/anhang – Zurück schließt es
+const readAtt = () => /^chat\/[^/]+\/anhang(?:\/|$)/.test(location.pathname.slice(BASE.length));
 function readUrl() {
   const m = /^chat\/([^/]+)/.exec(location.pathname.slice(BASE.length));
   return m ? decodeURIComponent(m[1]) : null;
@@ -82,7 +87,10 @@ function back() {
   if (history.state?.fromList) history.back();   // davor liegt die Übersicht
   else go(null, false);
 }
+S.f = readFilter();   // per Link oder Neuladen mit Filter geöffnet
 window.addEventListener("popstate", () => {
+  if ($("#attpanel") && !readAtt()) closeAtt(true);           // Zurück-Taste schließt das Plus-Menü
+  if (onListUrl() && readFilter() !== S.f) setFilter(readFilter(), false);   // … und springt zum vorigen Filter
   if ($("#ctx") && !readMenu()) closeMenu();                 // Zurück-Taste schließt das offene Menü
   else if (!$("#ctx") && readMenu()) history.replaceState(history.state, "", menuBase());   // Menü-Adresse ohne Menü (Vorwärts)
   if (OV && !readOv()) { const c = OV; OV = null; c(); }   // Zurück-Taste schließt Bild/Video
@@ -113,6 +121,7 @@ function ovClosed() {   // über den eigenen Knopf, Wischen oder Esc geschlossen
   if (history.state?.ov) history.back(); else history.replaceState(history.state, "", ovBase());
 }
 function openFromUrl() {
+  if (readAtt() && !$("#attpanel")) return history.replaceState(history.state, "", urlFor(readUrl()));   // Plus-Menü-Adresse ohne Menü (Neuladen)
   const m = /^chat\/[^/]+\/(foto|video|bild|album|info|suche|loeschen)(?:\/([^/]+))?(?:\/(\d+))?/.exec(location.pathname.slice(BASE.length));
   if (!m && readOv()) return history.replaceState(history.state, "", ovBase());
   if (!m || !S.id) return;
@@ -133,7 +142,7 @@ function openFromUrl() {
 const VT_OK = !!document.startViewTransition, VT_PHONE = matchMedia("(max-width: 860px)"), VT_CALM = matchMedia("(prefers-reduced-motion: reduce)");
 let vtReady = false;   // erst nach dem ersten Aufbau: beim Laden der Seite gibt es keinen Übergang
 function route() {
-  const to = readUrl(), from = S.id, plain = /^(chat\/[^/]+)?$/.test(location.pathname.slice(BASE.length));
+  const to = readUrl(), from = S.id, plain = /^(chat\/[^/]+|filter\/[^/]+)?$/.test(location.pathname.slice(BASE.length));
   if (!vtReady || !VT_OK || !VT_PHONE.matches || VT_CALM.matches || !plain || !!to === document.body.classList.contains("reading") || $("#ctx") || $("#sett") || $("#info")) { vtReady = true; document.documentElement.classList.remove("vt"); return routeNow(); }
   const mark = (id) => {   // genau ein Profilbild in der Liste trägt den Namen: das des Chats, der auf- oder zugeht
     document.querySelectorAll("#list .vt-av").forEach((x) => x.classList.remove("vt-av"));
@@ -233,9 +242,10 @@ function prefetchOlder() {
 let listSeq = 0;
 // keep: stilles Auffrischen (live) lässt schon nachgeladene ältere Chats stehen, statt die Liste wieder auf die erste Seite zu kürzen
 let moreBusy = false;
-async function loadChats({ more = false, quiet = false, keep = quiet } = {}) {
+async function loadChats({ more = false, quiet = false, keep = quiet, merge = false } = {}) {
   if (more) { if (moreBusy || !S.next) return; moreBusy = true; }
   const seq = ++listSeq;
+  merge ||= !more && !S.q && S.f === "unread" && !!S.full;   // in „Ungelesen“ auf der vollen Liste: auch Auffrischungen nur einmischen
   if (!more && !quiet && !S.chats.length) $("#list").innerHTML = '<div class="skel"></div>'.repeat(7);
   try {
     const p = new URLSearchParams({ q: S.q, unread: S.f === "unread" && !S.q, inbox: S.f === "archive" ? "archive" : "primary" });
@@ -255,9 +265,13 @@ async function loadChats({ more = false, quiet = false, keep = quiet } = {}) {
     let tidy = false; for (const c of d.items) if (!c.unread && c.id in seen) { delete seen[c.id]; tidy = true; }   // Beeper sieht es jetzt auch so
     if (tidy) saveSeen();
     dirAdd(d.items);
-    if (more) { S.chats = S.chats.concat(d.items.filter((c) => !had.has(c.id))); S.next = d.next; S.paged = true; }
+    if (merge) {   // Ungelesene einmischen; ist die Antwort vollständig, sind alle anderen gelesen
+      const byId = new Map(d.items.map((c) => [c.id, c]));
+      S.chats = S.chats.map((c) => byId.get(c.id) || (!d.next && c.unread ? { ...c, unread: 0 } : c)).concat(d.items.filter((c) => !had.has(c.id)));
+    }
+    else if (more) { S.chats = S.chats.concat(d.items.filter((c) => !had.has(c.id))); S.next = d.next; S.paged = true; }
     else if (keep && S.paged) S.chats = d.items.concat(S.chats.filter((c) => !got.has(c.id)));   // ältere Seiten bleiben, S.next auch
-    else { S.chats = d.items; S.next = d.next; S.paged = false; }
+    else { S.chats = d.items; S.next = d.next; S.paged = false; S.full = !(S.f === "unread" && !S.q) && S.f !== "archive" && !S.q; }
     drawList(); cacheList();
     if (!more && !S.q) { loadIda(); loadUntis(); prefetchFresh(d.items); }
     if (more) {   // die neu dazugekommenen Zeilen tauchen nacheinander auf
@@ -1155,13 +1169,17 @@ $("#list").addEventListener("click", (e) => {
 const FILTERS = [["all", "forum", "Alle"], ["unread", "mark_chat_unread", "Ungelesen"], ["hidden", "visibility_off", "Ausgeblendet"], ["archive", "archive", "Archiv"]];
 const filters = () => [...FILTERS, ...ORG.labels.map((l) => [`l:${l.id}`, "label", l.name])];
 function fbtnState() { const b = $("#fbtn"), f = filters().find((x) => x[0] === S.f); b.classList.toggle("on", S.f !== "all"); b.setAttribute("aria-label", `Filter: ${f ? f[2] : "Alle"}`); }
-function setFilter(f) {
+function setFilter(f, push = true) {
   if (f === S.f) return;
+  if (push && onListUrl()) pushView({ ...(history.state || {}), filt: true }, "", f === "all" ? BASE : `${BASE}filter/${encodeURIComponent(f)}`);
   // Listen und „Ausgeblendet“ brauchen dieselbe Liste wie „Alle“ – dann nicht neu laden, nur anders filtern
-  const same = (x) => x === "all" || x === "hidden" || x.startsWith("l:");
+  // „Ungelesen“ ebenso: die Zahlen stehen schon in der geladenen Liste, also sofort filtern; im Hintergrund holt der Dienst ungelesene Chats
+  // dazu, die weiter unten (nicht geladen) liegen, und mischt sie ein – die volle Liste bleibt dabei erhalten (S.full)
+  const same = (x) => x === "all" || x === "hidden" || x.startsWith("l:") || (x === "unread" && S.full);
   const reuse = same(f) && same(S.f) && S.chats.length;
   S.f = f; fbtnState();
-  if (reuse) { drawList(); listIn(); $("#list").scrollTop = 0; } else { S.chats = []; loadChats(); }
+  if (reuse) { drawList(); listIn(); $("#list").scrollTop = 0; if (f === "unread") loadChats({ quiet: true, merge: true }); }
+  else { S.chats = []; loadChats(); }
 }
 $("#fbtn").onclick = (e) => {
   e.preventDefault(); closeMenu();
@@ -1196,7 +1214,7 @@ function showLsrch(on) {
   if ($("#q").value || S.q) { $("#q").value = ""; restoreList(); }
 }
 $("#sbtn").onclick = () => { if (!readLsrch()) pushView({ lsrch: true }, "", `${BASE}suche`); showLsrch(true); };
-$("#qback").onclick = () => { if (history.state?.lsrch) history.back(); else { history.replaceState(null, "", BASE); showLsrch(false); } };
+$("#qback").onclick = () => { if (history.state?.lsrch) history.back(); else { history.replaceState(null, "", urlFor(null)); showLsrch(false); } };
 $("#q").addEventListener("keydown", (e) => { if (e.key === "Escape") $("#qback").click(); });
 $("#setbtn").onclick = () => openSett();
 if ($("#idabtn")) $("#idabtn").onclick = () => go("ida");
@@ -1481,8 +1499,9 @@ function callSheet() {
   const p = callPeer(); if (!p) return;
   const num = p.phone.replace(/[^\d+]/g, "");
   sheetPick([["wa", "videocam", "Per WhatsApp anrufen", p.wa ? "Öffnet WhatsApp und ruft an" : "Falls die Nummer WhatsApp hat"], ["tel", "call", "Per Telefon anrufen", p.phone]], "", (v) => {
-    if (v === "tel") return callTel(num);
-    if (v === "wa") return callWa(num);
+    // erst nach dem Schließen: das Blatt nimmt beim Zumachen seinen Verlaufs-Eintrag (…/menue) mit history.back() zurück –
+    // ein gleichzeitig gestartetes Öffnen von WhatsApp/Telefon (intent:, tel:) würde davon abgebrochen
+    setTimeout(() => (v === "tel" ? callTel(num) : v === "wa" ? callWa(num) : null), 350);
   });
 }
 function callTel(num) {
@@ -1493,7 +1512,7 @@ function callWa(num, again = false) {
   const chat = () => { const u = appUrl("whatsapp", { phone: num }); if (u.startsWith("intent:")) location.href = u; else window.open(u, "_blank", "noopener"); };
   if (!NATIVE?.callWhatsApp) { toast("WhatsApp-Chat geöffnet – dort auf Anrufen tippen"); return chat(); }
   const r = NATIVE.callWhatsApp(num);
-  if (r === "ok") return;
+  if (r === "ok") return toast("WhatsApp ruft an …");
   if (r === "ask" && !again) {   // erst Kontakte erlauben: die Antwort kommt nicht als Ereignis, also kurz nachfragen und dann anrufen
     toast("Erlaube den Zugriff auf Kontakte, dann ruft WhatsApp an");
     let n = 0; const t = setInterval(() => { if (++n > 40) return clearInterval(t); if (NATIVE.contactsState?.() === "yes") { clearInterval(t); callWa(num, true); } }, 750);
@@ -2594,6 +2613,18 @@ function delSheet(m) {
   document.body.append(d);
   ovOpen(`loeschen/${encodeURIComponent(m.id)}`, () => close(true));
 }
+// War die gelöschte Nachricht die neueste, steht der Chat in der Liste gleich wieder dort, wo er ohne sie stünde (Zeit und Vorschau der
+// Nachricht davor). Der Dienst macht dasselbe (skip_deleted), solange Beeper noch die gelöschte als neueste meldet.
+function listAfterDelete(m) {
+  const c = known(cid(m)) || cur(); if (!c) return;
+  const rest = S.msgs.filter((x) => !x.deleted && !x.pending && x !== m && x.at && (!m.chat || x.chat === m.chat));
+  const prev = rest.at(-1); if (!prev || !m.at || (c.at && Date.parse(c.at) > Date.parse(m.at) + 1000)) return;   // es kam schon etwas Neueres
+  c.at = prev.at;
+  c.last = { text: prev.text || "", mine: !!prev.mine, sender: prev.mine || c.type !== "group" ? "" : (prev.sender || "").split(" ")[0], at: prev.at,
+    ...(prev.text ? {} : { kind: prev.files?.[0]?.sticker ? "Sticker" : { image: "Foto", video: "Video", audio: "Sprachnachricht" }[prev.files?.[0]?.kind] || "" }) };
+  S.chats.sort((a, b) => (b.at || "").localeCompare(a.at || ""));
+  drawList();
+}
 async function deleteMsg(m, everyone, ask = true) {
   if (ask && !await sure(everyone ? "Für alle löschen?" : "Nur bei dir löschen?", everyone ? "Das lässt sich nicht rückgängig machen." : "", "Löschen", true)) return;
   const id = S.id;
@@ -2604,6 +2635,7 @@ async function deleteMsg(m, everyone, ask = true) {
     else S.msgs = S.msgs.filter((x) => x !== m);
     drawMsgs({ keepTop: true });
     toast(everyone ? "Für alle gelöscht" : "Bei dir gelöscht");
+    listAfterDelete(m);
     setTimeout(() => loadMsgs({ quiet: true }), 1500);
   } catch (e) { toast(`Löschen ging nicht: ${e.message}`); }
 }
@@ -3128,7 +3160,9 @@ function bindSchedPress() {   // Senden-Knopf lange drücken (oder Rechtsklick) 
 // Das Plus wird zum Kreuz. Die Fotos kommen über die Brücke der App (window.IDAChatsNative.media…, Media.kt) – eine Webseite darf die Galerie nicht lesen.
 // Ohne die Brücke (Browser, ältere App) gibt es nur die Leiste.
 function attachMenu() { return $("#attpanel") ? closeAtt() : openAtt(); }
-function closeAtt() {
+function closeAtt(fromHistory) {
+  const was = !!$("#attpanel");
+  if (was && fromHistory !== true && readAtt()) { if (history.state?.att) history.back(); else history.replaceState(history.state, "", urlFor(S.id)); }
   $("#attpanel")?.remove(); attIO?.disconnect(); attQ.length = 0; NFILE.clear();
   const b = $("#attachBtn");
   if (b) { b.classList.remove("open"); const i = b.querySelector(".ms"); if (i) i.textContent = "add"; b.setAttribute("aria-label", "Anhängen"); }
@@ -3145,12 +3179,13 @@ function openAtt() {
     <button type="button" class="attchip" data-p="file"><span class="ms" style="color:var(--ev-blue, #8ab4ff)">folder_open</span>Dateien</button>
     ${ownChat(S.id) ? "" : '<button type="button" class="attchip" data-p="sticker"><span class="ms" style="color:var(--ev-yellow, #ffd479)">sentiment_satisfied</span>Sticker</button>'}</div>${native ? '<div class="attgrid" id="attgrid"></div>' : ""}`;
   dock.append(p);
+  if (!readAtt() && S.id) pushView({ ...(history.state || {}), att: true }, "", `${urlFor(S.id)}/anhang`);
   b.classList.add("open"); b.querySelector(".ms").textContent = "close"; b.setAttribute("aria-label", "Schließen");
   $("#txt")?.addEventListener("focus", closeAtt, { once: true });   // wer zu tippen anfängt, braucht das Menü nicht mehr
   p.addEventListener("click", (e) => {
     if (e.target.closest("#stkgrid")) return;   // die Sticker-Ansicht hat eigene Klicks
     const t = e.target.closest("[data-p], [data-id]"); if (!t) return;
-    if (t.dataset.id) return pickNative(t, { peek: !e.target.closest(".asel") });
+    if (t.dataset.id) { if (performance.now() - attHeld < 700) return; return pickNative(t); }   // antippen: in die Ablage (nochmal: wieder raus)
     const k = t.dataset.p;
     if (k === "allow") return attAllow();
     if (k === "sticker") return stkPanel(t);
@@ -3161,8 +3196,19 @@ function openAtt() {
     inp.onchange = () => { if (inp.files.length) pickFiles([...inp.files]); };
     inp.click();
   });
-  if (native) attGrid();
+  if (native) {
+    attGrid();
+    // lange drücken (am PC Rechtsklick): erst groß ansehen, mit „Hinzufügen“
+    let tm = 0;
+    const stop = () => clearTimeout(tm);
+    p.addEventListener("pointerdown", (e) => { const t = e.target.closest(".atile[data-id]"); if (!t || e.button) return; stop();
+      tm = setTimeout(() => { attHeld = performance.now(); buzz(15); pickNative(t, { peek: true }); }, 450); });
+    for (const ev of ["pointerup", "pointercancel"]) p.addEventListener(ev, stop);
+    p.addEventListener("scroll", stop, true);
+    p.addEventListener("contextmenu", (e) => { const t = e.target.closest(".atile[data-id]"); if (!t) return; e.preventDefault(); stop(); attHeld = performance.now(); pickNative(t, { peek: true }); });
+  }
 }
+let attHeld = 0;   // Zeitpunkt des letzten langen Drückens: das Loslassen danach legt nichts in die Ablage
 let attIO = null; const attQ = []; let attBusy = false;
 function attGrid() {
   const g = $("#attgrid"); if (!g || !NATIVE?.mediaList) return;
@@ -3174,7 +3220,7 @@ function attGrid() {
   g.classList.remove("ask");
   let list = []; try { list = JSON.parse(NATIVE.mediaList(60) || "[]"); } catch { /* dann leer */ }
   g.innerHTML = '<button type="button" class="atile cam" data-p="camera" aria-label="Foto aufnehmen"><span class="ms">photo_camera</span></button>'
-    + list.map((x) => `<button type="button" class="atile" data-id="${esc(x.id)}" data-v="${x.video ? 1 : 0}" aria-label="${x.video ? "Video" : "Foto"} ansehen"><img alt="" hidden><span class="asel" aria-hidden="true"></span>${x.video ? `<span class="dur"><span class="ms">play_arrow</span>${x.dur ? mmss(x.dur) : ""}</span>` : ""}</button>`).join("");
+    + list.map((x) => `<button type="button" class="atile" data-id="${esc(x.id)}" data-v="${x.video ? 1 : 0}" aria-label="${x.video ? "Video" : "Foto"} auswählen – gedrückt halten: ansehen"><img alt="" hidden><span class="asel" aria-hidden="true"></span>${x.video ? `<span class="dur"><span class="ms">play_arrow</span>${x.dur ? mmss(x.dur) : ""}</span>` : ""}</button>`).join("");
   attIO?.disconnect();
   attIO = new IntersectionObserver((es) => { for (const e of es) if (e.isIntersecting) { attIO.unobserve(e.target); attQ.push(e.target); } attPump(); }, { root: g, rootMargin: "240px" });
   g.querySelectorAll(".atile[data-id]").forEach((t) => attIO.observe(t));
@@ -3222,7 +3268,7 @@ async function nativeFile(id, video) {   // Foto/Video aus der Galerie der App h
   NFILE.set(k, f);
   return f;
 }
-async function pickNative(t, { peek = false } = {}) {   // Kreis antippen: in die Ablage (nochmal: wieder raus); Bild antippen: erst groß ansehen
+async function pickNative(t, { peek = false } = {}) {   // antippen: in die Ablage (nochmal: wieder raus); lange drücken: erst groß ansehen
   const key = `n${t.dataset.v === "1" ? "v" : "i"}${t.dataset.id}`;
   if (!peek && TRAY.some((x) => x.key === key)) return trayRemove(key);
   if (t.classList.contains("busy")) return;
@@ -3654,7 +3700,7 @@ function dropSett() {
   el.id = ""; el.classList.add("out"); setTimeout(() => el.remove(), 200);
 }
 function closeSett() {
-  if (readSett()) { if (history.state?.sett) history.back(); else history.replaceState(null, "", BASE); }
+  if (readSett()) { if (history.state?.sett) history.back(); else history.replaceState(null, "", urlFor(null)); }
   dropSett();
 }
 const chatOf = (id) => rowChat(id) || { id, title: "Chat" };
@@ -4232,6 +4278,7 @@ route();
 if (readLsrch()) showLsrch(true);
 if (readSett()) openSett(false);
 try { const c = JSON.parse(localStorage.getItem(LIST_KEY) || "[]"); if (c.length && !S.chats.length && !S.q) { S.chats = c; S.next = null; drawList(); } } catch { /* egal */ }
+if (S.f !== "all") try { fbtnState(); } catch { /* Filter-Knopf fehlt */ }
 loadChats(S.chats.length ? { quiet: true, keep: false } : {});
 loadOrg(); loadDrafts(); loadBm(); loadKept();
 addEventListener("pagehide", flushDrafts);

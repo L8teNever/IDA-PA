@@ -1418,3 +1418,5 @@ button.snapph { padding: 0; border: 0; background: none; font: inherit; font-wei
 .chead .filt + .callb.float { margin-left: 0; }
 .chead:has(.callb) .cinfo.float { max-width: calc(100% - 116px); }
 .chead:has(.callb):has(.filt) .cinfo.float { max-width: calc(100% - 172px); }
+.atile { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+.atile img { pointer-events: none; }

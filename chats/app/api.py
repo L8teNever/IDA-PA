@@ -383,6 +383,7 @@ async def build_list(q: str = "", unread: bool = False, inbox: str = "primary", 
         prev = {}
     for c in items:
         c["last"] = preview(prev.get(c["id"]), c.get("type") == "group")
+    items = await skip_deleted(items, prev)
     items = await split_merged(items, with_last=True)
     await fill_nets(items)
     if push.snaps_quiet():
@@ -451,6 +452,53 @@ async def quiet_snaps(items: list[dict]) -> list[dict]:
         c["at"], c["unread"], c["snaps"] = st["at"] or c["at"], st["unread"], st.get("snaps", 0)
         if "last" in c:
             c["last"] = preview(st["last"], c.get("type") == "group")
+    return sorted(items, key=lambda c: c.get("at") or "", reverse=True)
+
+
+# ---------------- Gelöschte letzte Nachricht: der Chat steht dort, wo er ohne sie stünde ----------------
+# Nach „Löschen“ meldet Beeper eine Weile noch die gelöschte Nachricht als neueste (Zeit und Vorschau „Du: Sticker“), der Chat stünde oben.
+# Ist die Vorschau eine Nachricht, die hier gelöscht wurde (oder die Beeper als gelöscht kennzeichnet), gelten Zeit und Vorschau der
+# letzten Nachricht davor. Gemerkt pro Chat + Vorschau-ID, damit nicht jedes Laden der Liste nachschlägt.
+_gone: dict[str, set[str]] = {}   # Chat → hier gelöschte Nachrichten-IDs
+_gone_fix: dict[tuple[str, str], dict | None] = {}
+
+
+def mark_gone(chat_id: str, msg_id: str) -> None:
+    if len(_gone) > 500:
+        _gone.clear()
+    _gone.setdefault(str(chat_id), set()).add(str(msg_id))
+
+
+async def _before_gone(chat_id: str, pid: str) -> dict | None:
+    key = (chat_id, pid)
+    if key in _gone_fix:
+        return _gone_fix[key]
+    try:
+        d = await fetch_messages(chat_id, "", "before")
+    except HTTPException:
+        return None
+    gone = _gone.get(chat_id, set())
+    msgs = sorted((m for m in d.get("items", []) if isinstance(m, dict) and (m.get("type") or "").upper() != "REACTION"),
+                  key=lambda m: m.get("timestamp") or "", reverse=True)
+    out = next((m for m in msgs if not m.get("isDeleted") and str(m.get("id")) not in gone), None)
+    if len(_gone_fix) > 500:
+        _gone_fix.clear()
+    _gone_fix[key] = out
+    return out
+
+
+async def skip_deleted(items: list[dict], prev: dict) -> list[dict]:
+    todo = []
+    for c in items:
+        p = prev.get(c["id"])
+        if isinstance(p, dict) and p.get("id") and (p.get("isDeleted") or str(p["id"]) in _gone.get(str(c["id"]), set())):
+            todo.append((c, str(p["id"])))
+    if not todo:
+        return items
+    for (c, pid), m in zip(todo, await asyncio.gather(*(_before_gone(str(c["id"]), pid) for c, pid in todo), return_exceptions=True)):
+        if isinstance(m, dict):
+            c["at"] = m.get("timestamp") or c.get("at")
+            c["last"] = preview(m, c.get("type") == "group")
     return sorted(items, key=lambda c: c.get("at") or "", reverse=True)
 
 
@@ -1194,6 +1242,7 @@ async def delete_message(chat_id: str, msg_id: str, everyone: bool = False):
     await rest_call("DELETE", f"/v1/chats/{quote(chat_id, safe='')}/messages/{quote(msg_id, safe='')}?forEveryone={'true' if everyone else 'false'}")
     if not everyone:
         store.hide(chat_id, msg_id)
+    mark_gone(chat_id, msg_id)   # war es die letzte Nachricht, rutscht der Chat in der Liste wieder dorthin, wo er vorher stand
     for k in [k for k in _older if k[0] == chat_id]:
         _older.pop(k, None)
     return {"ok": True}

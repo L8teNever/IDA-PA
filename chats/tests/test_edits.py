@@ -44,3 +44,21 @@ def test_bearbeiten_wird_abgelehnt_wenn_das_netzwerk_es_nicht_kann(client, monke
     monkeypatch.setattr(api, "chat_caps", snap)
     r = client.put("/api/v1/chats/c1/messages/m1", json={"text": "neu"})
     assert r.status_code == 400 and "bearbeiten" in r.json()["detail"]
+
+
+def test_geloeschte_letzte_nachricht_schiebt_den_chat_nicht_nach_oben(monkeypatch):
+    """Nach dem Löschen meldet Beeper noch die gelöschte Nachricht als neueste: der Chat bekommt Zeit und Vorschau der Nachricht davor."""
+    from app import api
+
+    async def msgs(_cid, _cur, _dir):
+        return {"items": [{"id": "9", "timestamp": "2026-11-25T12:45:47Z", "type": "STICKER", "isSender": True},
+                          {"id": "8", "timestamp": "2026-11-24T17:30:54Z", "type": "TEXT", "text": "Hahah", "isSender": True}]}
+    monkeypatch.setattr(api, "fetch_messages", msgs)
+    api._gone.clear(); api._gone_fix.clear()
+    api.mark_gone("c1", "9")
+    items = [{"id": "c1", "type": "group", "at": "2026-11-25T12:45:47Z", "last": {"text": ""}},
+             {"id": "c2", "type": "single", "at": "2026-11-25T12:30:00Z", "last": {"text": "x"}}]
+    prev = {"c1": {"id": "9", "timestamp": "2026-11-25T12:45:47Z"}, "c2": {"id": "1"}}
+    out = asyncio.run(api.skip_deleted(items, prev))
+    assert [c["id"] for c in out] == ["c2", "c1"]
+    assert out[1]["at"] == "2026-11-24T17:30:54Z" and out[1]["last"]["text"] == "Hahah"
