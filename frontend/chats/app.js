@@ -2077,7 +2077,7 @@ function lightbox(src, items = null, start = 0) {
   document.querySelector(".lightbox")?.remove();
   const list = items || [{ url: src }];
   const d = document.createElement("div");
-  d.className = "lightbox";
+  d.className = `lightbox${list.every((x) => x.av) ? " lb-av" : ""}`;   // Profilbilder: immer gleich groß, egal wie klein die Datei ist
   d.innerHTML = `<div class="lb-top"><button class="icon-btn" data-lb="close" aria-label="Schließen"><span class="ms">close</span></button><div class="lb-info"></div></div>
     <div class="lb-track">${list.map((x) => `<div class="lb-slide"><img alt="" decoding="async" ${Math.abs(list.indexOf(x) - start) < 2 ? "" : 'loading="lazy" '}src="${x.url}"></div>`).join("")}</div>
     <div class="lb-bot"><div class="vp-rx" hidden>${QUICK.map((k) => `<button data-r="${esc(k)}">${esc(k)}</button>`).join("")}</div>
@@ -2116,7 +2116,7 @@ function gallery(src) {   // alle Bilder des geladenen Chats, beim angetippten a
 }
 function avatarBig(el) {   // Profilbild groß ansehen
   const img = el.querySelector?.(".avimg.ok"); if (!img) return false;
-  lightbox(null, [{ url: img.getAttribute("src"), who: el.closest(".row, .iperson, .ihero, .bw")?.querySelector(".rtitle, .it b, h2")?.textContent || "" }], 0);
+  lightbox(null, [{ av: true, url: img.getAttribute("src"), who: el.closest(".row, .iperson, .ihero, .bw")?.querySelector(".rtitle, .it b, h2")?.textContent || "" }], 0);
   return true;
 }
 

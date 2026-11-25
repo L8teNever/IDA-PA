@@ -635,6 +635,8 @@ body.kb .dock .recbar { margin-bottom: 8px; }
 .lb-track::-webkit-scrollbar { display: none; }
 .lb-slide { flex: 0 0 100%; height: 100%; min-width: 0; scroll-snap-align: center; scroll-snap-stop: always; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; padding: 64px 8px calc(env(safe-area-inset-bottom) + 96px); }
 .lb-slide img { width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 12px; animation: pop .22s var(--ease-out, ease); }
+/* Profilbild groß: einheitlich – kleine Bilder (Gruppenbild, Buchstabe) werden hochskaliert, große verkleinert, alle quadratisch */
+.lightbox.lb-av .lb-slide img { width: min(520px, 82vw, 62vh); height: auto; max-width: none; max-height: none; aspect-ratio: 1; object-fit: cover; border-radius: 28px; background: #1c1c1e; }
 
 /* ---------------- Liste: neueste Nachricht unter dem Namen ---------------- */
 .rsub .last { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
