@@ -80,6 +80,7 @@ Browser (chats.example.com, Cloudflare Access) ──> chats :8000 ──MCP─�
 * **Gelöschte letzte Nachricht:** Beeper meldet nach dem Löschen eine Weile noch die gelöschte Nachricht als neueste. Ist die Vorschau eine hier gelöschte (`mark_gone()`) oder von Beeper als gelöscht markierte Nachricht, bekommt der Chat Zeit und Vorschau der Nachricht davor (`skip_deleted()`); die Seite rückt ihn sofort nach dem Löschen um (`listAfterDelete()`).
 * **Adressen für die Zurück-Taste:** Plus-Menü offen → `…/chat/<id>/anhang` (`readAtt()`, Zurück schließt es); Listen-Filter → `/filter/<Filter>` (`readFilter()`, `setFilter(f, push)`, Zurück führt zum vorigen Filter; `urlFor(null)` behält den Filter). Bilder/Videos im Vollbild hatten schon `…/foto/…`, `…/video/…`, `…/bild`.
 * **Filter „Ungelesen“:** filtert sofort die schon geladene Liste (die Zahlen stehen darin) und mischt im Hintergrund die Antwort von `/chats?unread=true` ein (`loadChats({merge})`, `S.full`), statt die Liste zu leeren und auf Beeper zu warten. Die volle Liste bleibt, zurück zu „Alle“ geht ohne Neuladen.
+* **KI-Knopf (✨ im Eingabefeld, immer da):** zwei Reiter. „Antworten“ (`aiReply()`): drei Vorschläge aus den letzten 30 Nachrichten (Sprachnachrichten als Text, Fotos als Hinweis; Text im Feld gilt als Entwurf), darunter ein kleiner Chat für Wünsche („kürzer“, „sag zu …“), jeder Wunsch holt neue Vorschläge – `POST /api/v1/korrektur/antwort` → IDA `korrektur/antwort` (günstiges Modell, JSON `vorschlaege`). „Umschreiben“ (nur mit Text): wie bisher Rechtschreibung/Verbessern/Förmlich.
 * **Anrufen:** Einzelchats, deren Gegenüber eine Telefonnummer hat (aus `/about`, z. B. WhatsApp; Snapchat/Instagram haben keine), bekommen ganz rechts im Kopf einen Anruf-Knopf (`callBtn()`, `callSheet()`): „Per WhatsApp anrufen“ oder „Per Telefon anrufen“. In der Android-App direkt über `NATIVE.callWhatsApp`/`callPhone` (`android/kotlin/Calls.kt`), sonst `wa.me`-Chat bzw. `tel:`.
 * **Menüs weich wechseln:** Jedes `.ctx` (Menü, Blatt, Nachfrage) blendet beim Schließen aus (`ctxLeave()`, auch `d.remove()` läuft darüber). Kommt direkt ein neues, bleibt der dunkle Hintergrund stehen (`.swap`/`.swapped`) und nur der Inhalt wechselt; nach 320 ms (`.shown`) laufen keine Einblend-Animationen mehr, Neuzeichnen flackert also nicht.
 * **Langes Drücken öffnet Menüs (`#ctx`) unter dem Finger:** Damit das Loslassen nicht den Knopf antippt, der dort jetzt liegt (z. B. „Info“), schluckt ein globaler Klick-Filter den ersten Klick im Menü, wenn es bei liegendem Finger aufging (`liftBlock`, bis 400 ms nach dem Loslassen).
@@ -222,6 +223,69 @@ Browser (chats.example.com, Cloudflare Access) ──> chats :8000 ──MCP─�
   Im Chat selbst bleiben die Snaps sichtbar. API: `GET /prefs`, `PUT /prefs` (`{"snaps_quiet": true}`).
 - API: `GET /push` (öffentlicher Schlüssel), `POST /push/subscribe`, `POST /push/unsubscribe`, `GET /mutes`,
   `PUT /chats/{id}/mute` (`{"hours": 1 | 8 | 0}`, 0 = für immer), `DELETE /chats/{id}/mute`.
+
+## Privat-Modus
+
+Wie „Obscure messages“ bei Beeper Desktop: Nachrichten sind unscharf, bis du sie ansiehst. Gleich in der Webseite und in der
+Android-App (dieselbe Seite), alles in `frontend/chats/app.js` (`pvApply`, `pvScope`, `pvPeek`) und `app.css`.
+
+- **An/aus:** Auge in der Leiste unten neben dem Zahnrad (an = grün), Strg+Umschalt+P oder Einstellungen → „Privat-Modus“.
+- **Unscharf:** Vorschau in der Liste, Text der Blasen, Zitate, umgewandelte Sprachnachrichten, Umfragen, Dateien und Link-Vorschauen.
+  Schalter „Medien unscharf“ (Standard an): auch Fotos, Videos, Sticker. Schalter „Namen und Bilder unscharf“ (Standard aus): auch
+  Namen und Profilbilder. Eingabefeld und Entwürfe bleiben lesbar, unscharfer Text lässt sich nicht markieren.
+- **Ansehen:** Handy: einmal antippen deckt nur diese Nachricht bzw. Zeile auf, ohne den Chat, das Bild oder ein Menü zu öffnen; erst
+  das nächste Antippen wirkt normal. Langes Drücken öffnet weiter das Menü. Nach „Wieder unscharf nach“ (3/5/10/30 s oder nie,
+  Standard 5 s) ist sie wieder unscharf, erneutes Antippen startet die Zeit neu. PC: Maus drüber deckt auf, kurz nach dem Wegfahren
+  wird es wieder unscharf. Wechselst du App oder Tab (`visibilitychange`), ist sofort alles wieder unscharf.
+- **Pro Chat:** Chat-Kopf antippen → Info → „Privat-Modus“ oder in der Liste lange drücken: „Wie überall“, „Immer unscharf“ (auch
+  wenn der Modus aus ist) oder „Nie unscharf“ (auch wenn er an ist). Die Ausnahmen stehen in den Einstellungen unter „Einzelne Chats“.
+- **Beim Öffnen an:** Nach jedem Start bzw. Neuladen ist der Modus an.
+- **Benachrichtigungen:** Ist ein Chat unscharf, zeigt seine Meldung nur „Neue Nachricht von …“, mit „Namen und Bilder“ nur „Neue
+  Nachricht“ ohne Namen und Bild. Das macht das Gerät selbst, der Server schickt weiter den vollen Text: Im Browser liest der Service
+  Worker die Einstellung aus dem Cache `chats-flags` (`/__privacy`), in der Android-App merkt sie sich die App über
+  `IDAChatsNative.setPrivacy(json)`. Für die Meldungen gilt „an“, sobald der Modus an ist oder „Beim Öffnen an“ eingeschaltet ist.
+- **Technik:** Nur Klassen, nichts wird neu gezeichnet: `body.privacy` (+ `pv-media`, `pv-names`), `.pvc` an Zeilen/Kacheln privater
+  Chats und an `#conv`, wenn der offene Chat privat ist; aufgedeckt = `.peek` an `.bw` bzw. `.row`. Weil Liste und Verlauf neu
+  gezeichnet werden, merkt sich `PEEK` die aufgedeckten Nachrichten/Chats und `pvReapply()` setzt Klassen danach wieder richtig.
+- **Gespeichert** nur auf diesem Gerät bzw. in diesem Browser (`localStorage` `chats-privacy`, `{on, secs, media, names, start,
+  chats: {Chat: 1|0}}`), nicht über `/prefs`. Handy und PC haben ihre eigene Einstellung.
+
+## Chat-Hintergrund
+
+Bild hinter dem Verlauf, für alle Chats und/oder pro Chat (`frontend/chats/app.js`: `bgLoad`, `bgPut`, `bgOf`, `bgApply`).
+
+- **Für alle:** Einstellungen → „Hintergrund“ → „Für alle Chats“: „Profilbild“ (das Profilbild des jeweiligen Chats), „Eigenes Bild
+  wählen“ oder „Keiner“. „Abdunkeln für alle“: nicht/leicht/mittel/stark/sehr stark (0–80 %, Standard 40 %). Chats mit eigener Stufe
+  behalten sie; „Eigene Abdunklung überall zurücksetzen“ nimmt sie allen weg.
+- **Pro Chat:** Chat-Kopf antippen → Info → „Hintergrund“: „Wie alle Chats“, „Profilbild“, „Eigenes Bild wählen“ oder „Keiner“ (auch
+  wenn es einen für alle gibt). Ist ein Hintergrund da, zusätzlich „Hintergrund abdunkeln“ (eigene Stufe oder wie alle). Es geht also
+  auch: keiner für alle und nur einzelne Chats mit eigenem Bild. Einstellungen → „Einzelne Chats“ listet alle Chats mit eigener
+  Einstellung, Antippen setzt einen Chat ganz zurück (Bild, Abdunkeln, Filter).
+- **Profilbild als Hintergrund:** Profilbilder sind klein, deshalb stark weich gezeichnet und etwas satter (`.conv.bgsoft`). Das wirkt
+  wie ein Farbverlauf in den Farben des Bilds. Es kommt über `/avatar/{id}` wie in der Liste und ist meist schon im Browser-Cache.
+- **Zusammengeführte Chats:** Info → „Hintergrund folgt dem Filter“. Aus: immer der gewählte Hintergrund (bei „Profilbild“ das Bild der
+  Zusammenführung). An: Ist oben rechts der Filter z. B. auf WhatsApp, steht das Profilbild des WhatsApp-Chats dahinter, bei „Alle Apps“
+  wieder der gewählte Hintergrund. „Keiner“ bleibt keiner.
+- **Gespeichert auf dem Gerät:** Eigene Bilder werden beim Wählen verkleinert (max. 2000 px, JPEG) und in IndexedDB `chats-bg`
+  abgelegt (Schlüssel `*` = alle, sonst die Chat-ID bzw. Gruppe; Wert Bild, `"avatar"` oder `"none"`). Nichts wird hochgeladen, das Bild
+  steht beim Öffnen sofort da, auch ohne Netz. Abdunkeln und Filter-Folgen: `localStorage` `chats-bg-dim`, `chats-bg-dims`,
+  `chats-bg-follow`. Handy, PC und die Android-App haben jeweils ihre eigenen.
+- Angezeigt als `::before` von `#conv` (`.conv.hasbg`, Variablen `--chatbg`, `--bgdim`). Der Verlauf scrollt darüber, das Bild bleibt stehen.
+
+## Gleiche Nachrichten zusammenfassen
+
+Schickt jemand dieselbe Nachricht mehrmals direkt hintereinander, steht sie nur einmal da (die neueste) und daneben „3×“: bei
+fremden Nachrichten rechts, bei eigenen links (`frontend/chats/app.js`: `sameMsg`, `dupBadge`, in `drawMsgs`).
+
+- **Gleich heißt exakt gleich:** gleiche Person (im zusammengeführten Chat auch dieselbe App), gleicher Text, gleiches Zitat und Datei für
+  Datei dieselbe Quelle oder gleiche Art, MIME-Typ, Bytes und Pixelmaße. Ein zweites Mal hochgeladen hat ein Bild oder Sticker eine neue
+  Adresse, ist aber Byte für Byte gleich groß. Ohne bekannte Größe zählt nur dieselbe Quelle. Gelöschte, noch sendende, System-Nachrichten,
+  Umfragen und Snapchat-Clips werden nie zusammengefasst, über einen Tageswechsel hinweg auch nicht.
+- Läuft vor den Bild-Stapeln: drei gleiche Fotos werden „3×“, nicht ein Album.
+- **„3×“ antippen** zeigt die Folge einzeln (bis zum Neuladen), die Position am Ende bleibt.
+- Reaktionen, Antworten und Menü gehören zur angezeigten (neuesten) Nachricht.
+- **Einstellung:** Einstellungen → „Gleiche Nachrichten“ → „Gleiche hintereinander zusammenfassen“, Standard an, nur auf diesem Gerät
+  (`localStorage` `chats-dedupe`, `"0"` = aus).
 
 ## Übergang Übersicht ⇄ Chat (Handy)
 

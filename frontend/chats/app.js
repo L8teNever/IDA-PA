@@ -10,6 +10,12 @@ let ARNET = {};             // dasselbe pro App (z. B. gmessages = SMS): Netzwer
 let NEXT_ONLY = null;   // openDm: Filter, der beim nächsten Öffnen dieses Chats gilt
 let PREFS = { snaps_quiet: false, snap_join: true, stt_local: false, stt_auto: false, stt_cf: "", snap_seen: "open", snap_open: false, mail_codes: false, mail_ok: false };   // Einstellungen für alle Geräte (im Dienst gespeichert)
 let MUTES = new Map();   // stummgeschaltete Chats: ID → bis (ms, 0 = bis du es aufhebst)
+// Privat-Modus (Einstellungen pro Gerät, siehe pvApply weiter unten) – früh, weil Liste und Verlauf schon beim Start pvReapply() rufen
+const PV_KEY = "chats-privacy";
+const PV = (() => { const d = { on: false, secs: 5, media: true, names: false, start: false, chats: {} };   // chats: Chat → 1 immer / 0 nie unscharf
+  try { return { ...d, ...JSON.parse(localStorage.getItem(PV_KEY) || "{}") }; } catch { return d; } })();
+if (PV.start) PV.on = true;   // „Beim Öffnen der App an“
+const PEEK = new Map();   // Schlüssel → Timer (0 = solange die Maus drauf ist)
 const TRAY = [];   // Ablage im Eingabefeld: { file, key, url } (siehe trayAdd)
 const S = { chats: [], next: null, q: "", f: "all", id: null, only: "", pins: [], pinI: 0, pinNote: "", msgs: [], more: false, oldest: null, seq: 0, sending: false, reply: null, edit: null, voice: {}, vopen: {}, vbusy: {} };
 
@@ -172,7 +178,7 @@ function routeNow() {
   NEXT_ONLY = null;
   document.querySelectorAll("#list .row").forEach((r) => r.classList.toggle("sel", r.dataset.id === id));
   if (!$("#list .row") || hadDraft) drawList();
-  if (id) { openChat(); clearNotes(id); } else $("#conv").innerHTML = `<div class="conv-empty"><span class="ms">forum</span><p>Wähle einen Chat aus.</p></div>`;
+  if (id) { openChat(); clearNotes(id); } else { $("#conv").innerHTML = `<div class="conv-empty"><span class="ms">forum</span><p>Wähle einen Chat aus.</p></div>`; bgApply(); }
 }
 
 // ---------------- Nachrichten-Zwischenspeicher ----------------
@@ -849,6 +855,10 @@ function infoHtml(c, d) {
       ${expiry ? row("timer", "Selbstlöschende Nachrichten", `Nach ${per(expiry)}`) : ""}
       ${isKept(c.id) ? "" : row(isMuted(c.id) ? "notifications_off" : "notifications", isMuted(c.id) ? "Stummgeschaltet" : "Stummschalten", isMuted(c.id) ? muteText(c.id) : "Keine Benachrichtigungen aufs Handy", 'data-i="mute"')}
       ${!ownChat(c.id) ? row("mark_chat_read", "Automatisch als gelesen", esc(AR_TEXT[arOf(c.id)] + (!arOwn(c.id) && arNet(c.id) ? ` (wie alle ${netName(c.network)}-Chats)` : "")), 'data-i="autoread"') : ""}
+      ${row(pvChat(c.id) ? "visibility_off" : "visibility", "Privat-Modus", esc(pvChatText(c.id)), 'data-i="pv"')}
+      ${row("wallpaper", "Hintergrund", esc(bgText(c.id)), 'data-i="bg"')}
+      ${bgOf(c) || c.id in BG_DIMS_OF ? row("contrast", "Hintergrund abdunkeln", esc(c.id in BG_DIMS_OF ? dimName(BG_DIMS_OF[c.id]) : `Wie alle Chats (${dimName(BG_DIM)})`), 'data-i="bgdim"') : ""}
+      ${c.merged ? row("filter_list", "Hintergrund folgt dem Filter", BG_FOLLOW[c.id] ? "An – „nur WhatsApp“ zeigt das WhatsApp-Profilbild" : "Aus – immer der Hintergrund, den du gewählt hast", 'data-i="bgfollow"') : ""}
       ${row(visOf(c) ? "visibility_off" : "visibility", "Auf der Startseite", esc(VIS_TEXT[visOf(c)] + (!ownVis(c) && netVis(c) ? ` (wie alle ${netName(c.network)}-Chats)` : "")), 'data-i="vis"')}
       ${row("label", "Listen", esc(ORG.labels.filter((l) => inLabel(l, c)).map((l) => l.name).join(", ") || "In keiner Liste"), 'data-i="lists"')}
       ${!ownChat(c.id) ? row("archive", "Archivieren", "In Beeper archivieren – taucht bei einer neuen Nachricht wieder auf", 'data-i="arch"') : ""}
@@ -912,6 +922,10 @@ document.addEventListener("click", (e) => {
   if (a === "mute") return muteMenu(c);
   if (a === "autoread") return autoReadMenu(c);
   if (a === "vis") return visMenu(c);
+  if (a === "pv") return pvChatMenu(c);
+  if (a === "bg") return bgMenu(c.id);
+  if (a === "bgdim") return bgDimMenu(c.id);
+  if (a === "bgfollow") return bgFollow(c.id);
   if (a === "lists") return labelPick(c);
   if (a === "arch") { closeInfo(); return archiveChat(c, true); }
   if (a === "keep") return keepChat(c);
@@ -1054,6 +1068,7 @@ function rowMenu(c) {
     ${c.merged ? '<button data-p="split"><span class="ms">call_split</span>Zusammenführung aufheben</button>' : ""}
     ${left(c) ? '<button data-p="read"><span class="ms">done_all</span>Als gelesen markieren</button>' : !own ? '<button data-p="unread"><span class="ms">mark_chat_unread</span>Als ungelesen markieren</button>' : ""}
     <button data-p="vis"><span class="ms">${visOf(c) ? "visibility_off" : "visibility"}</span>Auf der Startseite<small>${esc(VIS_TEXT[visOf(c)])}</small></button>
+    <button data-p="pv"><span class="ms">${pvChat(c.id) ? "visibility_off" : "visibility"}</span>Privat-Modus<small>${esc(pvChatText(c.id))}</small></button>
     <button data-p="lists"><span class="ms">label</span>Listen<small>${esc(ORG.labels.filter((l) => inLabel(l, c)).map((l) => l.name).join(", "))}</small></button>
     ${!own ? `<button data-p="arch"><span class="ms">${S.f === "archive" ? "unarchive" : "archive"}</span>${S.f === "archive" ? "Aus dem Archiv holen" : "Archivieren"}</button>` : ""}
     ${!own ? '<button data-p="del" class="danger"><span class="ms">delete</span>Chat löschen</button>' : ""}
@@ -1062,6 +1077,7 @@ function rowMenu(c) {
     const p = e.target.closest("[data-p]")?.dataset.p;
     closeMenu();
     if (p === "vis") return visMenu(c);
+    if (p === "pv") return pvChatMenu(c);
     if (p === "lists") return labelPick(c);
     if (p === "arch") return archiveChat(c, S.f !== "archive");
     if (p === "del") return deleteChat(c);
@@ -1142,6 +1158,7 @@ function drawList() {
     + (S.q && S.busyQ ? '<div class="more" id="qbusy"><span class="ms">refresh</span></div>' : "")
     + (S.next ? '<button class="more" id="more" aria-label="Mehr laden"><span class="ms">refresh</span></button>' : "");
   moreObs.disconnect(); if ($("#more")) moreObs.observe($("#more"));   // kommt das Ende in Sicht, lädt die nächste Seite von selbst
+  pvReapply();
   if (S.id && $(".chead")) refreshReadBar();
 }
 $("#list").addEventListener("click", (e) => {
@@ -1499,9 +1516,10 @@ function callSheet() {
   const p = callPeer(); if (!p) return;
   const num = p.phone.replace(/[^\d+]/g, "");
   sheetPick([["wa", "videocam", "Per WhatsApp anrufen", p.wa ? "Öffnet WhatsApp und ruft an" : "Falls die Nummer WhatsApp hat"], ["tel", "call", "Per Telefon anrufen", p.phone]], "", (v) => {
-    // erst nach dem Schließen: das Blatt nimmt beim Zumachen seinen Verlaufs-Eintrag (…/menue) mit history.back() zurück –
-    // ein gleichzeitig gestartetes Öffnen von WhatsApp/Telefon (intent:, tel:) würde davon abgebrochen
-    setTimeout(() => (v === "tel" ? callTel(num) : v === "wa" ? callWa(num) : null), 350);
+    // Sofort, noch im Antippen: ohne Fingertipp lassen Android und Browser keine andere App starten (intent:, tel:, whatsapp:).
+    // Damit das Schließen des Blatts das Öffnen nicht per history.back() abbricht, wird dessen Adresse (…/menue) vorher ersetzt statt zurückgenommen.
+    if (readMenu()) history.replaceState(history.state, "", menuBase());
+    if (v === "tel") callTel(num); else if (v === "wa") callWa(num);
   });
 }
 function callTel(num) {
@@ -1509,8 +1527,15 @@ function callTel(num) {
   location.href = `tel:${num}`;
 }
 function callWa(num, again = false) {
-  const chat = () => { const u = appUrl("whatsapp", { phone: num }); if (u.startsWith("intent:")) location.href = u; else window.open(u, "_blank", "noopener"); };
-  if (!NATIVE?.callWhatsApp) { toast("WhatsApp-Chat geöffnet – dort auf Anrufen tippen"); return chat(); }
+  const chat = () => {
+    const u = appUrl("whatsapp", { phone: num });
+    if (u.startsWith("intent:")) return void (location.href = u);
+    // PC: gleich die WhatsApp-App (whatsapp://); ist keine installiert (Seite verliert den Fokus nicht), die Webseite wa.me
+    let left = false; const blur = () => { left = true; }; addEventListener("blur", blur, { once: true });
+    location.href = `whatsapp://send?phone=${num.replace(/\D/g, "")}`;
+    setTimeout(() => { removeEventListener("blur", blur); if (!left && !document.hidden) window.open(u, "_blank", "noopener"); }, 1500);
+  };
+  if (!NATIVE?.callWhatsApp) { toast(ANDROID ? "WhatsApp-Chat geöffnet – dort auf Anrufen tippen" : "WhatsApp wird geöffnet – dort auf Anrufen klicken"); return chat(); }
   const r = NATIVE.callWhatsApp(num);
   if (r === "ok") return toast("WhatsApp ruft an …");
   if (r === "ask" && !again) {   // erst Kontakte erlauben: die Antwort kommt nicht als Ereignis, also kurz nachfragen und dann anrufen
@@ -1536,7 +1561,7 @@ function setOnly(id) {
   S.only = id || ""; S.to = null;
   if (S.id && filterKeep()) { if (S.only) FILT[S.id] = S.only; else delete FILT[S.id]; saveFilt(); }   // ohne „Filter merken“ gilt er nur, bis man den Chat verlässt
   const h = $(".chead"); if (h) h.outerHTML = head();
-  drawMsgs({ stick: true }); toChip();
+  drawMsgs({ stick: true }); toChip(); bgApply();   // Hintergrund kann dem Filter folgen
 }
 function filterMenu() {
   const c = cur(); if (!c?.merged) return;
@@ -1573,6 +1598,8 @@ async function openChat() {
       <span class="recdot"></span><span class="rectime" id="rectime">0:00</span><div class="recwave" id="recwave"></div>
       <button class="icon-btn" type="button" data-rec="pause" aria-label="Pause"><span class="ms">pause</span></button>
       <button class="send" type="button" data-rec="send" aria-label="Sprachnachricht senden"><span class="ms">send</span></button></div></div>`;
+  pvScope();   // Privat-Modus: gilt ab jetzt für diesen Chat (oder nicht)
+  bgApply();   // Hintergrund dieses Chats (liegt im Gerät, sofort da)
   // Kopf und Eingabe schweben über dem Verlauf: der Verlauf bekommt oben/unten so viel Platz, wie sie gerade hoch sind
   const ro = new ResizeObserver(() => { const cv = $("#conv"), d = $("#dock"); if (cv && d) { cv.style.setProperty("--dockh", `${d.offsetHeight}px`); const b = $("#msgs"); if (b && atBottom) b.scrollTop = b.scrollHeight; } });
   ro.observe($("#dock"));
@@ -1899,6 +1926,23 @@ function sysIcon(t) {
     : /\b(joined|added|invited)\b|beigetreten|hinzugefügt|eingeladen/.test(t) ? "person_add" : /\bcall\b|anruf/.test(t) ? "call"
     : /\b(name|photo|picture|icon|description|avatar)\b|bild|beschreibung/.test(t) ? "edit" : /encrypt|disappearing|security|verschlüssel|sicher/.test(t) ? "lock" : "info";
 }
+// ---------------- Gleiche Nachrichten hintereinander zusammenfassen („3×“) ----------------
+// Schickt jemand dieselbe Nachricht mehrmals direkt hintereinander (gleicher Text, exakt gleiche Bilder/Sticker/Dateien), steht sie nur
+// einmal da – die neueste, mit „3×“ daneben. „Exakt gleich“ bei Dateien: dieselbe Quelle oder gleiche Art, Bytes und Pixelmaße (ein
+// zweites Mal hochgeladen hat sie eine neue Adresse, bleibt aber Byte für Byte gleich groß). Antippen des „3×“ zeigt alle einzeln.
+// Einstellung nur auf diesem Gerät (localStorage), Standard an.
+const DEDUPE_KEY = "chats-dedupe";
+const dedupeOn = () => { try { return localStorage.getItem(DEDUPE_KEY) !== "0"; } catch { return true; } };
+const DUPS = new Map();   // ID der angezeigten Nachricht → { n, first }
+const DUP_OPEN = new Set();   // aufgeklappte Folgen (ID der ersten Nachricht), gilt bis zum Neuladen
+const fileSig = (f) => `${f.kind}|${f.mime}|${f.size}|${f.w || ""}x${f.h || ""}|${f.sticker ? 1 : 0}`;
+const sameFile = (a, b) => (!!a.src && a.src === b.src) || (a.size > 0 && fileSig(a) === fileSig(b));
+const sameMsg = (a, b) => !!(a && b && !a.deleted && !b.deleted && !a.pending && !b.pending && !a.typing && !b.typing && !isSys(a) && !isSys(b) && !a.poll && !b.poll
+  && a.mine === b.mine && a.sender_id === b.sender_id && (a.chat || "") === (b.chat || "") && (a.reply_to || "") === (b.reply_to || "")
+  && (a.text || "") === (b.text || "") && (a.text || a.files.length) && a.files.length === b.files.length
+  && a.files.every((f, i) => sameFile(f, b.files[i])) && !snapClip(a) && !snapClip(b));
+const dupBadge = (m) => { const d = DUPS.get(m.id); return d ? `<button type="button" class="dupn" data-a="dupopen" data-first="${esc(d.first)}" title="${d.n}-mal hintereinander geschickt – antippen zeigt alle" aria-label="${d.n}-mal geschickt, alle zeigen">${d.n}×</button>` : ""; };
+
 function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rmode: "adj" = Zitierte steht direkt darüber, "cont" = wie die Nachricht davor
   if (isSys(m)) return `<div class="sysrow" id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="ms" aria-hidden="true">${sysIcon(m.text)}</span><span>${esc(m.text)}</span></div>`;
   if (m.typing) return `<div class="bw" id="m-typing" data-id="typing"><div class="bcol"><div class="b typing" aria-label="Ida schreibt"><span class="dots"><i></i><i></i><i></i></span></div></div></div>`;
@@ -1950,7 +1994,7 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   const prog = m.pendingFile ? `<div class="prog"><i style="width:${Math.round((m.progress || 0) * 100)}%"></i></div>` : "";
   const mc = cur()?.merged, net = mc ? netKey((mc.find((x) => x.id === (m.chat || target())) || {}).network) : null;
   const rh = m.reply_to && !m.deleted && rmode !== "cont";
-  return `${name}${rh ? replyHead(m, net, rmode === "adj") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""} ${holdB(m, true)}"${m.abort ? ` style="--hd:-${holdT(m)}ms"` : ""}>${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, (visual && !split) || stkOnly(m))}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${editFail(m)}${seenBtn(m)}${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? fmtTime.format(new Date(m.at)) : ""}</span></div>`;
+  return `${name}${rh ? replyHead(m, net, rmode === "adj") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}${dupBadge(m)}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""} ${holdB(m, true)}"${m.abort ? ` style="--hd:-${holdT(m)}ms"` : ""}>${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, (visual && !split) || stkOnly(m))}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${editFail(m)}${seenBtn(m)}${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? fmtTime.format(new Date(m.at)) : ""}</span></div>`;
 }
 const NETS = [["ida", "ida"], ["untis", "untis"], ["snapchat", "snapchat"], ["instagram", "instagram"], ["whatsapp", "whatsapp"], ["signal", "signal"], ["telegram", "telegram"], ["discord", "discord"],
   ["messenger", "messenger"], ["facebook", "messenger"], ["gmessages", "gmessages"], ["google messages", "gmessages"], ["googlechat", "googlechat"], ["google chat", "googlechat"],
@@ -1984,6 +2028,7 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
   // Trennlinie über der ersten ungelesenen Nachricht (wie in Beeper), solange der Chat nicht als gelesen markiert ist
   let unFrom = -1;
   { const cc = cur(), nu = only ? 0 : left(cc); if (nu) { let k = 0; for (let x = L.length - 1; x >= 0; x--) { if (L[x].mine) { unFrom = x + 1; break; } unFrom = x; if (++k === nu) break; } if (unFrom >= L.length) unFrom = -1; } }
+  const dedupe = dedupeOn(); DUPS.clear();
   for (let i = 0; i < L.length; i++) {
     const m = L[i];
     if (unFrom >= 0 && i >= unFrom) { html += `<div class="unsep" id="unsep"><span>${left(cur())} ungelesen</span></div>`; unFrom = -1; }
@@ -1991,7 +2036,11 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
     if (k !== last) { last = k; html += `<div class="day">${esc(fmtDay.format(new Date(m.at)))}</div>`; }
     let j = i, files = null;   // Bilder-/Video-Folge vom selben Absender innerhalb von 3 Minuten → ein Stapel
     CLIPS.delete(m.id); ALBUMS.delete(m.id);
-    if (snapClip(m)) {   // nur Snapchat: Stücke desselben Absenders (im zusammengeführten Chat: desselben Netzwerks) werden ein Video
+    // Gleiche Nachricht mehrmals hintereinander: nur die neueste zeigen, mit „n×“ (vor dem Album, sonst würden gleiche Bilder ein Stapel)
+    if (dedupe && !DUP_OPEN.has(m.id)) while (sameMsg(m, L[j + 1]) && (!L[j + 1].at || dayKey(L[j + 1].at) === k)) j++;
+    const show = j > i ? L[j] : m;
+    if (j > i) DUPS.set(show.id, { n: j - i + 1, first: m.id });
+    else if (snapClip(m)) {   // nur Snapchat: Stücke desselben Absenders (im zusammengeführten Chat: desselben Netzwerks) werden ein Video
       while (snapClip(L[j + 1]) && L[j + 1].sender_id === m.sender_id && L[j + 1].mine === m.mine && Date.parse(L[j + 1].at) - Date.parse(L[j].at) < 90000 && dayKey(L[j + 1].at) === k) j++;
       if (j > i) CLIPS.set(m.id, L.slice(i, j + 1).map((x) => x.files[0]));
     } else if (picOnly(m)) {
@@ -2004,12 +2053,13 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
     const lm = L.slice(i, j + 1).some((x) => x.id === lastMine);
     // Antworten: mehrere hintereinander auf dieselbe Nachricht zeigen das Zitat nur einmal; steht die zitierte direkt darüber, gar nicht
     const rmode = !m.reply_to || m.deleted || !p || isSys(p) ? "" : p.reply_to === m.reply_to && !p.deleted && p.mine === m.mine && p.sender_id === m.sender_id ? "cont" : p.id === m.reply_to ? "adj" : "";
-    html += bubble(m, !n || isSys(n) || n.mine || n.sender_id !== m.sender_id || (n.at && dayKey(n.at) !== k), files, !p || isSys(p) || p.mine || p.sender_id !== m.sender_id || (p.at && dayKey(p.at) !== k), rmode);
+    html += bubble(show, !n || isSys(n) || n.mine || n.sender_id !== m.sender_id || (n.at && dayKey(n.at) !== k), files, !p || isSys(p) || p.mine || p.sender_id !== m.sender_id || (p.at && dayKey(p.at) !== k), rmode);
     if (lm) html += seenRow(L.find((x) => x.id === lastMine));
     i = j;
   }
   html += schedHtml();   // Später senden: Geplantes steht als gestrichelte Blase ganz unten
   box.innerHTML = html;
+  pvReapply();   // Privat-Modus: aufgedeckte Nachrichten bleiben nach dem Neuzeichnen aufgedeckt
   // Chat geht auf: die Nachrichten tauchen von unten nach oben nacheinander auf. Kommt währenddessen Frisches und der Verlauf wird
   // neu gezeichnet, läuft der Auftritt an derselben Stelle weiter (negative Verzögerung) statt neu zu starten oder zu springen.
   if (drawn.id !== S.id && L.length && !keepTop) cascade = { id: S.id, t0: performance.now() };
@@ -2062,6 +2112,7 @@ $("#conv").addEventListener("click", (e) => {
   if (a.dataset.a === "sched") return schedMenu(a.dataset.id);
   if (a.dataset.a === "older") return loadMsgs({ older: true });
   if (a.dataset.a === "snapopen") return openSnaps();
+  if (a.dataset.a === "dupopen") { DUP_OPEN.add(a.dataset.first); return drawMsgs({ keepTop: true }); }
   if (a.dataset.a === "snapseen") return openSnaps(false, true);
   if (a.dataset.a === "openapp") return openApp(a.dataset.chat || null);
   if (a.dataset.a === "reply") return setReply(S.msgs.find((m) => m.id === a.dataset.id));
@@ -3001,21 +3052,23 @@ function sendMode() {   // leeres Feld: Mikrofon (wie in Beeper), sonst Senden
   b.classList.toggle("mic", !txt); b.querySelector(".ms").textContent = txt ? "send" : "mic";
   b.setAttribute("aria-label", txt ? "Senden" : "Sprachnachricht aufnehmen");
   b.title = txt && !ownChat(S.id) ? "Senden – gedrückt halten für „Später senden“" : "";
-  const ai = $("#aiBtn"); if (ai) ai.hidden = !ta.value.trim() || ownChat(S.id);
+  const ai = $("#aiBtn"); if (ai) { ai.hidden = ownChat(S.id) || isKept(S.id); ai.title = ta.value.trim() ? "KI: umschreiben oder Antwort vorschlagen" : "KI: Antwort vorschlagen"; }
 }
 
 // ---------------- KI-Knopf: Nachricht umschreiben ----------------
 // Drei Stile, alle gleich beim Öffnen angefragt (IDA, günstiges Modell): Rechtschreibung (nur Fehler), Verbessern (flüssiger, gleicher Sinn und
 // gleiche Perspektive) und Förmlich (wie eine kurze Mail: Anrede, Inhalt, Gruß). Vorschau lässt sich noch ändern, dann Senden oder Übernehmen.
 const STILE = [["rechtschreibung", "spellcheck", "Rechtschreibung"], ["besser", "auto_fix_high", "Verbessern"], ["formell", "mail", "Förmlich"]];
-function aiSheet() {
-  const ta = $("#txt"), text = ta?.value.trim(); if (!text) return;
+const aiTabs = (on, can) => `<div class="aitabs"><button class="aitab ${on === "reply" ? "on" : ""}" data-tab="reply"><span class="ms">quickreply</span>Antworten</button>${can ? `<button class="aitab ${on === "rewrite" ? "on" : ""}" data-tab="rewrite"><span class="ms">auto_fix_high</span>Umschreiben</button>` : ""}</div>`;
+function aiSheet(tab) {
+  const ta = $("#txt"), text = ta?.value.trim();
+  if (tab === "reply" || !text) return aiReply();
   closeMenu(); hideFix();
   const chatId = S.id, name = clean(cur()?.title || ""), context = fixCtx();
   const res = {}; let pick = "besser";
   const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
-  d.innerHTML = `<div class="ctx-back"></div><div class="sheet fwd aish"><div class="fwd-top"><b>Mit KI umschreiben</b><button class="icon-btn" data-x="close" aria-label="Schließen"><span class="ms">close</span></button></div>
-    <div class="aichips">${STILE.map(([k, ic, t]) => `<button class="aichip" data-st="${k}"><span class="ms">${ic}</span>${t}</button>`).join("")}</div>
+  d.innerHTML = `<div class="ctx-back"></div><div class="sheet fwd aish"><div class="fwd-top"><b>KI</b><button class="icon-btn" data-x="close" aria-label="Schließen"><span class="ms">close</span></button></div>
+    ${aiTabs("rewrite", true)}<div class="aichips">${STILE.map(([k, ic, t]) => `<button class="aichip" data-st="${k}"><span class="ms">${ic}</span>${t}</button>`).join("")}</div>
     <div class="aiorig"><small>Dein Text</small>${esc(text)}</div>
     <div class="aiprev"><textarea class="aiout" rows="4" aria-label="Vorschau"></textarea><div class="aiwait"><span class="ms spin">progress_activity</span>Schreibe um …</div></div>
     <div class="sugg-btns aibtns"><button class="btn ghost" data-x="take">Übernehmen</button><button class="btn" data-x="send"><span class="ms">send</span>Senden</button></div></div>`;
@@ -3036,6 +3089,7 @@ function aiSheet() {
       .then(() => { if (d.isConnected) draw(); });
   }
   d.addEventListener("click", (e) => {
+    if (e.target.closest("[data-tab=reply]")) return aiReply();
     const st = e.target.closest("[data-st]")?.dataset.st;
     if (st) { pick = st; return draw(); }
     const x = e.target.closest("[data-x]")?.dataset.x;
@@ -3047,6 +3101,65 @@ function aiSheet() {
     ta.value = v; ta.dispatchEvent(new Event("input")); ta.focus();
   });
   document.body.append(d); draw();
+}
+
+// ---------------- KI-Knopf: Antwort vorschlagen ----------------
+// Drei Vorschläge aus dem Verlauf (mit Sprachnachrichten als Text und Hinweisen auf Fotos). Darunter ein kleiner Chat: Wünsche wie „kürzer“
+// oder „sag zu und frag nach der Uhrzeit“ – jeder Wunsch holt drei neue Vorschläge, die früheren Wünsche gelten weiter. Vorschlag antippen:
+// er steht zum Ändern im Feld darunter, dann Übernehmen (ins Eingabefeld) oder Senden. Steht schon Text im Eingabefeld, gilt er als Entwurf.
+const replyCtx = () => (S.msgs || []).filter((m) => !m.deleted && !m.pending && !m.sys).slice(-30).map((m) => {
+  const f = m.files?.[0], tr = f?.kind === "audio" ? (S.voice[f.src] || f.transcript || "") : "";
+  const media = !f ? "" : f.kind === "audio" ? `[Sprachnachricht${tr ? `: ${tr}` : ""}]` : f.sticker ? "[Sticker]" : f.kind === "image" ? "[Foto]" : f.kind === "video" ? "[Video]" : "[Datei]";
+  const text = [media, m.text || ""].filter(Boolean).join(" ").trim();
+  return { who: m.mine ? "Ich" : clean(m.sender || "") || clean(cur()?.title || "") || "Andere", text: text.slice(0, 1000) };
+}).filter((x) => x.text);
+function aiReply() {
+  const ta = $("#txt"); if (!ta) return;
+  closeMenu(); hideFix();
+  const chatId = S.id, name = clean(cur()?.title || ""), context = replyCtx(), draft = ta.value.trim();
+  const wishes = []; let list = null, err = "", pick = -1, seq = 0;
+  const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
+  d.innerHTML = `<div class="ctx-back"></div><div class="sheet fwd aish aireply"><div class="fwd-top"><b>KI</b><button class="icon-btn" data-x="close" aria-label="Schließen"><span class="ms">close</span></button></div>
+    ${aiTabs("reply", !!draft)}
+    <div class="aithread"></div>
+    <div class="aisugs"></div>
+    <textarea class="aiout" rows="3" aria-label="Gewählte Antwort" hidden></textarea>
+    <form class="aiask"><input type="text" enterkeyhint="send" placeholder="Wunsch, z. B. „kürzer“ oder „sag zu und frag nach der Uhrzeit“" aria-label="Wunsch an die KI">
+      <button class="icon-btn" type="submit" aria-label="Neue Vorschläge"><span class="ms">send</span></button></form>
+    <div class="sugg-btns aibtns"><button class="btn ghost" data-x="take" disabled>Übernehmen</button><button class="btn" data-x="send" disabled><span class="ms">send</span>Senden</button></div></div>`;
+  const thread = d.querySelector(".aithread"), sugs = d.querySelector(".aisugs"), out = d.querySelector(".aiout"), inp = d.querySelector(".aiask input");
+  const fit = () => { out.style.height = "auto"; out.style.height = `${Math.min(out.scrollHeight + 2, innerHeight * 0.3)}px`; };
+  const draw = () => {
+    thread.innerHTML = (draft ? `<div class="aiwish draft"><small>Dein Entwurf</small>${esc(draft)}</div>` : "") + wishes.map((w) => `<div class="aiwish">${esc(w)}</div>`).join("");
+    sugs.innerHTML = list === null ? '<div class="aiwait"><span class="ms spin">progress_activity</span>Überlege Antworten …</div>'
+      : err ? `<div class="aiwait"><span class="ms">error</span>${esc(err)}<button class="chip" data-x="again">Nochmal</button></div>`
+      : list.map((t, i) => `<button class="aisg ${i === pick ? "on" : ""}" data-i="${i}">${esc(t)}</button>`).join("") + '<button class="aimore" data-x="again"><span class="ms">refresh</span>Andere Vorschläge</button>';
+    out.hidden = pick < 0;
+    d.querySelectorAll("[data-x=take], [data-x=send]").forEach((b) => (b.disabled = pick < 0 || !out.value.trim()));
+    thread.scrollTop = thread.scrollHeight;
+  };
+  const ask = () => {
+    const my = ++seq; list = null; err = ""; pick = -1; out.value = ""; draw();
+    api("/korrektur/antwort", { method: "POST", body: JSON.stringify({ name, context, entwurf: draft, wuensche: wishes }) })
+      .then((r) => { if (my === seq) list = r.vorschlaege || []; }, (e) => { if (my === seq) { list = []; err = e.message || "Ging nicht"; } })
+      .then(() => { if (my === seq && d.isConnected) draw(); });
+  };
+  out.addEventListener("input", () => { if (list && pick >= 0) list[pick] = out.value; fit(); d.querySelectorAll("[data-x=take], [data-x=send]").forEach((b) => (b.disabled = !out.value.trim())); });
+  d.querySelector(".aiask").addEventListener("submit", (e) => { e.preventDefault(); const w = inp.value.trim(); if (!w) return; wishes.push(w); inp.value = ""; ask(); });
+  d.addEventListener("click", (e) => {
+    if (e.target.closest("[data-tab=rewrite]")) return aiSheet("rewrite");
+    const sg = e.target.closest(".aisg");
+    if (sg) { pick = +sg.dataset.i; out.value = list[pick]; draw(); fit(); return; }
+    const x = e.target.closest("[data-x]")?.dataset.x;
+    if (x === "again") return ask();
+    if (x === "close" || e.target.classList.contains("ctx-back")) return closeMenu();
+    const v = out.value.trim(); if (!v || (x !== "take" && x !== "send")) return;
+    closeMenu();
+    if (chatId !== S.id || !$("#txt")) return;
+    if (x === "send") { ta.value = ""; return send(v); }
+    ta.value = v; ta.dispatchEvent(new Event("input")); ta.focus();
+  });
+  document.body.append(d); ask();
 }
 
 // ---------------- Später senden ----------------
@@ -3639,7 +3752,46 @@ addEventListener("ida-fcm", async (e) => {
   } catch (err) { toast(`Anmelden ging nicht: ${err.message}`); }
   pushState(true); loadFcm();
 });
-addEventListener("ida-open", (e) => { if (e.detail?.chat) go(e.detail.chat); });   // Tipp auf eine Meldung der Android-App
+addEventListener("ida-open", (e) => { if (e.detail?.chat) go(e.detail.chat); });
+// ---------------- Teilen an IDA Chats (Android, Share.kt): aus einer anderen App „Teilen“ → Chat wählen → Fotos/Dateien liegen in der Ablage,
+// Text/Link steht im Eingabefeld; abschicken wie immer ----------------
+async function shareFile(i, f) {
+  if (f.size > MAX_UP) { toast(`${f.name || "Datei"} zu groß (höchstens 95 MB)`); return null; }
+  const parts = [], CH = 1048576;
+  for (let off = 0, n = 0; ; off += CH, n++) {
+    const b64 = NATIVE.shareChunk(i, off, CH);
+    if (!b64) break;
+    const bin = atob(b64), u = new Uint8Array(bin.length);
+    for (let k = 0; k < bin.length; k++) u[k] = bin.charCodeAt(k);
+    parts.push(u);
+    if (u.length < CH) break;
+    if (off + u.length > MAX_UP) { toast(`${f.name || "Datei"} zu groß (höchstens 95 MB)`); return null; }
+    if (n % 4 === 3) await new Promise((r) => setTimeout(r));
+  }
+  return parts.length ? new File(parts, f.name || "datei", { type: f.mime || "" }) : null;
+}
+function shareCheck() {
+  if (!NATIVE?.shareInfo) return;
+  let d; try { d = JSON.parse(NATIVE.shareInfo() || "{}"); } catch { return; }
+  const files = d.files || [], text = (d.text || "").trim();
+  if (!files.length && !text) return;
+  const what = files.length ? `${files.length} ${files.length > 1 ? "Dateien" : files[0].mime?.startsWith("image/") ? "Foto" : files[0].mime?.startsWith("video/") ? "Video" : "Datei"}` : "Link";
+  chatPick({ title: `Teilen (${what})`, verb: "An", tail: " schicken" }, async (to) => {
+    go(to.id);
+    for (let n = 0; n < 60 && !(S.id === to.id && $("#tray")); n++) await new Promise((r) => setTimeout(r, 100));   // bis der Chat offen ist
+    if (S.id !== to.id || !$("#tray")) return toast("Teilen ging nicht");
+    if (text) { const ta = $("#txt"); ta.value = ta.value.trim() ? `${ta.value.trim()} ${text}` : text; ta.dispatchEvent(new Event("input")); }
+    if (files.length) {
+      toast(files.length > 1 ? "Dateien werden geladen …" : "Wird geladen …");
+      const got = [];
+      for (let i = 0; i < files.length; i++) { const f = await shareFile(i, files[i]); if (f) got.push(f); }
+      if (got.length) trayAdd(got); else toast("Die geteilte Datei ließ sich nicht lesen");
+    }
+    NATIVE.shareClear?.();
+  });
+}
+addEventListener("ida-share", () => shareCheck());   // App lief schon: „Teilen“ kommt als Ereignis
+setTimeout(shareCheck, 900);                          // per „Teilen“ gestartet   // Tipp auf eine Meldung der Android-App
 const b64key = (k) => { const s = atob((k + "=".repeat((4 - k.length % 4) % 4)).replace(/-/g, "+").replace(/_/g, "/")); return Uint8Array.from(s, (c) => c.charCodeAt(0)); };
 async function pushSub() { try { return await (await navigator.serviceWorker.ready).pushManager.getSubscription(); } catch { return null; } }
 async function pushOn() {
@@ -3687,6 +3839,198 @@ async function pushTest() {
 
 // ---------------- Einstellungen (Zahnrad in der Leiste unten, eigene Adresse …/einstellungen) ----------------
 const readSett = () => /^einstellungen(?:\/menue)?$/.test(location.pathname.slice(BASE.length));
+// ---------------- Privat-Modus (wie „Obscure messages“ bei Beeper Desktop) ----------------
+// Nachrichten, Vorschauen in der Liste und – je nach Einstellung – Medien, Namen und Profilbilder sind unscharf. Antippen (Touch) deckt
+// eine Nachricht bzw. Zeile auf, ohne sie zu öffnen; nach PV.secs Sekunden wird sie wieder unscharf. Am PC deckt die Maus beim Drüberfahren auf.
+// Nur Klassen: body.privacy (+ .pv-media, .pv-names), aufgedeckt = .peek an .bw / .row. Weil Liste und Verlauf per innerHTML neu
+// gezeichnet werden, merkt sich PEEK die aufgedeckten Schlüssel (m:<Nachricht>, c:<Chat>) und pvReapply() setzt .peek danach wieder.
+// Eingabefeld und Entwürfe bleiben lesbar. Gespeichert nur auf diesem Gerät (localStorage), Handy und PC getrennt.
+// Pro Chat (Kontaktinfo → Privat-Modus): „immer unscharf“ gilt auch bei ausgeschaltetem Modus, „nie unscharf“ nimmt den Chat aus.
+// Unscharf ist nur, was in einem .pvc steckt: Listenzeilen und Kacheln der privaten Chats und #conv, wenn der offene Chat privat ist.
+const PV_SECS = [[3, "3 s"], [5, "5 s"], [10, "10 s"], [30, "30 s"], [0, "Nie"]];
+const pvSave = () => {
+  try { localStorage.setItem(PV_KEY, JSON.stringify(PV)); } catch { /* egal */ }
+  // Benachrichtigungen ohne Text: der Service Worker liest das aus dem Cache (er kennt kein localStorage), die Android-App über die Brücke
+  const flag = JSON.stringify({ hide: PV.on || PV.start, names: !!PV.names, chats: PV.chats || {} });
+  caches?.open("chats-flags").then((c) => c.put("/__privacy", new Response(flag))).catch(() => {});
+  try { NATIVE?.setPrivacy?.(flag); } catch { /* ältere App */ }
+};
+// Was unscharf ist (gleiche Liste wie in app.css): nur Elemente, die so etwas enthalten, schluckt das erste Antippen
+const pvSel = () => [".tx", ".was", ".poll", ".vtext", ".lp", ".file", ".last:not(:has(.drft))", ...(PV.media ? [".pic", ".vid", ".mwrap", ".stack", ".pl"] : []), ...(PV.names ? [".av", ".gname", ".rtitle"] : [])].join(",");
+// Als function (nicht const): Liste und Verlauf rufen pvReapply() schon beim Start, bevor dieser Teil durchgelaufen ist
+function pvOwn(id) { return id != null && PV.chats && id in PV.chats ? PV.chats[id] : null; }   // eigene Wahl des Chats oder null
+function pvChat(id) { const o = pvOwn(id); return o == null ? PV.on : !!o; }
+function pvAny() { return PV.on || Object.values(PV.chats || {}).some(Boolean); }
+function pvScope() {   // .pvc an die Zeilen/Kacheln der privaten Chats und an #conv (offener Chat)
+  document.querySelectorAll("#list .row[data-id], #list .ptile[data-id]").forEach((el) => el.classList.toggle("pvc", pvChat(el.dataset.id)));
+  $("#conv")?.classList.toggle("pvc", !!S.id && pvChat(S.id));
+}
+function pvApply() {
+  const b = document.body.classList, any = pvAny();
+  b.toggle("privacy", any); b.toggle("pv-media", any && PV.media); b.toggle("pv-names", any && PV.names);
+  pvScope();
+  const btn = $("#pvbtn");
+  if (btn) { btn.classList.toggle("on", PV.on); btn.querySelector(".ms").textContent = PV.on ? "visibility_off" : "visibility"; const t = PV.on ? "Privat-Modus aus (Strg+Umschalt+P)" : "Privat-Modus an (Strg+Umschalt+P)"; btn.title = t; btn.setAttribute("aria-label", t); }
+  if (!any) pvHideAll();
+}
+function pvSet(patch) { Object.assign(PV, patch); pvSave(); pvApply(); redrawSett(); }
+// Pro Chat: wie überall / immer / nie unscharf (Kontaktinfo und langes Drücken in der Liste)
+const PV_CHAT_TEXT = { "": "Wie überall", 1: "Immer unscharf", 0: "Nie unscharf" };
+const pvChatText = (id) => { const o = pvOwn(id); return o == null ? `Wie überall (${PV.on ? "gerade unscharf" : "gerade aus"})` : PV_CHAT_TEXT[o ? 1 : 0]; };
+function pvChatMenu(c) {
+  const o = pvOwn(c.id), now = o == null ? "" : o ? "1" : "0";
+  sheetPick([["", "visibility", "Wie überall", "Folgt dem Auge unten bzw. Strg+Umschalt+P"], ["1", "visibility_off", "Immer unscharf", "Auch wenn der Privat-Modus aus ist"], ["0", "lock_open", "Nie unscharf", "Auch wenn der Privat-Modus an ist"]], now, (v) => {
+    const chats = { ...PV.chats }; if (v === "") delete chats[c.id]; else chats[c.id] = v === "1" ? 1 : 0;
+    pvSet({ chats }); redrawInfo();
+    toast(v === "" ? "Privat-Modus: wie überall" : v === "1" ? "Chat ist jetzt immer unscharf" : "Chat ist nie unscharf");
+  });
+}
+const pvToggle = () => { pvSet({ on: !PV.on }); toast(PV.on ? "Privat-Modus an – antippen zeigt eine Nachricht" : "Privat-Modus aus"); };
+// Schlüssel und Element: Blase im Verlauf (.bw) oder Zeile bzw. angepinnte Kachel in der Liste (.row, .ptile)
+const pvKey = (el) => el.classList.contains("bw") ? `m:${el.dataset.id}` : `c:${el.dataset.id}`;
+const pvEl = (k) => document.querySelector(k.startsWith("m:") ? `#msgs .bw[data-id="${CSS.escape(k.slice(2))}"]` : `#list :is(.row, .ptile)[data-id="${CSS.escape(k.slice(2))}"]`);
+function pvMark(el, on) {   // die Blase samt Zitat und Absendername darüber (stehen als eigene Zeilen davor)
+  el?.classList.toggle("peek", on);
+  if (el?.classList.contains("bw")) for (let p = el.previousElementSibling; p && (p.classList.contains("rqrow") || p.classList.contains("gname")); p = p.previousElementSibling) p.classList.toggle("peek", on);
+}
+function pvPeek(el, secs = PV.secs) {
+  const k = pvKey(el);
+  clearTimeout(PEEK.get(k));
+  PEEK.set(k, secs > 0 ? setTimeout(() => pvHide(k), secs * 1000) : 0);
+  pvMark(el, true);
+}
+function pvHide(k) { clearTimeout(PEEK.get(k)); PEEK.delete(k); pvMark(pvEl(k), false); }
+function pvHideAll() { for (const k of [...PEEK.keys()]) pvHide(k); document.querySelectorAll(".peek").forEach((x) => x.classList.remove("peek")); }
+function pvReapply() { pvScope(); if (!pvAny()) return; for (const k of PEEK.keys()) pvMark(pvEl(k), true); }
+const pvTarget = (t) => {   // wozu gehört das Angetippte? Zitat/Name vor einer Blase zählen zur Blase
+  let el = t.closest?.("#msgs .bw, #list .row, #list .ptile");
+  if (!el) { const r = t.closest?.("#msgs .rqrow, #msgs .gname"); for (let n = r?.nextElementSibling; n && !el; n = n.nextElementSibling) if (n.classList.contains("bw")) el = n; }
+  return el;
+};
+// Touch: das erste Antippen deckt nur auf (schluckt den Klick: kein Chat, kein Bild, kein Menü), erst das nächste wirkt normal.
+// Läuft vor allen anderen Klick-Handlern (Capture am document). Langes Drücken (Menü) kommt über touchstart und bleibt unberührt.
+const PV_HOVER = matchMedia("(hover: hover) and (pointer: fine)");
+document.addEventListener("click", (e) => {
+  if (!pvAny() || $("#ctx")) return;
+  const el = pvTarget(e.target);
+  if (!el || !el.closest(".pvc") || el.classList.contains("peek") || !el.querySelector(pvSel())) return;
+  e.preventDefault(); e.stopPropagation();
+  pvPeek(el);
+}, true);
+// Maus: drüberfahren deckt auf, wegfahren macht nach kurzer Zeit wieder unscharf
+document.addEventListener("mouseover", (e) => {
+  if (!pvAny() || !PV_HOVER.matches) return;
+  const el = pvTarget(e.target); if (el?.closest(".pvc")) pvPeek(el, 0);
+});
+document.addEventListener("mouseout", (e) => {
+  if (!pvAny() || !PV_HOVER.matches) return;
+  const el = pvTarget(e.target); if (!el || (e.relatedTarget && pvTarget(e.relatedTarget) === el)) return;
+  const k = pvKey(el); clearTimeout(PEEK.get(k)); PEEK.set(k, setTimeout(() => pvHide(k), 600));
+});
+document.addEventListener("visibilitychange", () => { if (document.hidden) pvHideAll(); });   // App in den Hintergrund: sofort alles unscharf
+document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.code === "KeyP") { e.preventDefault(); pvToggle(); } });
+$("#pvbtn")?.addEventListener("click", pvToggle);
+pvSave(); pvApply();
+
+// ---------------- Chat-Hintergrund (nur auf diesem Gerät, IndexedDB „chats-bg“) ----------------
+// Für alle Chats (Schlüssel "*") und pro Chat: eigenes Bild, "avatar" (Profilbild des Chats, weich gezeichnet) oder pro Chat "none"
+// (dann ohne Bild, auch wenn es eins für alle gibt). Eigene Bilder liegen verkleinert (max. 2000 px, JPEG) im Gerät – kein Netz, sie stehen
+// beim Öffnen sofort da. Angezeigt hinter #conv (der Verlauf scrollt darüber, Kopf und Eingabe schweben davor), abgedunkelt um BG_DIM %
+// bzw. die eigene Stufe des Chats. Zusammengeführte Chats können dem Filter folgen: „nur WhatsApp“ → Profilbild des WhatsApp-Chats.
+const BG = new Map();   // Schlüssel → Objekt-URL, "avatar" oder "none"
+const lsJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k) || "null") ?? d; } catch { return d; } };
+const lsPut = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* egal */ } };
+let BG_DIM = lsJson("chats-bg-dim", 40);   // für alle
+const BG_DIMS_OF = lsJson("chats-bg-dims", {});   // Chat → eigene Stufe
+const BG_FOLLOW = lsJson("chats-bg-follow", {});   // zusammengeführter Chat → 1 = Hintergrund folgt dem Filter
+const BG_DIMS = [[0, "Nicht"], [20, "Leicht"], [40, "Mittel"], [60, "Stark"], [80, "Sehr stark"]];
+const dimName = (v) => BG_DIMS.find(([x]) => x === v)?.[1] || `${v} %`;
+const bgDb = () => new Promise((ok, no) => { const r = indexedDB.open("chats-bg", 1); r.onupgradeneeded = () => r.result.createObjectStore("bg"); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+const idbReq = (r) => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+const bgVal = (v) => v instanceof Blob ? URL.createObjectURL(v) : v === "avatar" ? "avatar" : "none";
+async function bgLoad() {
+  try {
+    const db = await bgDb(), st = db.transaction("bg").objectStore("bg");
+    const [keys, vals] = await Promise.all([idbReq(st.getAllKeys()), idbReq(st.getAll())]);
+    db.close();
+    keys.forEach((k, i) => BG.set(k, bgVal(vals[i])));
+  } catch { /* ohne IndexedDB (z. B. privates Fenster): kein Hintergrund */ }
+  bgApply(); redrawSett();
+}
+async function bgPut(key, val) {   // val: Blob, "avatar", "none" oder null (= wieder wie alle bzw. für alle entfernen)
+  const db = await bgDb();
+  await new Promise((ok, no) => { const t = db.transaction("bg", "readwrite"), st = t.objectStore("bg"); if (val == null) st.delete(key); else st.put(val, key); t.oncomplete = ok; t.onerror = () => no(t.error); });
+  db.close();
+  const old = BG.get(key); if (old?.startsWith("blob:")) URL.revokeObjectURL(old);
+  if (val == null) BG.delete(key); else BG.set(key, bgVal(val));
+  bgApply(); redrawInfo();
+}
+const bgOwnImg = (k) => !!BG.get(k)?.startsWith("blob:");
+// Was hinter dem Chat steht: { url, soft } (soft = Profilbild, weich gezeichnet) oder null
+function bgOf(c) {
+  const m = BG.get(c.id) || BG.get("*");
+  if (!m || m === "none") return null;
+  const o = c.id === S.id && BG_FOLLOW[c.id] && activeOnly();
+  if (o) return { url: avSrc(o), soft: true };   // Filter „nur WhatsApp“: Profilbild dieses Chats
+  if (m === "avatar") return { url: avSrc(c.av || c.id), soft: true };
+  return { url: m, soft: false };
+}
+const bgDimOf = (id) => id in BG_DIMS_OF ? BG_DIMS_OF[id] : BG_DIM;
+function bgApply() {   // als function: openChat ruft das schon beim Start
+  const el = $("#conv"); if (!el) return;
+  const c = S.id && cur(), b = c ? bgOf(c) : null, ok = b && !AV_NO.has(b.url);
+  el.classList.toggle("hasbg", !!ok); el.classList.toggle("bgsoft", !!ok && b.soft);
+  if (ok) { el.style.setProperty("--chatbg", `url("${b.url}")`); el.style.setProperty("--bgdim", bgDimOf(c.id) / 100); } else el.style.removeProperty("--chatbg");
+}
+async function bgShrink(f) {   // verkleinern, damit IndexedDB klein bleibt und das Bild schnell da ist
+  const img = await createImageBitmap(f), k = Math.min(1, 2000 / Math.max(img.width, img.height));
+  const c = document.createElement("canvas"); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height); img.close?.();
+  return new Promise((ok, no) => c.toBlob((b) => b ? ok(b) : no(new Error("Bild nicht lesbar")), "image/jpeg", .86));
+}
+function bgPick(key) {   // direkt aus dem Antippen heraus (sonst öffnet der Browser die Dateiauswahl nicht)
+  const inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*";
+  inp.onchange = async () => {
+    const f = inp.files?.[0]; if (!f) return;
+    try { await bgPut(key, await bgShrink(f)); toast(key === "*" ? "Hintergrund für alle Chats gesetzt" : "Eigener Hintergrund für diesen Chat gesetzt"); }
+    catch (e) { toast(`Ging nicht: ${e.message}`); }
+  };
+  inp.click();
+}
+const BG_NAME = { avatar: "Profilbild des Chats", none: "Keiner" };
+const bgAllText = () => bgOwnImg("*") ? "Eigenes Bild" : BG_NAME[BG.get("*")] || "Keiner";
+const bgText = (id) => { const o = BG.get(id); return bgOwnImg(id) ? "Eigenes Bild" : o === "avatar" ? "Profilbild" : o === "none" ? "Keiner" : `Wie alle Chats (${bgAllText()})`; };
+// Auswahl-Blatt für „alle“ (key "*") oder einen Chat: wie alle / Profilbild / eigenes Bild / keiner
+function bgMenu(key) {
+  const all = key === "*", o = BG.get(key), own = bgOwnImg(key);
+  const items = all ? [] : [["", "wallpaper", "Wie alle Chats", bgAllText()]];
+  items.push(["avatar", "account_circle", "Profilbild", all ? "Das Profilbild des jeweiligen Chats, weich gezeichnet" : "Das Profilbild dieses Chats, weich gezeichnet"]);
+  if (own) items.push(["cur", "image", "Eigenes Bild", "Ist gerade gesetzt"]);
+  items.push(["own", "add_photo_alternate", own ? "Anderes Bild wählen" : "Eigenes Bild wählen", all ? "Ein Bild für alle Chats, gespeichert auf diesem Gerät" : "Nur für diesen Chat, gespeichert auf diesem Gerät"],
+    [all ? "off" : "none", "hide_image", "Keiner", all ? "Chats mit eigener Einstellung behalten sie" : "Auch wenn es einen für alle Chats gibt"]);
+  sheetPick(items, own ? "cur" : o === "avatar" ? "avatar" : o === "none" ? "none" : all ? "off" : "", (v) => {
+    if (v === "own") return bgPick(key);
+    bgPut(key, v === "avatar" || v === "none" ? v : null).catch((e) => toast(`Ging nicht: ${e.message}`));
+  });
+}
+function bgDimMenu(id) {   // id = null: für alle
+  const items = [...(id ? [["", "contrast", `Wie alle Chats (${dimName(BG_DIM)})`, "Folgt der Einstellung für alle"]] : []),
+    ...BG_DIMS.map(([v, t]) => [String(v), "contrast", t, v ? `Bild um ${v} % dunkler` : "Bild in voller Helligkeit"])];
+  sheetPick(items, id ? (id in BG_DIMS_OF ? String(BG_DIMS_OF[id]) : "") : String(BG_DIM), (v) => {
+    if (!id) { BG_DIM = +v; lsPut("chats-bg-dim", BG_DIM); }
+    else { if (v === "") delete BG_DIMS_OF[id]; else BG_DIMS_OF[id] = +v; lsPut("chats-bg-dims", BG_DIMS_OF); }
+    bgApply(); redrawInfo();
+  });
+}
+function bgFollow(id) { if (BG_FOLLOW[id]) delete BG_FOLLOW[id]; else BG_FOLLOW[id] = 1; lsPut("chats-bg-follow", BG_FOLLOW); bgApply(); redrawInfo(); }
+const bgChats = () => [...new Set([...BG.keys(), ...Object.keys(BG_DIMS_OF), ...Object.keys(BG_FOLLOW)])].filter((k) => k !== "*");
+function bgReset(id) {   // alles Eigene des Chats weg: Bild, Abdunkeln, Filter-Folgen
+  delete BG_DIMS_OF[id]; delete BG_FOLLOW[id]; lsPut("chats-bg-dims", BG_DIMS_OF); lsPut("chats-bg-follow", BG_FOLLOW);
+  return BG.has(id) ? bgPut(id, null) : (bgApply(), redrawInfo());
+}
+function bgResetDims() { for (const k of Object.keys(BG_DIMS_OF)) delete BG_DIMS_OF[k]; lsPut("chats-bg-dims", BG_DIMS_OF); bgApply(); redrawInfo(); toast("Alle Chats nutzen jetzt dieselbe Abdunklung"); }
+bgLoad();
+
 function openSett(push = true) {
   if ($("#sett")) return;
   if (push && !readSett()) pushView({ sett: true }, "", `${BASE}einstellungen`);
@@ -3751,6 +4095,20 @@ function redrawSett() {
       ${row(PUSH === "on" ? "notifications_active" : "notifications_off", "Benachrichtigungen", pushTxt, `data-s="push"${PUSH === "none" ? " disabled" : ""}`, `<span class="sw${PUSH === "on" ? " on" : ""}" aria-hidden="true"></span>`)}
       ${PUSH === "on" ? row("science", "Probemeldung", "Zeigt eine Benachrichtigung auf diesem Gerät", 'data-s="test"') : ""}
       <p class="ihint">Kostet keinen Akku: Der Server weckt das Handy nur, wenn eine Nachricht kommt.</p></div>
+    <div class="icard"><small>Hintergrund</small>
+      ${row("wallpaper", "Für alle Chats", esc(bgAllText()) + (bgOwnImg("*") ? " – antippen zum Ändern" : ""), 'data-s="bgall"', bgOwnImg("*") ? `<span class="bgthumb" style="background-image:url('${esc(BG.get("*"))}')" aria-hidden="true"></span>` : '<span class="ms" aria-hidden="true">chevron_right</span>')}
+      ${row("contrast", "Abdunkeln für alle", esc(dimName(BG_DIM)) + (Object.keys(BG_DIMS_OF).length ? ` – ${Object.keys(BG_DIMS_OF).length} Chat(s) mit eigener Stufe` : " – damit die Nachrichten lesbar bleiben"), 'data-s="bgdim"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
+      ${Object.keys(BG_DIMS_OF).length ? row("restart_alt", "Eigene Abdunklung überall zurücksetzen", "Dann gilt für alle Chats dieselbe Stufe", 'data-s="bgdimreset"') : ""}
+      ${(() => { const ids = bgChats(); return ids.length ? row("tune", "Einzelne Chats", `${ids.length} mit eigener Einstellung`, 'data-s="bgchats"', '<span class="ms" aria-hidden="true">chevron_right</span>') : ""; })()}
+      <p class="ihint">Pro Chat (eigenes Bild, Profilbild, keins, eigene Abdunklung, bei Zusammenführungen „folgt dem Filter“): oben im Chat auf den Namen → „Hintergrund“. Eigene Bilder liegen auf diesem Gerät und sind sofort da, auch ohne Netz. Handy und PC haben ihre eigenen.</p></div>
+    <div class="icard"><small>Privat-Modus</small>
+      ${row(PV.on ? "visibility_off" : "visibility", "Nachrichten unscharf", PV.on ? "An – auch über das Auge unten oder Strg+Umschalt+P" : "Aus", 'data-s="pvon"', `<span class="sw${PV.on ? " on" : ""}" aria-hidden="true"></span>`)}
+      ${row("timer", "Wieder unscharf nach", PV.secs ? `${PV.secs} Sekunden` : "Nie – bleibt aufgedeckt, bis die App in den Hintergrund geht", 'data-s="pvsecs"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
+      ${row("photo", "Medien unscharf", PV.media ? "An – Fotos, Videos, Sticker und Link-Vorschauen" : "Aus – nur Text", 'data-s="pvmedia"', `<span class="sw${PV.media ? " on" : ""}" aria-hidden="true"></span>`)}
+      ${row("account_circle", "Namen und Bilder unscharf", PV.names ? "An – auch Namen und Profilbilder" : "Aus", 'data-s="pvnames"', `<span class="sw${PV.names ? " on" : ""}" aria-hidden="true"></span>`)}
+      ${row("power_settings_new", "Beim Öffnen an", PV.start ? "An – nach jedem Start und Neuladen ist der Modus an" : "Aus", 'data-s="pvstart"', `<span class="sw${PV.start ? " on" : ""}" aria-hidden="true"></span>`)}
+      ${(() => { const ids = Object.keys(PV.chats || {}), on = ids.filter((id) => PV.chats[id]).length; return ids.length ? row("tune", "Einzelne Chats", esc([on && `${on} immer unscharf`, ids.length - on && `${ids.length - on} nie unscharf`].filter(Boolean).join(" · ")), 'data-s="pvchats"', '<span class="ms" aria-hidden="true">chevron_right</span>') : ""; })()}
+      <p class="ihint">Antippen zeigt eine Nachricht kurz (öffnet dabei nichts), am PC reicht die Maus drüber. Wechselst du die App oder den Tab, ist sofort alles wieder unscharf. Benachrichtigungen zeigen dann nur „Neue Nachricht von …“. Eingabefeld und Entwürfe bleiben lesbar. Einzelne Chats stellst du über den Namen oben im Chat → „Privat-Modus“ auf immer oder nie unscharf. Gilt nur auf diesem Gerät bzw. in diesem Browser, in der App wie auf der Webseite.</p></div>
     <div class="icard"><small>WebUntis</small>
       ${UNTIS.on ? row("school", `Verbunden als ${esc(UNTIS.user || "")}`, esc([UNTIS.school, UNTIS.error ? `Gerade nicht erreichbar: ${UNTIS.error}` : `${UNTIS.items.length} ${UNTIS.items.length === 1 ? "Chat" : "Chats"}, ${UNTIS.teachers.length} Lehrkräfte`].filter(Boolean).join(" · ")), 'data-s="untis"')
         + row("logout", "Abmelden", "Die Lehrer-Chats verschwinden aus der Liste", 'data-s="untisoff"')
@@ -3776,6 +4134,9 @@ function redrawSett() {
     <div class="icard"><small>Geplante Nachrichten</small>
       ${SCHED.length ? SCHED.map((x) => person(chatOf(x.chat), `${x.status === "pending" ? "" : "Nicht gesendet · "}${whenText(x.at)}${x.silent && x.status === "pending" ? " · nur wenn du nichts schreibst" : ""} – ${x.text.replace(/\s+/g, " ").slice(0, 60)}`, `data-s="schedgo" data-id="${esc(x.chat)}"`)).join("") : '<p class="ihint">Nichts geplant. Zum Planen im Chat den Senden-Knopf gedrückt halten.</p>'}
       <p class="ihint">Der Dienst schickt sie zur Zeit ab, auch wenn die App zu ist. Bei „nur wenn ich nichts schreibe“ bleibt sie liegen, sobald du bis dahin selbst in den Chat schreibst.</p></div>
+    <div class="icard"><small>Gleiche Nachrichten</small>
+      ${row("filter_none", "Gleiche hintereinander zusammenfassen", dedupeOn() ? "An – z. B. 3-mal derselbe Sticker steht einmal da, mit „3×“" : "Aus – jede Nachricht steht einzeln da", 'data-s="dedupe"', `<span class="sw${dedupeOn() ? " on" : ""}" aria-hidden="true"></span>`)}
+      <p class="ihint">Nur wenn dieselbe Person exakt dasselbe direkt hintereinander schickt: gleicher Text, gleiche Bilder, Sticker oder Dateien. Antippen von „3×“ zeigt alle einzeln. Gilt auf diesem Gerät.</p></div>
     <div class="icard"><small>Filter im Chat</small>
       ${row("filter_list", "Filter merken", filterKeep() ? "An – der Filter bleibt pro Chat, bis du ihn änderst" : "Aus – der Filter springt auf „Alle Apps“ zurück, sobald du den Chat verlässt", 'data-s="fkeep"', `<span class="sw${filterKeep() ? " on" : ""}" aria-hidden="true"></span>`)}
       <p class="ihint">Den Filter findest du oben rechts in zusammengeführten Chats: Er zeigt dort nur die Nachrichten einer App, zum Beispiel nur WhatsApp. Geschrieben wird dann auch darüber. Gilt auf diesem Gerät.</p></div>
@@ -3823,6 +4184,17 @@ document.addEventListener("click", (e) => {
   if (a === "sttengine") { loadStt(); return sttMenu(); }
   if (a === "sttauto") return setPref("stt_auto", !PREFS.stt_auto);
   if (a === "fkeep") return setFilterKeep(!filterKeep());
+  if (a === "dedupe") { try { localStorage.setItem(DEDUPE_KEY, dedupeOn() ? "0" : "1"); } catch { /* egal */ } DUP_OPEN.clear(); drawMsgs({ keepTop: true }); return redrawSett(); }
+  if (a === "bgall") return bgMenu("*");
+  if (a === "bgdim") return bgDimMenu(null);
+  if (a === "bgdimreset") return bgResetDims();
+  if (a === "bgchats") return sheetPick(bgChats().map((id) => [id, "wallpaper", clean(chatOf(id).title || "Chat"), [bgText(id), id in BG_DIMS_OF && `abgedunkelt: ${dimName(BG_DIMS_OF[id])}`, BG_FOLLOW[id] && "folgt dem Filter"].filter(Boolean).join(" · ") + " – antippen setzt zurück"]), null, (id) => bgReset(id));
+  if (a === "pvon") return pvSet({ on: !PV.on });
+  if (a === "pvmedia") return pvSet({ media: !PV.media });
+  if (a === "pvnames") return pvSet({ names: !PV.names });
+  if (a === "pvstart") return pvSet({ start: !PV.start });
+  if (a === "pvchats") return sheetPick(Object.keys(PV.chats).map((id) => [id, PV.chats[id] ? "visibility_off" : "lock_open", clean(chatOf(id).title || "Chat"), `${PV_CHAT_TEXT[PV.chats[id] ? 1 : 0]} – antippen setzt auf „Wie überall“`]), null, (id) => { const chats = { ...PV.chats }; delete chats[id]; pvSet({ chats }); });
+  if (a === "pvsecs") return sheetPick(PV_SECS.map(([v, t]) => [String(v), "timer", t, v ? `Nach ${v} Sekunden wieder unscharf` : "Bis die App in den Hintergrund geht"]), String(PV.secs), (v) => pvSet({ secs: +v }));
   if (a === "schedgo") { closeSett(); return go(t.dataset.id); }
   if (a === "untis") return untisLogin();
   if (a === "untisoff") return sure("Von WebUntis abmelden?", "Die Lehrer-Chats verschwinden aus der Liste. In WebUntis selbst bleibt alles.", "Abmelden", true).then((ok) => ok && untisOff());

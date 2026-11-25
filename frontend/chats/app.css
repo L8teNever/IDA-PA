@@ -1304,6 +1304,23 @@ button.snapph { padding: 0; border: 0; background: none; font: inherit; font-wei
   .iitem { display: block; }
   .iitem > * { order: 0; }
 }
+/* Zweispaltig: gleichmäßige Abstände, linke Spalte bleibt beim Scrollen stehen, Kopf bündig mit dem Inhalt, Medien als kleineres Raster */
+@container (min-width: 820px) {
+  .info .ihead { max-width: 1180px; width: 100%; margin: 0 auto; padding-left: 16px; padding-right: 24px; }
+  .info .ibody { padding-top: 12px; gap: 16px; }
+  .icols { grid-template-columns: minmax(320px, 400px) minmax(0, 1fr); gap: 24px; }
+  .icol { gap: 16px; }
+  .icols > .icol:first-child { position: sticky; top: 0; }
+  .info .ihero { padding: 22px 16px 20px; background: var(--surface-high); border-radius: 22px; }
+  .info .ihero > .av { width: 112px; height: 112px; }
+  .info .ihero h2 { margin-top: 16px; }
+  .info .iacts { gap: 8px; margin-top: 20px; }
+  .info .iacts > * { max-width: none; min-width: 0; padding: 12px 4px; background: var(--surface); border-color: transparent; }
+  .info .iacts > *:hover { background: color-mix(in srgb, var(--on-surface) 6%, var(--surface)); }
+  .info .icard { padding: 14px 10px; }
+  .info .icard > small, .info .ich small { padding: 0 8px 8px; }
+  .info .igrid { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 6px; padding: 0 6px; }
+}
 
 /* Suche im Chat: am Desktop/Tablet quer die ganze Breite – Filter in einer Zeile, Treffer in Spalten, Medien als breites Raster */
 @container (min-width: 820px) {
@@ -1420,3 +1437,73 @@ button.snapph { padding: 0; border: 0; background: none; font: inherit; font-wei
 .chead:has(.callb):has(.filt) .cinfo.float { max-width: calc(100% - 172px); }
 .atile { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
 .atile img { pointer-events: none; }
+/* KI-Knopf: Reiter Antworten / Umschreiben und „Antwort vorschlagen“ mit kleinem Wunsch-Chat */
+.aitabs { display: flex; gap: 4px; padding: 3px; margin: 0 4px; border-radius: 999px; background: var(--surface-high); }
+.aitab { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; border: 0; border-radius: 999px; background: none; color: var(--muted); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer; transition: background-color .15s, color .15s; }
+.aitab .ms { font-size: 18px; }
+.aitab.on { background: var(--surface-highest); color: var(--on-surface); }
+.aitabs:has(.aitab:only-child) { display: none; }
+.aithread { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; max-height: 22vh; overflow-y: auto; padding: 0 4px; }
+.aithread:empty { display: none; }
+.aiwish { max-width: 85%; padding: 8px 12px; border-radius: 16px 16px 4px 16px; background: var(--container); color: var(--on-container); font-size: 14px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; animation: pop .18s ease-out; }
+.aiwish.draft { align-self: stretch; max-width: none; border-radius: 14px; background: var(--surface-high); color: var(--muted); font-size: 13px; }
+.aiwish small { display: block; font-size: 11px; margin-bottom: 2px; }
+.aisugs { display: flex; flex-direction: column; gap: 6px; padding: 0 4px; max-height: 40vh; overflow-y: auto; }
+.aisugs .aiwait { min-height: 120px; flex-wrap: wrap; }
+.aisg { text-align: left; padding: 11px 14px; border: 1.5px solid transparent; border-radius: 16px; background: var(--surface-high); color: var(--on-surface); font: inherit; font-size: 15px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; animation: slideup .22s var(--ease-out, ease) both; transition: background-color .15s, border-color .15s; }
+.aisg:nth-child(2) { animation-delay: .04s; } .aisg:nth-child(3) { animation-delay: .08s; }
+.aisg:hover { background: color-mix(in srgb, var(--on-surface) 6%, var(--surface-high)); }
+.aisg.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface-high)); }
+.aimore { align-self: center; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 0; border-radius: 16px; background: none; color: var(--accent); font: inherit; font-size: 13px; cursor: pointer; }
+.aimore .ms { font-size: 17px; }
+.aireply .aiout { min-height: 0; border-radius: 16px; background: var(--surface-high); }
+.aiask { display: flex; align-items: center; gap: 4px; margin: 0 4px; padding: 0 4px 0 14px; border-radius: 24px; background: var(--surface-high); }
+.aiask input { flex: 1; min-width: 0; height: 46px; border: 0; outline: 0; background: none; color: var(--on-surface); font: inherit; font-size: 15px; }
+.aiask .icon-btn { color: var(--accent); }
+
+/* ---------------- Privat-Modus (app.js: pvApply/pvScope) ----------------
+   Unscharf ist nur, was in einem .pvc steckt (Zeile/Kachel eines privaten Chats bzw. #conv beim offenen privaten Chat).
+   Aufgedeckt = .peek an der Blase (.bw, dazu Zitat und Name davor) bzw. an der Zeile. Eingabefeld und Entwürfe (.drft) bleiben lesbar. */
+body.privacy .pvc :is(.tx, .was, .poll, .vtext, .lp, .file, .rq-b, :where(.last:not(:has(.drft)))),
+body.pv-media .pvc :is(.pic, .vid, .mwrap, .stack, .pl),
+body.pv-names .pvc :is(.av, .gname, .rtitle, .pname) {
+  filter: blur(7px); user-select: none; -webkit-user-select: none; transition: filter .15s ease-out;
+}
+body.pv-names #conv.pvc .chead .t b { filter: blur(7px); user-select: none; -webkit-user-select: none; }   /* Name oben im Chat (nie aufdeckbar) */
+/* Aufgedeckt: .peek steckt in .pvc (Blase in #conv) oder ist dasselbe Element (Zeile/Kachel in der Liste); Zitat und Name davor bekommen .peek selbst */
+body.privacy :is(.pvc .peek, .pvc.peek) :is(.tx, .was, .poll, .vtext, .lp, .file, .rq-b, .last),
+body.pv-media :is(.pvc .peek, .pvc.peek) :is(.pic, .vid, .mwrap, .stack, .pl),
+body.pv-names :is(.pvc .peek, .pvc.peek) :is(.av, .gname, .rtitle, .pname),
+body.pv-names .pvc .gname.peek { filter: none; user-select: auto; -webkit-user-select: auto; }
+/* Unscharf heißt auch: kein Kopieren über langes Drücken auf den Text, kein Bild-Ziehen */
+body.privacy .pvc .bw:not(.peek) .tx { -webkit-touch-callout: none; }
+body.pv-media .pvc .bw:not(.peek) img { -webkit-user-drag: none; }
+/* Auge in der Leiste unten: an = farbig */
+#pvbtn.on { background: rgba(var(--accent-rgb), .16); color: var(--accent); }
+@media (prefers-reduced-motion: reduce) {
+  body.privacy .pvc :is(.tx, .was, .poll, .vtext, .lp, .file, .rq-b, .last, .pic, .vid, .mwrap, .stack, .pl, .av, .gname, .rtitle, .pname) { transition: none; }
+}
+
+/* ---------------- Chat-Hintergrund (app.js: bgApply) ----------------
+   Auf #conv selbst: der Verlauf (.msgs) scrollt darüber, das Bild bleibt stehen. Abgedunkelt um --bgdim, damit Blasen lesbar bleiben. */
+/* Bild als ::before hinter dem Inhalt (isolation: eigene Ebene, z-index -1 liegt dann über dem Hintergrund von .conv, unter dem Verlauf).
+   .bgsoft = Profilbild: klein und meist unscharf hochgezogen, deshalb stark weich gezeichnet und etwas satter – sieht aus wie ein Farbverlauf
+   in den Farben des Bilds. Der Rand steht 60px über, damit das Weichzeichnen keine hellen Kanten macht. */
+.conv.hasbg { isolation: isolate; }
+.conv.hasbg.bgsoft { overflow: hidden; }
+.conv.hasbg::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: linear-gradient(rgba(0,0,0,var(--bgdim, .4)), rgba(0,0,0,var(--bgdim, .4))), var(--chatbg) center / cover no-repeat; }
+.conv.hasbg.bgsoft::before { inset: -60px; background: var(--chatbg) center / cover no-repeat; filter: blur(40px) saturate(1.4) brightness(calc(1 - var(--bgdim, .4))); transform: scale(1.1); }
+.conv.hasbg :is(.sysrow, .gname, .seenrow) { text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+.conv.hasbg .day { background: color-mix(in srgb, var(--surface-high) 85%, transparent); }
+.bgthumb { flex: none; width: 40px; height: 56px; border-radius: 8px; background: var(--surface-highest) center / cover no-repeat; box-shadow: inset 0 0 0 1px var(--line); }
+
+/* ---------------- Gleiche Nachrichten zusammengefasst (app.js: sameMsg/dupBadge) ----------------
+   „3×“ neben der Blase: steht im DOM vor .bcol, order schiebt es dahinter – bei fremden rechts, bei eigenen (row-reverse) links. */
+.bw .dupn { order: 1; flex: none; align-self: center; min-width: 34px; height: 26px; padding: 0 9px; border: 0; border-radius: 13px; cursor: pointer;
+  background: color-mix(in srgb, var(--accent) 16%, var(--surface-high)); color: var(--accent); font: inherit; font-size: 13px; font-weight: 600;
+  font-variant-numeric: tabular-nums; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+  animation: pop .3s var(--ease-spring, ease-out); transition: transform .12s var(--ease-out, ease), background-color .15s; }
+.bw .dupn:hover { background: color-mix(in srgb, var(--accent) 26%, var(--surface-high)); }
+.bw .dupn:active { transform: scale(.92); }
+@media (prefers-reduced-motion: reduce) { .bw .dupn { animation: none; } }

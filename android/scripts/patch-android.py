@@ -32,6 +32,28 @@ if "PushService" not in m:
         </service>
         <provider android:name="{PKG}.PushInit" android:authorities="${{applicationId}}.pushinit" android:exported="false" android:initOrder="50" />
     </application>''', 1)
+if "ReplyReceiver" not in m:   # „Antworten“ in der Benachrichtigung (Share.kt)
+    m = m.replace("</application>", f'    <receiver android:name="{PKG}.ReplyReceiver" android:exported="false" />\n    </application>', 1)
+if "android.intent.action.SEND" not in m:   # „Teilen“ → IDA Chats (Share.kt): Text/Links, Fotos, Videos, Dateien
+    if "</activity>" not in m:
+        fail("kein </activity> im Manifest")
+    m = m.replace("</activity>", '''    <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/*" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="application/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>''', 1)
 mf.write_text(m)
 
 # ---- Gradle: Firebase Messaging ----
@@ -72,6 +94,7 @@ shutil.copy("kotlin/Push.kt", SRC / "Push.kt")
 shutil.copy("kotlin/Links.kt", SRC / "Links.kt")
 shutil.copy("kotlin/Media.kt", SRC / "Media.kt")
 shutil.copy("kotlin/Calls.kt", SRC / "Calls.kt")
+shutil.copy("kotlin/Share.kt", SRC / "Share.kt")
 
 # ---- Links: fremde Seiten nicht in der App laden, sondern in der passenden App/im Browser öffnen (Links.kt) ----
 # RustWebViewClient.kt gibt es hier noch nicht: wry erzeugt sie erst beim Rust-Build innerhalb von Gradle (rustBuild…). Deshalb
@@ -110,12 +133,14 @@ if "IDAChatsNative" not in a:
   override fun onWebViewCreate(webView: android.webkit.WebView) {
     super.onWebViewCreate(webView)
     Push.pending = intent?.getStringExtra("chat")?.takeIf { it.isNotEmpty() }
+    Share.take(intent)   // per „Teilen“ gestartet: die Seite fragt beim Start nach (shareInfo)
     bridge = Bridge(this, webView).also { webView.addJavascriptInterface(it, "IDAChatsNative") }
   }
 
   override fun onNewIntent(intent: android.content.Intent) {
     super.onNewIntent(intent)
     intent.getStringExtra("chat")?.takeIf { it.isNotEmpty() }?.let { bridge?.open(it) }
+    if (Share.take(intent)) bridge?.shared()
   }
 
   override fun onResume() { super.onResume(); Push.visible = true }

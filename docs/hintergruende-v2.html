@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IDA Chats – Hintergründe Runde 2</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{background:#07080c;color:#e8ecf5;font:15px/1.4 system-ui,sans-serif;padding:24px}
+h1{font-size:22px;margin-bottom:4px}
+p.sub{opacity:.6;margin-bottom:20px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:18px}
+.card{cursor:pointer}
+.name{margin:8px 2px 0;font-size:13px;opacity:.8}
+.phone{position:relative;height:440px;border-radius:22px;overflow:hidden;border:1px solid #ffffff22;display:flex;flex-direction:column;justify-content:flex-end;gap:8px;padding:14px}
+.phone::before,.phone::after{content:"";position:absolute;inset:-20%;pointer-events:none}
+.msg{position:relative;z-index:2;max-width:78%;padding:9px 12px;border-radius:16px;font-size:13px;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+.in{background:#ffffff1a;border:1px solid #ffffff24;border-bottom-left-radius:4px;align-self:flex-start}
+.out{background:var(--acc);color:#07101c;border-bottom-right-radius:4px;align-self:flex-end;font-weight:500}
+.bar{position:relative;z-index:2;height:38px;border-radius:19px;background:#ffffff14;border:1px solid #ffffff22;backdrop-filter:blur(12px);margin-top:4px;padding:9px 14px;font-size:12px;opacity:.7}
+body.full{overflow:hidden}
+.card.big{position:fixed;inset:0;z-index:50;background:#000d;padding:4vh 0;display:flex;flex-direction:column;align-items:center}
+.card.big .phone{width:min(420px,94vw);height:88vh}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+
+/* 1 Höhenlinien (Topo) */
+.c1{background:#0c1512;--acc:#b6f2c9}
+.c1::before{background:repeating-radial-gradient(ellipse at 30% 40%,transparent 0 18px,#b6f2c922 18px 19px),repeating-radial-gradient(ellipse at 75% 75%,transparent 0 22px,#b6f2c918 22px 23px);animation:s1 30s linear infinite alternate}
+@keyframes s1{to{transform:scale(1.2) rotate(5deg)}}
+
+/* 2 Holografisch / irisierend */
+.c2{background:#10121c;--acc:#d4c2ff}
+.c2::before{background:conic-gradient(from 0deg at 50% 50%,#ff9ad555,#9ad7ff55,#a6ffcf55,#fff29a55,#ff9ad555);filter:blur(40px);animation:s2 20s linear infinite}
+@keyframes s2{to{transform:rotate(360deg)}}
+
+/* 3 Platinen / Schaltkreis */
+.c3{background:#06140f;--acc:#7dffb3}
+.c3::before{background:linear-gradient(90deg,#7dffb31f 2px,transparent 2px) 0 0/40px 40px,linear-gradient(#7dffb31f 2px,transparent 2px) 0 0/40px 40px,radial-gradient(circle,#7dffb366 3px,transparent 4px) 20px 20px/40px 40px;mask-image:radial-gradient(circle at 50% 30%,#000,transparent 80%);-webkit-mask-image:radial-gradient(circle at 50% 30%,#000,transparent 80%)}
+
+/* 4 Wellen */
+.c4{background:linear-gradient(#071a2e,#04101c);--acc:#6fd8ff}
+.c4::before{background:repeating-radial-gradient(circle at 50% 120%,transparent 0 26px,#6fd8ff2a 26px 28px);animation:s4 6s linear infinite}
+@keyframes s4{to{transform:scale(1.15)}}
+
+/* 5 Lava-Lampe */
+.c5{background:#14081f;--acc:#ff9ad0}
+.c5::before{background:radial-gradient(circle at 30% 70%,#ff4f9a 0,transparent 25%),radial-gradient(circle at 70% 30%,#ff9a4f 0,transparent 22%),radial-gradient(circle at 50% 50%,#8f4fff 0,transparent 30%);filter:blur(25px);animation:s5 10s ease-in-out infinite alternate}
+@keyframes s5{to{transform:translateY(-12%) scale(1.2)}}
+
+/* 6 Diagonales Licht (Light Leak) */
+.c6{background:#0a0a10;--acc:#ffc58a}
+.c6::before{background:linear-gradient(120deg,transparent 30%,#ff9a5a55 45%,#ff5aa055 55%,transparent 70%);filter:blur(30px);animation:s6 9s ease-in-out infinite alternate}
+@keyframes s6{to{transform:translateX(18%)}}
+
+/* 7 Punkt-Raster mit Verlauf */
+.c7{background:#0b0d14;--acc:#9bb8ff}
+.c7::before{background:radial-gradient(circle,#ffffff35 1.2px,transparent 1.6px) 0 0/22px 22px;mask-image:linear-gradient(135deg,#000,transparent 70%);-webkit-mask-image:linear-gradient(135deg,#000,transparent 70%)}
+.c7::after{background:radial-gradient(50% 35% at 85% 10%,#4f6bff66,transparent)}
+
+/* 8 Regen auf Glas */
+.c8{background:linear-gradient(#10202e,#0a121b);--acc:#a9d6ff}
+.c8::before{background:radial-gradient(circle,#ffffff2a 0 2px,transparent 3px) 0 0/37px 53px,radial-gradient(circle,#ffffff1c 0 3px,transparent 4px) 13px 29px/61px 79px;animation:s8 6s linear infinite}
+@keyframes s8{to{background-position:0 53px,13px 108px}}
+
+/* 9 Energie-Ringe */
+.c9{background:#07070f;--acc:#ff7a7a}
+.c9::before{background:repeating-radial-gradient(circle at 50% 40%,transparent 0 30px,#ff4d6d33 30px 32px);mask-image:radial-gradient(circle at 50% 40%,#000,transparent 70%);-webkit-mask-image:radial-gradient(circle at 50% 40%,#000,transparent 70%);animation:s9 5s ease-in-out infinite alternate}
+.c9::after{background:radial-gradient(circle at 50% 40%,#ff4d6d55 0,transparent 25%)}
+@keyframes s9{to{transform:scale(1.2)}}
+
+/* 10 Schräge Glasflächen */
+.c10{background:#0d1018;--acc:#8fe3d4}
+.c10::before{background:linear-gradient(115deg,#1b2a3d 0 30%,transparent 30%),linear-gradient(115deg,transparent 30%,#16323a 30% 55%,transparent 55%),linear-gradient(115deg,transparent 55%,#222040 55% 80%,transparent 80%)}
+.c10::after{background:linear-gradient(115deg,transparent 28%,#ffffff22 30%,transparent 32%),linear-gradient(115deg,transparent 53%,#8fe3d433 55%,transparent 57%),linear-gradient(115deg,transparent 78%,#ffffff1a 80%,transparent 82%)}
+</style>
+</head>
+<body>
+<h1>IDA Chats – Hintergründe Runde 2</h1>
+<p class="sub">Antippen = Vollbild, nochmal antippen = zurück.</p>
+<div class="grid" id="g"></div>
+<script>
+const names=["Höhenlinien","Holografisch","Platinen","Wellen","Lava-Lampe","Light Leak","Punkt-Raster","Regen auf Glas","Energie-Ringe","Schräge Glasflächen"];
+const g=document.getElementById("g");
+names.forEach((n,i)=>{
+  const c=document.createElement("div");c.className="card";
+  c.innerHTML=`<div class="phone c${i+1}">
+    <div class="msg in">Na, was geht heute?</div>
+    <div class="msg out">Neue Hintergründe, Runde 2 😎</div>
+    <div class="msg in">Die sehen ja ganz anders aus</div>
+    <div class="msg out">Genau das war der Plan</div>
+    <div class="bar">Nachricht schreiben…</div></div>
+    <div class="name">${i+1}. ${n}</div>`;
+  c.onclick=()=>{c.classList.toggle("big");document.body.classList.toggle("full")};
+  g.appendChild(c);
+});
+</script>
+</body>
+</html>

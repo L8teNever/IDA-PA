@@ -45,6 +45,15 @@ async function roundIcon(id) {
     return `data:image/png;base64,${btoa(bin)}`;
   } catch { return null; }
 }
+// Privat-Modus (app.js: pvSave legt die Einstellung unter /__privacy ab – der Service Worker kennt kein localStorage):
+// ist der Chat unscharf, zeigt die Meldung keinen Text, nur „Neue Nachricht von …“; bei „Namen und Bilder“ auch keinen Namen und kein Bild.
+async function privacyOf(chat) {
+  try {
+    const r = await (await caches.open("chats-flags")).match("/__privacy"); if (!r) return null;
+    const f = await r.json(), own = f.chats && chat in f.chats ? f.chats[chat] : null;
+    return (own == null ? f.hide : !!own) ? { names: !!f.names } : null;
+  } catch { return null; }
+}
 self.addEventListener("push", (e) => {
   let p = {};
   try { p = e.data ? e.data.json() : {}; } catch { /* leer */ }
@@ -52,9 +61,12 @@ self.addEventListener("push", (e) => {
     const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     // App ist gerade offen und sichtbar: dort erscheint schon der Hinweis oben – keine zusätzliche Meldung
     if (wins.some((w) => w.visibilityState === "visible" && w.focused)) return;
-    const icon = (p.av && await roundIcon(p.av)) || "/icons/icon-192.png";
-    await self.registration.showNotification(p.title || "Chats", {
-      body: p.body || "Neue Nachricht", icon, badge: "/icons/badge-96.png", tag: `chat-${p.chat || ""}`, renotify: true,
+    const pv = p.chat ? await privacyOf(p.chat) : null;
+    const icon = (!pv?.names && p.av && await roundIcon(p.av)) || "/icons/icon-192.png";
+    const title = pv?.names ? "Chats" : p.title || "Chats";
+    const body = pv ? (pv.names ? "Neue Nachricht" : `Neue Nachricht von ${p.title || "Chats"}`) : p.body || "Neue Nachricht";
+    await self.registration.showNotification(title, {
+      body, icon, badge: "/icons/badge-96.png", tag: `chat-${p.chat || ""}`, renotify: true,
       timestamp: p.at ? Date.parse(p.at) || Date.now() : Date.now(), data: { chat: p.chat || "" },
     });
   })());

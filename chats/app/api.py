@@ -1444,6 +1444,34 @@ async def korrektur_stil(body: StilReq):
     return {"text": d["text"].strip()}
 
 
+class AntwortReq(BaseModel):
+    name: str = Field(default="", max_length=120)
+    me: str = Field(default="", max_length=80)
+    context: list[FixCtx] = Field(default_factory=list, max_length=40)
+    entwurf: str = Field(default="", max_length=4000)
+    wuensche: list[str] = Field(default_factory=list, max_length=12)
+
+
+@router.post("/korrektur/antwort")
+async def korrektur_antwort(body: AntwortReq):
+    """KI-Knopf: drei Antwortvorschläge aus dem Verlauf; mit „wuensche“ (kleiner Chat mit der KI) angepasst. Über IDA, günstiges Modell."""
+    global _fix
+    url = get_settings().ida_url.rstrip("/")
+    if not url:
+        raise HTTPException(409, "IDA ist nicht verbunden")
+    if _fix is None:
+        _fix = httpx.AsyncClient(timeout=20)
+    try:
+        r = await _fix.post(f"{url}/api/v1/korrektur/antwort", json=body.model_dump(), timeout=60)
+        d = r.json() if r.status_code == 200 else {}
+    except (httpx.HTTPError, ValueError) as e:
+        raise HTTPException(502, "IDA nicht erreichbar") from e
+    v = [str(x).strip() for x in d.get("vorschlaege") or [] if str(x).strip()][:3]
+    if not d.get("ok") or not v:
+        raise HTTPException(503, "Gerade kein KI-Modell frei")
+    return {"vorschlaege": v}
+
+
 def is_local(src: str) -> bool:
     return bool(LOCAL.match(src)) and ".." not in src
 

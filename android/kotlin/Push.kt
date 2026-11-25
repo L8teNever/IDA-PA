@@ -27,6 +27,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
@@ -52,11 +53,21 @@ import java.net.URL
 object Push {
     private const val PREFS = "ida_push"
     private const val CHANNEL = "chats"
+    const val REPLY_KEY = "reply"
     @Volatile var visible = false          // App gerade im Vordergrund: dann zeigt die Seite selbst den Hinweis
     @Volatile var pending: String? = null   // Chat aus einer angetippten Meldung, den die Seite beim Start öffnen soll
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     fun enabled(ctx: Context) = prefs(ctx).getBoolean("on", false)
+
+    /** Privat-Modus der Seite (app.js: pvSave): {hide, names, chats: {Chat: 1|0}}. Gemerkt, weil Meldungen auch bei geschlossener App kommen. */
+    fun setPrivacy(ctx: Context, json: String) { prefs(ctx).edit().putString("privacy", json).apply() }
+    /** null = Meldung normal; sonst ohne Text (und bei names=true auch ohne Namen und Bild). */
+    private fun privacy(ctx: Context, chat: String): Boolean? = try {
+        val f = JSONObject(prefs(ctx).getString("privacy", null) ?: "{}")
+        val own = f.optJSONObject("chats")?.takeIf { chat.isNotEmpty() && it.has(chat) }?.optInt(chat)
+        if (if (own == null) f.optBoolean("hide") else own == 1) f.optBoolean("names") else null
+    } catch (e: Exception) { null }
 
     /** Firebase mit den gemerkten Daten einrichten. false = noch nichts gemerkt oder Daten unbrauchbar. */
     fun init(ctx: Context): Boolean {
@@ -97,6 +108,7 @@ object Push {
 
     /** Adresse der Chats-Seite merken: von dort holt [avatar] das Profilbild. */
     fun origin(ctx: Context, o: String) = prefs(ctx).edit().putString("origin", o).apply()
+    fun originOf(ctx: Context): String = prefs(ctx).getString("origin", null) ?: "@CHATS_URL@"
 
     /**
      * Profilbild des Chats, rund zugeschnitten – oder null (dann bleibt es beim App-Symbol). Die Anmeldung (Cloudflare) kommt aus den
@@ -107,7 +119,7 @@ object Push {
         return try {
             val f = File(ctx.cacheDir, "av-" + Integer.toHexString(av.hashCode()))
             if (!f.exists() || System.currentTimeMillis() - f.lastModified() > 86_400_000L) {
-                val url = (prefs(ctx).getString("origin", null) ?: "@CHATS_URL@") + "/api/v1/avatar/" + Uri.encode(av)
+                val url = originOf(ctx) + "/api/v1/avatar/" + Uri.encode(av)
                 val c = URL(url).openConnection() as HttpURLConnection
                 try {
                     c.connectTimeout = 4000
@@ -152,13 +164,15 @@ object Push {
         val chat = d["chat"].orEmpty()
         val open = Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP).putExtra("chat", chat)
         val pi = PendingIntent.getActivity(ctx, chat.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val body = d["body"].orEmpty()
-        val title = d["title"]?.takeIf { it.isNotEmpty() } ?: "Chats"
+        val pv = if (d["test"] == "1" || d["quiet"] == "1") null else privacy(ctx, chat)
+        val realTitle = d["title"]?.takeIf { it.isNotEmpty() } ?: "Chats"
+        val title = if (pv == true) "Chats" else realTitle
+        val body = when (pv) { null -> d["body"].orEmpty(); true -> "Neue Nachricht"; false -> "Neue Nachricht von $realTitle" }
         val b = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle(title).setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-        val pic = avatar(ctx, d["av"].orEmpty())
+        val pic = if (pv == true) null else avatar(ctx, d["av"].orEmpty())
         if (pic != null && chat.isNotEmpty()) {
             // Als Unterhaltung zeigt Android das Profilbild vorn anstelle des App-Symbols.
             val icon = IconCompat.createWithBitmap(pic)
@@ -171,6 +185,18 @@ object Push {
                 if (ShortcutManagerCompat.pushDynamicShortcut(ctx, sc)) b.setShortcutId("chat-$chat")
             } catch (e: Exception) { /* ohne Kurzbefehl bleibt es eine normale Meldung mit Bild */ }
         }
+        // „Antworten“ direkt in der Meldung (ReplyReceiver in Share.kt) – nicht für Ida/WebUntis und die Test-Meldung
+        val from = d["from"].orEmpty().ifEmpty { chat }
+        if (chat.isNotEmpty() && from != "ida" && !from.startsWith("untis:") && d["test"] != "1") {
+            val ri = RemoteInput.Builder(REPLY_KEY).setLabel("Antworten").build()
+            val rIntent = Intent(ctx, ReplyReceiver::class.java).putExtra("chat", chat).putExtra("from", from).putExtra("title", title)
+            val rFlags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+            val rpi = PendingIntent.getBroadcast(ctx, ("reply-$chat").hashCode(), rIntent, rFlags)
+            b.addAction(NotificationCompat.Action.Builder(IconCompat.createWithResource(ctx, android.R.drawable.ic_menu_send), "Antworten", rpi)
+                .addRemoteInput(ri).setAllowGeneratedReplies(true).setShowsUserInterface(false)
+                .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY).build())
+        }
+        if (d["quiet"] == "1") b.setOnlyAlertOnce(true).setSilent(true)
         val n = b.setCategory(NotificationCompat.CATEGORY_MESSAGE).setPriority(NotificationCompat.PRIORITY_HIGH)
             .setNumber(d["unread"]?.toIntOrNull() ?: 0)
             .setAutoCancel(true).setContentIntent(pi).build()
@@ -223,6 +249,8 @@ class Bridge(private val act: MainActivity, private val web: WebView) {
 
     @JavascriptInterface fun dismiss(chat: String) = act.runOnUiThread { if (own()) Push.dismiss(act, chat) }
 
+    @JavascriptInterface fun setPrivacy(json: String) = act.runOnUiThread { if (own()) Push.setPrivacy(act, json) }
+
     @JavascriptInterface fun pendingChat(): String { val p = Push.pending.orEmpty(); Push.pending = null; return p }
 
     // --- Letzte Fotos und Videos fürs Plus-Menü (Media.kt). Die Seite ruft das von einem anderen Thread: Die Adressprüfung läuft deshalb auf
@@ -263,6 +291,15 @@ class Bridge(private val act: MainActivity, private val web: WebView) {
     @JavascriptInterface fun callWhatsApp(number: String): String = ui("error") { Calls.whatsapp(act, number) }
 
     @JavascriptInterface fun contactsState(): String = if (try { Calls.contactsAllowed(act) } catch (e: Throwable) { false }) "yes" else "no"
+
+    // --- Teilen an IDA Chats (Share.kt): die Seite holt, was geteilt wurde, lässt einen Chat wählen und lädt die Dateien stückweise ---
+    @JavascriptInterface fun shareInfo(): String = try { if (ownSync()) Share.info(act) else "{}" } catch (e: Throwable) { "{}" }
+
+    @JavascriptInterface fun shareChunk(i: Int, off: Double, len: Int): String = try { if (ownSync()) Share.chunk(act, i, off.toLong(), len) else "" } catch (e: Throwable) { "" }
+
+    @JavascriptInterface fun shareClear() = Share.clear()
+
+    fun shared() = act.runOnUiThread { event("ida-share", JSONObject()) }
 
     fun open(chat: String) = act.runOnUiThread { event("ida-open", JSONObject().put("chat", chat)) }
 }

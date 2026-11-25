@@ -14,8 +14,8 @@ läuft nur, solange sie sichtbar ist (so macht es die Website selbst).
 | 1 Gerüst (Rust/Tauri, WebView auf die Chats-Seite) | fertig |
 | 2 Anmeldung (Cloudflare Access in der WebView, Cookie bleibt) | über die WebView; am Gerät prüfen |
 | 3 Benachrichtigungen über FCM | läuft (Probemeldung am 16.11.2026 angekommen) |
-| 4 Antworten / Gelesen direkt aus der Meldung | offen |
-| 5 Teilen aus anderen Apps, Zähler am Symbol | offen (Mikrofon- und Kamera-Recht sind schon gesetzt) |
+| 4 Antworten direkt aus der Meldung (Gelesen noch offen) | erledigt (Share.kt, `ReplyReceiver`) |
+| 5 Teilen aus anderen Apps (Zähler am Symbol noch offen) | erledigt (Share.kt, `shareInfo`/`shareChunk`) |
 | 7 Bauen, Signieren, Release über GitHub Actions | fertig |
 | In-App-Hinweis auf eine neuere Version | offen |
 
@@ -46,6 +46,10 @@ Die Seite nennt nur eine ID, die Adresse baut `Media.kt` selbst aus `MediaStore`
 (auf dem UI-Thread, weil `WebView.getUrl` nur dort erlaubt ist), und gibt bei jedem Fehler eine leere Antwort statt abzustürzen.
 Rechte: ab Android 13 `READ_MEDIA_IMAGES`/`READ_MEDIA_VIDEO` (ab 14 auch „nur ausgewählte Fotos“, `READ_MEDIA_VISUAL_USER_SELECTED`), davor `READ_EXTERNAL_STORAGE`; gefragt wird erst beim
 ersten Öffnen des Menüs („Zugriff erlauben“). Das braucht eine neue APK; die ältere App zeigt weiter nur die Leiste.
+
+Antworten aus der Meldung (`android/kotlin/Share.kt`, `ReplyReceiver`): Jede Chat-Meldung (nicht Ida/WebUntis) hat „Antworten“ mit Texteingabe (RemoteInput). Der Empfänger schickt `POST {origin}/api/v1/chats/{from}/send` mit den Cookies der WebView (Cloudflare Access); `from` ist der echte Beeper-Chat aus der Meldung. Danach verschwindet die Meldung („Gesendet an …“); bei Fehler (z. B. Anmeldung abgelaufen) kommt sie leise mit dem Fehler wieder.
+
+Teilen an IDA Chats (`Share.kt`, Manifest: `SEND`/`SEND_MULTIPLE` für Text, Bilder, Videos, Audio, Dateien): Die Activity merkt sich Text und Adressen (`Share.take`), die Seite fragt beim Start bzw. auf das Ereignis `ida-share` nach (`shareInfo()`, einmal pro Teilen), lässt einen Chat wählen (`chatPick`) und lädt die Dateien stückweise (`shareChunk(i, off, len)`) in die Ablage; Text/Link kommt ins Eingabefeld. Höchstens 10 Dateien, je 95 MB.
 
 Anrufen aus dem Chat-Kopf (`android/kotlin/Calls.kt`, Brücke `callPhone`, `callWhatsApp`, `contactsState`): Telefon ruft mit dem Recht `CALL_PHONE` direkt an, sonst öffnet sich die Telefon-App mit der Nummer (das Recht wird dabei erfragt). WhatsApp hat keinen öffentlichen Anruf-Link; `Calls.kt` sucht in den Kontakten die Zeile „Sprachanruf“ (`vnd.com.whatsapp.voip.call`), die WhatsApp zu jeder Nummer mit WhatsApp anlegt, und öffnet sie. Dafür braucht es `READ_CONTACTS`, und die Nummer muss in den Kontakten stehen; sonst öffnet die Seite den WhatsApp-Chat (`wa.me`).
 
@@ -97,7 +101,7 @@ Android weckt eine geschlossene App nur über Googles Push-Dienst FCM, und der b
 - API: `GET /fcm` (Stand), `PUT /fcm/client`, `PUT /fcm/account` (Datei als Body), `DELETE /fcm`, `GET /fcm/client`,
   `POST /fcm/register`, `POST /fcm/unregister`, `POST /fcm/test` (jeweils `{"token": …}`). Einstellung `ANDROID_PACKAGE` (Standard
   `com.example.chats`) wählt die passende App aus der `google-services.json`.
-- Brücke Seite ⇄ App: `window.IDAChatsNative` (`pushState()`, `pushSetup(json)`, `pushOff()`, `pendingChat()`, `dismiss(chat)`), Antworten als
+- Brücke Seite ⇄ App: `window.IDAChatsNative` (`pushState()`, `pushSetup(json)`, `pushOff()`, `pendingChat()`, `dismiss(chat)`, `setPrivacy(json)` für den Privat-Modus der Meldungen), Antworten als
   Ereignisse `ida-fcm` (`{token, error}`) und `ida-open` (`{chat}`). Die Brücke reagiert nur auf Seiten unter `example.com`.
 
 ## Signierschlüssel

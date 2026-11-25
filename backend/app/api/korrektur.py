@@ -150,3 +150,70 @@ async def stil(body: Stil):
         if not out.limit_hit:
             break
     return {"ok": False}
+
+
+# ---------------- KI-Knopf: Antwort vorschlagen (mit Wünschen, wie in einem kleinen Chat) ----------------
+ANTWORT = ("Du hilfst beim Antworten in einem privaten Chat (WhatsApp, Instagram, Snapchat …). Im <verlauf> stehen die letzten Nachrichten, "
+           "„Ich“ ist die Person, für die du schreibst. Schlage drei verschiedene, passende Antworten vor, die „Ich“ als Nächstes schicken "
+           "könnte: kurz und natürlich wie echte Chat-Nachrichten, in der Sprache, im Ton und mit der Anrede des Verlaufs (wer duzt, duzt; "
+           "Umgangssprache und Emojis nur, wenn „Ich“ sie auch nutzt). Die drei sollen sich unterscheiden (z. B. zusagen / nachfragen / "
+           "locker ablehnen, oder kurz / ausführlicher). Erfinde keine Fakten, Zeiten oder Orte, die nicht aus dem Verlauf oder den Wünschen "
+           "hervorgehen. Steht ein <entwurf> dabei, ist das, was „Ich“ schon angefangen hat; baue darauf auf. Stehen <wuensche> dabei, "
+           "befolge sie genau, der letzte Wunsch zählt am meisten (z. B. „kürzer“, „sag zu und frag nach der Uhrzeit“, „ich möchte "
+           "antworten, dass …“). Antworte NUR mit JSON: {\"vorschlaege\": [\"…\", \"…\", \"…\"]}")
+
+
+class Antwort(BaseModel):
+    name: str = Field(default="", max_length=120)          # Chat/Gegenüber
+    me: str = Field(default="", max_length=80)
+    context: list[Ctx] = Field(default_factory=list, max_length=40)
+    entwurf: str = Field(default="", max_length=4000)      # was schon im Eingabefeld steht
+    wuensche: list[str] = Field(default_factory=list, max_length=12)   # „kürzer“, „sag zu“ … (älteste zuerst)
+
+
+def _vorschlaege(raw: str) -> list[str]:
+    import json
+    s = raw.strip()
+    for cand in (s, s[s.find("{"):s.rfind("}") + 1] if "{" in s else "", s[s.find("["):s.rfind("]") + 1] if "[" in s else ""):
+        if not cand:
+            continue
+        try:
+            d = json.loads(cand)
+        except ValueError:
+            continue
+        items = d.get("vorschlaege") if isinstance(d, dict) else d
+        if isinstance(items, list):
+            out = [str(x).strip().strip('"').strip() for x in items if isinstance(x, (str, int, float)) and str(x).strip()]
+            if out:
+                return out[:3]
+    return []
+
+
+@router.post("/antwort")
+async def antwort(body: Antwort):
+    """{ok, vorschlaege: [3 Texte]} – Antwortvorschläge aus dem Verlauf, auf Wunsch angepasst; ok=false, wenn kein Modell kann."""
+    head = []
+    if body.name.strip():
+        head.append(f"<chat>{body.name.strip()}</chat>")
+    if body.me.strip():
+        head.append(f"<ich>{body.me.strip()}</ich>")
+    lines = "\n".join(f"{c.who or '?'}: {c.text}" for c in body.context if c.text.strip())
+    head.append(f"<verlauf>\n{lines or '(leer)'}\n</verlauf>")
+    if body.entwurf.strip():
+        head.append(f"<entwurf>\n{body.entwurf.strip()}\n</entwurf>")
+    w = [x.strip()[:500] for x in body.wuensche if x.strip()]
+    if w:
+        head.append("<wuensche>\n" + "\n".join(f"- {x}" for x in w) + "\n</wuensche>")
+    prompt = "\n".join(head)
+    model = get_settings().cheap_model
+    async with session_scope() as db:
+        accs = [a for a in await providers.accounts_for(db, model) if providers.logged_in(a)]
+    for acc in accs:
+        if await providers.exhausted(acc):
+            continue
+        out = await runner.run(RunSpec(model=model, account=acc, prompt=prompt, system=ANTWORT, effort="low"))
+        if out.ok and (v := _vorschlaege(out.text)):
+            return {"ok": True, "vorschlaege": v}
+        if not out.limit_hit:
+            break
+    return {"ok": False}
