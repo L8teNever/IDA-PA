@@ -452,7 +452,41 @@ body.kb .composer, body.kb .recbar { padding-bottom: 8px; }
 .it b { font-weight: 400; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .it small { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .iperson > .av { width: 44px; height: 44px; }
+.iperson .iout { flex: none; color: var(--muted); }
+.iperson .iout:hover { color: #ff6b6b; }
 .iadm { flex: none; font-size: 12px; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 50%, transparent); border-radius: 10px; padding: 2px 8px; }
+
+/* Chat-Statistiken auf der Info-Seite (.istat) */
+.istat .ich { align-items: center; gap: 8px; }
+.ist-head-r { display: inline-flex; align-items: center; gap: 4px; padding-right: 4px; }
+.istat .ich .ist-head-r small { padding: 0; }
+.ist-sync { display: inline-flex; align-items: center; gap: 5px; color: var(--accent) !important; font-variant-numeric: tabular-nums; }
+.istat .ms.spin { font-size: 16px; animation: spin .9s linear infinite; }
+.ist-ref { width: 30px; height: 30px; color: var(--muted); }
+.ist-ref .ms { font-size: 18px; }
+.ist-sec { padding: 4px 8px 10px; display: flex; flex-direction: column; gap: 7px; }
+.ist-split-h { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 14px; font-variant-numeric: tabular-nums; }
+.ist-split-h b { font-weight: 600; }
+.ist-split-h small { color: var(--muted); font-size: 12px; }
+.ist-bar { display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: var(--surface-highest); gap: 2px; }
+.ist-bar.sm { height: 6px; }
+.ist-me { background: var(--accent); border-radius: 999px 2px 2px 999px; transition: width .35s var(--ease-out, ease); min-width: 0; }
+.ist-ot { background: color-mix(in srgb, var(--on-surface) 28%, transparent); border-radius: 2px 999px 999px 2px; transition: width .35s var(--ease-out, ease); min-width: 0; }
+.ist-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 0 4px 8px; }
+.ist-box { background: var(--surface-highest); border-radius: 16px; padding: 11px 12px; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ist-box small { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ist-box b { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.25; color: var(--on-surface); }
+.ist-box > span { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ist-box.wide { margin: 0 4px 6px; gap: 6px; }
+.ist-wh { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.ist-wh .ist-sub { color: var(--muted); font-size: 11px; flex: none; }
+.ist-apps { display: flex; flex-direction: column; gap: 6px; padding: 4px 4px 2px; }
+.ist-app { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 14px; background: var(--surface-highest); font-size: 13px; font-variant-numeric: tabular-nums; }
+.ist-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: var(--na, var(--nc, var(--accent))); }
+.ist-app b { font-weight: 500; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ist-app-m { color: var(--on-surface); }
+.ist-app small { color: var(--muted); font-size: 12px; }
+.ist-err { color: #ff8a80 !important; }
 
 /* ---------------- Schwebender Kopf und schwebende Eingabe: der Chat läuft dahinter durch ---------------- */
 .conv .float, .conv .composer .attach, .conv .composer .inwrap, .conv .composer .send.mic, .conv .recbar {
@@ -876,7 +910,7 @@ body.lsrch .ldock { display: none; }
 .dfab:active { border-radius: 16px; transform: scale(.96); }
 .dfab.on { background: var(--container); color: var(--on-container); }
 .dbar { height: 48px; border-radius: 24px; display: flex; align-items: center; gap: 2px; padding: 0 6px; }
-.dbar a[hidden] { display: none; }
+.dbar [hidden] { display: none; }
 .dbar a { text-decoration: none; -webkit-tap-highlight-color: transparent; }
 .dbar button, .dbar a { width: 52px; height: 36px; border: 0; border-radius: 18px; background: none; color: var(--on-surface); display: grid; place-items: center; transition: background-color .15s, border-radius .2s var(--ease-out, ease); }
 .dbar button .ms, .dbar a .ms { font-size: 22px; }
@@ -1490,8 +1524,7 @@ body.pv-media .pvc .bw:not(.peek) img { -webkit-user-drag: none; }
 /* Bild als ::before hinter dem Inhalt (isolation: eigene Ebene, z-index -1 liegt dann über dem Hintergrund von .conv, unter dem Verlauf).
    .bgsoft = weichgezeichnet (Stufe in --bgblur, Profilbild automatisch stark, eigenes Bild automatisch scharf); .bgpf = Profilbild, dazu etwas satter – sieht aus wie ein Farbverlauf
    in den Farben des Bilds. Der Rand steht das 1,5-Fache der Stufe über, damit das Weichzeichnen keine hellen Kanten macht. */
-.conv.hasbg { isolation: isolate; }
-.conv.hasbg.bgsoft { overflow: hidden; }
+.conv.hasbg { isolation: isolate; overflow: hidden; }
 .conv.hasbg::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
   background: linear-gradient(rgba(0,0,0,var(--bgdim, .4)), rgba(0,0,0,var(--bgdim, .4))), var(--chatbg) var(--bgpos, center) / cover no-repeat; }
 /* Weichgezeichnet (Stufe in --bgblur): größer als der Chat, sonst würden die Ränder hell ausfransen; Profilbilder dazu etwas kräftiger in der Farbe */
@@ -1500,6 +1533,28 @@ body.pv-media .pvc .bw:not(.peek) img { -webkit-user-drag: none; }
 .conv.hasbg :is(.sysrow, .gname, .seenrow) { text-shadow: 0 1px 3px rgba(0,0,0,.8); }
 .conv.hasbg .day { background: color-mix(in srgb, var(--surface-high) 85%, transparent); }
 .bgthumb { flex: none; width: 40px; height: 56px; border-radius: 8px; background: var(--surface-highest) center / cover no-repeat; box-shadow: inset 0 0 0 1px var(--line); }
+
+/* Handy-Übergang Übersicht ⇄ Chat: backdrop-filter auf View-Transition-Elementen macht in Chromium/WebView Pixelrauschen an den runden Knöpfen */
+html.vt-run .conv .float, html.vt-run .conv .composer .attach, html.vt-run .conv .composer .inwrap, html.vt-run .conv .composer .send.mic, html.vt-run .conv .recbar {
+  -webkit-backdrop-filter: none; backdrop-filter: none; background: color-mix(in srgb, var(--surface-high) 94%, transparent);
+}
+
+/* Hintergrund auch auf der Kontakt-/Gruppeninfo (#info) */
+.info.hasbg { isolation: isolate; overflow: hidden; }
+.info.hasbg::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: linear-gradient(rgba(0,0,0,var(--infodim, .4)), rgba(0,0,0,var(--infodim, .4))), var(--infobg) var(--infopos, center) / cover no-repeat; }
+.info.hasbg.bgsoft::before { inset: calc(var(--infoblur, 40px) * -1.5); background: var(--infobg) var(--infopos, center) / cover no-repeat; filter: blur(var(--infoblur, 40px)) brightness(calc(1 - var(--infodim, .4))); transform: scale(1.1); }
+.info.hasbg.bgsoft.bgpf::before { filter: blur(var(--infoblur, 40px)) saturate(1.4) brightness(calc(1 - var(--infodim, .4))); }
+.info.hasbg .ihead { background: linear-gradient(to bottom, color-mix(in srgb, var(--surface) 65%, transparent), transparent); }
+.info.hasbg .icard { background: color-mix(in srgb, var(--surface-high) 82%, transparent); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+.info.hasbg .ist-box, .info.hasbg .ist-app { background: color-mix(in srgb, var(--surface-highest) 72%, transparent); }
+.info.hasbg .iacts > * { background: color-mix(in srgb, var(--surface-high) 72%, transparent); border-color: color-mix(in srgb, var(--on-surface) 14%, transparent); }
+.info.hasbg .ihero h2, .info.hasbg .ihero p { text-shadow: 0 1px 4px rgba(0,0,0,.7); }
+@container (min-width: 820px) {
+  .info.hasbg .ihero { background: color-mix(in srgb, var(--surface-high) 82%, transparent); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+  .info.hasbg .ihero h2, .info.hasbg .ihero p { text-shadow: none; }
+  .info.hasbg .iacts > * { background: color-mix(in srgb, var(--surface) 75%, transparent); }
+}
 
 /* ---------------- Gleiche Nachrichten zusammengefasst (app.js: sameMsg/dupBadge) ----------------
    „3×“ neben der Blase: steht im DOM vor .bcol, order schiebt es dahinter – bei fremden rechts, bei eigenen (row-reverse) links. */

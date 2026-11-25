@@ -267,6 +267,24 @@ def test_merge_combines_chats(client, monkeypatch):
     assert store.groups() == {}
 
 
+def test_unmerge_one(client):
+    from app import store
+    client.post("/api/v1/merges", json={"chats": [{"id": "a", "network": "whatsapp"}, {"id": "b", "network": "signal"}, {"id": "c", "network": "sms"}]})
+    client.patch("/api/v1/merges/a", json={"name": "Arne", "avatar": "b", "send": "c"})
+    # nur einen herausnehmen: die anderen bleiben zusammen, Name bleibt, Standard zum Senden zurück auf automatisch
+    assert client.delete("/api/v1/merges/a", params={"chat": "c"}).json()["id"] == "a"
+    assert [m["id"] for m in store.groups()["a"]] == ["a", "b"]
+    assert store.metas()["a"] == {"name": "Arne", "avatar": "b", "send": ""}
+    # den ersten herausnehmen: die Gruppe heißt nach dem nächsten, damit sie nicht dieselbe ID hat wie der wieder einzelne Chat
+    client.post("/api/v1/merges", json={"chats": [{"id": "a"}, {"id": "c", "network": "sms"}]})
+    assert client.delete("/api/v1/merges/a", params={"chat": "a"}).json()["id"] == "b"
+    assert list(store.groups()) == ["b"] and [m["id"] for m in store.groups()["b"]] == ["b", "c"]
+    assert store.metas()["b"]["name"] == "Arne" and "a" not in store.metas()
+    # bleibt nur einer übrig: aufgelöst
+    assert client.delete("/api/v1/merges/b", params={"chat": "b"}).json()["id"] is None
+    assert store.groups() == {} and store.metas() == {}
+
+
 def test_about(client, monkeypatch):
     from app import api
 
@@ -1069,3 +1087,172 @@ def test_snap_nur_per_knopf(client, monkeypatch):
         assert api.unread_snap([{"type": "IMAGE", "isUnread": True}]) and not api.unread_snap([{"type": "IMAGE", "isUnread": True, "isSender": True}])
     finally:
         push.set_prefs({"snap_seen": "open"})
+
+
+def test_norm_name_unsichtbare_zeichen():
+    from app import org
+    assert org.norm_name("Le\u00adna\u200b\u200f \u200cMül\ufeffler") == "lena muller"
+    sugg = org.suggest([
+        {"id": "a", "title": "Le\u00adna", "network": "whatsapp", "type": "single"},
+        {"id": "b", "title": "Lena", "network": "signal", "type": "single"},
+    ], set(), set())
+    assert len(sugg) == 1 and {c["id"] for c in sugg[0]["chats"]} == {"a", "b"}
+
+
+def test_ui_sync_und_hintergrundbilder(client):
+    from app import bus, store
+    init = client.get(f"{API}/ui").json()
+    assert init["rev"] == 0
+    assert init["pv"]["btn"] is False and init["pv"]["media"] is True
+    assert init["bg"]["info"] is False and init["bg"]["info_dim"] is None
+
+    # Hintergrundbild hochladen + abrufen + Validierung
+    assert client.put(f"{API}/bg/image", files={"file": ("x.svg", b"<svg/>", "image/svg+xml")}).status_code == 400
+    assert client.put(f"{API}/bg/image", files={"file": ("empty.jpg", b"", "image/jpeg")}).status_code == 400
+    assert client.get(f"{API}/bg/image/not-hex").status_code == 400
+    assert client.get(f"{API}/bg/image/{'0' * 32}").status_code == 404
+
+    r1 = client.put(f"{API}/bg/image", files={"file": ("bg1.jpg", b"\xff\xd8\xff\xe0img1", "image/jpeg")})
+    r2 = client.put(f"{API}/bg/image", files={"file": ("bg2.png", b"\x89PNGimg2", "image/png")})
+    assert r1.status_code == 200 and r2.status_code == 200
+    bid1, bid2 = r1.json()["id"], r2.json()["id"]
+    img = client.get(f"{API}/bg/image/{bid1}")
+    assert img.status_code == 200 and img.content == b"\xff\xd8\xff\xe0img1"
+    assert img.headers["content-type"] == "image/jpeg"
+    assert img.headers["x-content-type-options"] == "nosniff"
+
+    # UI-Einstellungen speichern + SSE-Event prüfen + partielle Updates + Clamping
+    q = bus.subscribe()
+    try:
+        saved = client.put(f"{API}/ui", json={
+            "pv": {"on": True, "btn": True, "secs": 10, "chats": {"c1": 1}},
+            "bg": {
+                "all": f"img:{bid1}", "chats": {"c2": "avatar", "c3": "none", "bad": "http://evil"},
+                "dim": -200, "dims": {"c2": 60}, "blur": 20, "pos": "top",
+                "info": True, "infos": {"c1": 1}, "info_dim": -40, "info_dims": {"c1": 80},
+            },
+        }).json()
+        assert saved["rev"] == 1
+        assert saved["pv"] == {"on": True, "media": True, "names": False, "secs": 10, "start": False, "btn": True, "chats": {"c1": 1}}
+        assert saved["bg"]["all"] == f"img:{bid1}" and saved["bg"]["dim"] == -60 and saved["bg"]["pos"] == "top"
+        assert saved["bg"]["chats"] == {"c2": "avatar", "c3": "none"}
+        assert saved["bg"]["info"] is True and saved["bg"]["info_dim"] == -40 and saved["bg"]["info_dims"] == {"c1": 80}
+        ev = q.get_nowait()
+        assert ev == {"type": "ui", "rev": 1}
+    finally:
+        bus.unsubscribe(q)
+
+    # Partielles Update lässt bg und übrige pv-Felder unberührt
+    p2 = client.put(f"{API}/ui", json={"pv": {"on": False}}).json()
+    assert p2["rev"] == 2 and p2["pv"]["btn"] is True and p2["bg"]["all"] == f"img:{bid1}"
+
+    # Nicht mehr referenzierte Bilder (> 5 min alt) werden aufgeräumt
+    with store._lock:
+        store._bgs().execute("UPDATE bgs SET at=? WHERE id=?", (time.time() - 600, bid2))
+        store.db().commit()
+    client.put(f"{API}/ui", json={"bg": {"info_dim": None}})
+    assert client.get(f"{API}/bg/image/{bid1}").status_code == 200
+    assert client.get(f"{API}/bg/image/{bid2}").status_code == 404
+
+
+def test_tote_zusammenfuehrungen_pruefen_und_ersetzen(client, monkeypatch):
+    from app import api, org, push, store
+
+    # Gruppe 1: primärer Chat g1_old ist tot (404), hat aber passenden Ersatz g1_new auf gleichem Konto (mit \u00ad im Namen)
+    # Gruppe 2: g2_dead_sig ist tot (Signal), g2_live_sig ist aber bereits lebendiges Signal-Mitglied derselben Gruppe
+    # Gruppe 3: 2 Chats, g3_old (= grp) wird ohne Ersatz entfernt → Gruppe löst sich auf, Einstellungen wandern zum Überlebenden
+    store.merge([{"id": "g1_old", "title": "Max\u00ad Mustermann", "network": "signal.1"},
+                 {"id": "g1_live", "title": "Max Mustermann", "network": "whatsapp.1"}])
+    store.set_meta("g1_old", name="Maxi", avatar="g1_old", send="g1_old")
+    assert client.put(f"{API}/chats/g1_old/vis", json={"mode": "new", "title": "Maxi"}).status_code == 200
+    push.set_autoread("g1_old", "always")
+    push.mute("g1_old", 0)
+    lid = client.post(f"{API}/labels", json={"name": "Familie"}).json()["created"]
+    assert client.put(f"{API}/labels/{lid}/chats/g1_old", json={"on": True, "title": "Maxi"}).status_code == 200
+
+    store.merge([{"id": "g2_live_wa", "title": "Lisa", "network": "whatsapp.1"},
+                 {"id": "g2_dead_sig", "title": "Lisa", "network": "signal.1"},
+                 {"id": "g2_live_sig", "title": "Lisa Neu", "network": "signal.2"}])
+
+    store.merge([{"id": "g3_old", "title": "Tom", "network": "signal.1"},
+                 {"id": "g3_surv", "title": "Tom", "network": "whatsapp.1"}])
+    assert client.put(f"{API}/chats/g3_old/vis", json={"mode": "hidden", "title": "Tom"}).status_code == 200
+    store.save_ui_settings({"pv": {"chats": {"g1_old": 1, "g3_old": 1}}, "bg": {"chats": {"g1_old": "avatar"}, "infos": {"g1_old": 1}}})
+
+    live_chats = [
+        {"id": "g1_live", "title": "Max Mustermann", "accountID": "whatsapp.1", "type": "single", "lastActivity": "2026-11-24T10:00:00Z"},
+        {"id": "g1_new", "title": "Max Mustermann", "accountID": "signal.2", "type": "single", "lastActivity": "2026-11-25T10:00:00Z"},
+        {"id": "g2_live_wa", "title": "Lisa", "accountID": "whatsapp.1", "type": "single", "lastActivity": "2026-11-24T10:00:00Z"},
+        {"id": "g2_live_sig", "title": "Lisa Neu", "accountID": "signal.2", "type": "single", "lastActivity": "2026-11-25T10:00:00Z"},
+        {"id": "g3_surv", "title": "Tom", "accountID": "whatsapp.1", "type": "single", "lastActivity": "2026-11-24T10:00:00Z"},
+    ]
+    live_ids = {c["id"] for c in live_chats}
+
+    class R:
+        def __init__(self, d, code=200):
+            self._d, self.status_code = d, code
+
+        def json(self):
+            return self._d
+
+    async def fake_rest_chats():
+        return live_chats[:3]   # signal-Konto absichtlich nicht komplett in den letzten 200 → _live_for_dead holt per Konto nach
+
+    async def fake_rest_get(path, **kw):
+        if path == "/v1/accounts":
+            return R([{"accountID": "signal.2"}, {"accountID": "whatsapp.1"}])
+        if path == "/v1/chats":
+            aid = (kw.get("accountIDs") or [""])[0]
+            return R({"items": [c for c in live_chats if c["accountID"] == aid]})
+        cid = path.rsplit("/", 1)[-1]
+        if cid in live_ids:
+            return R({"id": cid, "accountID": next(c["accountID"] for c in live_chats if c["id"] == cid)})
+        return R({}, 404)
+
+    monkeypatch.setattr(api, "rest_chats_safe", fake_rest_chats)
+    monkeypatch.setattr(api, "rest_get", fake_rest_get)
+    api._alive_cache.clear()
+    api._nets_cache.clear()
+
+    dead = client.get(f"{API}/merges/dead", params={"fresh": "true"}).json()["items"]
+    by_old = {x["old"]["id"]: x for x in dead}
+    assert set(by_old) == {"g1_old", "g2_dead_sig", "g3_old"}
+    assert by_old["g1_old"]["best"]["id"] == "g1_new" and by_old["g1_old"]["already"] is False
+    assert by_old["g2_dead_sig"]["already"] is True and by_old["g2_dead_sig"]["best"] is None
+    assert by_old["g3_old"]["best"] is None and by_old["g3_old"]["already"] is False
+
+    # Gesammelt ersetzen/entfernen
+    rev_before = store.ui_settings()["rev"]
+    res = client.post(f"{API}/merges/replace", json={"ops": [
+        {"grp": "g1_old", "old": "g1_old", "new": {"id": "g1_new", "title": "Max Mustermann", "network": "signal.2"}},
+        {"grp": "g2_live_wa", "old": "g2_dead_sig", "new": None},
+        {"grp": "g3_old", "old": "g3_old", "new": None},
+    ]})
+    assert res.status_code == 200
+    groups = store.groups()
+    assert set(groups) == {"g1_new", "g2_live_wa"}
+    assert [m["id"] for m in groups["g1_new"]] == ["g1_new", "g1_live"]
+    assert [m["id"] for m in groups["g2_live_wa"]] == ["g2_live_wa", "g2_live_sig"]
+    assert store.metas()["g1_new"] == {"name": "Maxi", "avatar": "g1_new", "send": "g1_new"}
+    ost = org.state()
+    vis_by = {x["id"]: x["mode"] for x in ost["chats"]}
+    assert vis_by.get("g1_new") == "new" and "g1_old" not in vis_by
+    assert vis_by.get("g3_surv") == "hidden" and "g3_old" not in vis_by
+    assert push.autoreads().get("g1_new") == "always"
+    assert "g1_new" in push.mutes() and "g1_old" not in push.mutes()
+    assert any(l["id"] == lid and any(c["id"] == "g1_new" for c in l["chats"]) for l in ost["labels"])
+    ui_after = store.ui_settings()
+    assert ui_after["rev"] > rev_before
+    assert ui_after["pv"]["chats"].get("g1_new") == 1 and "g1_old" not in ui_after["pv"]["chats"]
+    assert ui_after["pv"]["chats"].get("g3_surv") == 1 and "g3_old" not in ui_after["pv"]["chats"]
+    assert ui_after["bg"]["chats"].get("g1_new") == "avatar" and ui_after["bg"]["infos"].get("g1_new") == 1
+
+    # Aufräumen
+    store.split("g1_new")
+    store.split("g2_live_wa")
+    client.delete(f"{API}/labels/{lid}")
+    client.put(f"{API}/chats/g1_new/vis", json={"mode": ""})
+    client.put(f"{API}/chats/g3_surv/vis", json={"mode": ""})
+    push.set_autoread("g1_new", "")
+    push.unmute("g1_new")
+

@@ -779,7 +779,7 @@ OLDER_TTL = 600
 _older: dict[tuple[str, str], tuple[float, dict]] = {}
 
 
-async def fetch_messages(chat_id: str, cursor: str, direction: str) -> dict:
+async def fetch_messages(chat_id: str, cursor: str, direction: str, with_snaps: bool = True) -> dict:
     """Erst die REST-API von Beeper (JSON, ~100 ms), sonst über MCP (gleiche Daten, langsamer)."""
     params = {"cursor": cursor, "direction": direction} if cursor else {}
     d = None
@@ -795,7 +795,7 @@ async def fetch_messages(chat_id: str, cursor: str, direction: str) -> dict:
             d = json.loads(await call(beeper().text, "list_messages", args))
         except ValueError as e:
             raise HTTPException(502, "Beeper: unerwartete Antwort") from e
-    if isinstance(d, dict) and isinstance(d.get("items"), list):
+    if with_snaps and isinstance(d, dict) and isinstance(d.get("items"), list):
         from . import snapdb   # Snaps zum einmal Ansehen: Beeper liefert sie ohne Anhang – Bild aus Beepers Datenbank (BEEPER_SSH)
         await snapdb.fill(d["items"])
     return d
@@ -813,6 +813,11 @@ def shape_messages(d: dict, chat_id: str = "") -> dict:
         log.warning("Umwandlungen nicht lesbar: %s", e)
     if chat_id:
         items = keep_deleted(chat_id, items)
+        try:
+            from . import stats
+            stats.record_messages(chat_id, items)
+        except Exception as e:  # noqa: BLE001 – Statistik-Speicher darf das Laden nie verhindern
+            log.warning("Statistiken nicht merkbar: %s", e)
         from . import stt   # erst hier: stt braucht api
         stt.auto(chat_id, items)   # „Automatisch umwandeln“: neue Sprachnachrichten im Hintergrund
         stt.mark_busy(items)   # was gerade umgewandelt wird, zeigt die Seite als „Wird umgewandelt …“ – auch nach Verlassen oder Neustart
@@ -1227,8 +1232,199 @@ async def expand_beeper_members(ids: list[str]) -> bool:
 @router.delete("/merges/{grp}")
 async def unmerge(grp: str, chat: str = ""):
     check_ids(grp, *([chat] if chat else []))
-    store.split(grp, chat or None)
-    return {"ok": True}
+    return {"ok": True, "id": store.split(grp, chat or None)}
+
+
+class DeadOp(BaseModel):
+    grp: str = Field(min_length=1, max_length=300)
+    old: str = Field(min_length=1, max_length=300)
+    new: MergeChat | None = None
+
+
+class DeadReplace(BaseModel):
+    ops: list[DeadOp] = Field(min_length=1, max_length=100)
+
+
+async def _live_for_dead(need_nets: set[str]) -> list[dict]:
+    """Aktuelle Chats aus Beeper holen – erst die letzten 200, dazu pro betroffener App bis zu 200, damit ältere Snapchat-/Signal-Chats nicht fehlen."""
+    by: dict[str, dict] = {}
+
+    def add(c: dict) -> None:
+        if not isinstance(c, dict) or not c.get("id"):
+            return
+        cid = str(c.get("localChatID") or c["id"])
+        cur = by.get(cid)
+        row = {"id": cid, "title": (c.get("title") or "").strip(), "network": str(c.get("accountID") or c.get("network") or ""),
+               "type": c.get("type") or "", "at": c.get("lastActivity") or "", "archived": bool(c.get("isArchived"))}
+        if not cur or (row["at"] or "") > (cur["at"] or ""):
+            by[cid] = row
+
+    for c in await rest_chats_safe():
+        add(c)
+    if need_nets:
+        from . import org
+        try:
+            r = await rest_get("/v1/accounts")
+            raw_accs = r.json() if r.status_code == 200 else []
+            if isinstance(raw_accs, dict):
+                raw_accs = raw_accs.get("items") or []
+            accs = [str(a.get("accountID") or a.get("id") or "") for a in raw_accs
+                    if isinstance(a, dict) and org.net_key(str(a.get("accountID") or a.get("network") or a.get("id") or "")) in need_nets]
+        except (HTTPException, ValueError):
+            accs = []
+
+        async def fetch_acc(aid: str) -> list[dict]:
+            try:
+                async with _nets_sem:
+                    ra = await rest_get("/v1/chats", accountIDs=[aid], limit=200)
+                return [x for x in (ra.json().get("items") or []) if isinstance(x, dict)] if ra.status_code == 200 else []
+            except (HTTPException, ValueError):
+                return []
+
+        for chunk in await asyncio.gather(*(fetch_acc(a) for a in accs if a)):
+            for c in chunk:
+                add(c)
+    return list(by.values())
+
+
+@router.get("/merges/dead")
+async def dead_merges(fresh: bool = False):
+    """Tote Chats (404 in Beeper) in Zusammenführungen finden und passende lebende Chats derselben App vorschlagen."""
+    from . import org
+    groups = store.groups()
+    if not groups:
+        return {"items": []}
+    meta = store.metas()
+    await fill_nets([m for ms in groups.values() for m in ms])
+    need_nets = {k for ms in groups.values() for m in ms if (k := org.net_key(m["network"])) and k not in org.SKIP_NETS}
+    live = await _live_for_dead(need_nets)
+    live_by = {c["id"]: c for c in live}
+
+    member_ids = list(dict.fromkeys(m["id"] for ms in groups.values() for m in ms
+                                    if m["id"] != "ida" and not m["id"].startswith(("untis:", "kept:"))))
+    check = [mid for mid in member_ids if mid not in live_by]
+    if fresh:
+        for mid in check:
+            _alive_cache.pop(mid, None)
+    alive_res = await asyncio.gather(*(chat_alive(mid) for mid in check)) if check else []
+    alive = {mid: True for mid in live_by}
+    alive.update(zip(check, alive_res))
+
+    all_grouped = {m["id"] for ms in groups.values() for m in ms}
+    pool = [c for c in live if c["id"] not in all_grouped and not c["archived"]]
+    pool_norm = [(c, org.net_key(c["network"]), org.norm_name(c["title"])) for c in pool]
+
+    items: list[dict] = []
+    for grp, ms in groups.items():
+        dead = [m for m in ms if m["id"] in alive and not alive[m["id"]]]
+        if not dead:
+            continue
+        live_ms = [m for m in ms if alive.get(m["id"], True)]
+        live_nets = {org.net_key(m["network"]) for m in live_ms if org.net_key(m["network"]) not in org.SKIP_NETS}
+        gname = meta.get(grp, {}).get("name") or ""
+        mtype = next((live_by[m["id"]]["type"] for m in live_ms if m["id"] in live_by and live_by[m["id"]].get("type")), "")
+        grp_title = gname or next((m["title"] for m in live_ms if m["title"]), "") or next((m["title"] for m in ms if m["title"]), grp)
+        for m in dead:
+            wnet = org.net_key(m["network"])
+            already = bool(wnet and wnet not in org.SKIP_NETS and wnet in live_nets)
+            refs: list[tuple[str, float]] = []
+            onorm = org.norm_name(m["title"])
+            if len(onorm) >= 2:
+                refs.append((onorm, 1.0))
+            for alt in [gname, *(x["title"] for x in live_ms)]:
+                an = org.norm_name(alt)
+                if len(an) >= 2 and all(an != r[0] for r in refs):
+                    refs.append((an, 0.95))
+            cands: list[dict] = []
+            if refs:
+                for c, cnet, cnorm in pool_norm:
+                    if len(cnorm) < 2:
+                        continue
+                    if wnet and wnet not in org.SKIP_NETS and cnet != wnet:
+                        continue
+                    if mtype and c["type"] and c["type"] != mtype:
+                        continue
+                    best_s = 0.0
+                    for rnorm, w in refs:
+                        s, _ = org._score({"norm": rnorm, "type": mtype or "single"}, {"norm": cnorm, "type": c["type"] or "single"})
+                        if not s:
+                            r = difflib.SequenceMatcher(None, rnorm, cnorm).ratio()
+                            if r >= 0.65 and min(len(rnorm), len(cnorm)) >= 4:
+                                s = r * 0.85
+                        best_s = max(best_s, s * w)
+                    if best_s >= 0.45:
+                        cands.append({"id": c["id"], "title": c["title"], "network": c["network"], "at": c["at"], "score": round(best_s, 3)})
+                cands.sort(key=lambda x: (x["score"], x["at"]), reverse=True)
+                cands = cands[:5]
+            best = None if already else (cands[0] if cands and cands[0]["score"] >= 0.6 else None)
+            items.append({"grp": grp, "group_name": grp_title, "old": m, "best": best, "candidates": cands, "already": already})
+    return {"items": items}
+
+
+@router.post("/merges/replace")
+async def replace_dead_merges(body: DeadReplace):
+    global _chats_cache
+    ids = [op.grp for op in body.ops] + [op.old for op in body.ops] + [op.new.id for op in body.ops if op.new]
+    check_ids(*ids)
+    res = store.replace_dead([op.model_dump() for op in body.ops])
+    for cid in res["touched"]:
+        _alive_cache.pop(cid, None)
+        for k in [k for k in _older if k[0] == cid]:
+            _older.pop(k, None)
+    _chats_cache = None
+    list_dirty()
+    bus.publish({"type": "merges"})
+    bus.publish({"type": "org"})
+    if res["ui"]:
+        bus.publish({"type": "ui", "rev": store.ui_settings()["rev"]})
+    return {"ok": True, **(await merges())}
+
+
+class UiIn(BaseModel):
+    pv: dict | None = None
+    bg: dict | None = None
+
+
+@router.get("/ui")
+async def ui_get():
+    return store.ui_settings()
+
+
+@router.put("/ui")
+async def ui_put(body: UiIn):
+    out = store.save_ui_settings(body.model_dump(exclude_none=True))
+    bus.publish({"type": "ui", "rev": out["rev"]})
+    return out
+
+
+BG_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
+
+
+@router.put("/bg/image")
+async def bg_image_put(file: UploadFile = File(...)):
+    ct = (file.content_type or "").split(";")[0].strip().lower()
+    if ct not in BG_TYPES:
+        raise HTTPException(400, "Nur JPEG, PNG, WebP oder GIF")
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, "Leere Datei")
+    if len(data) > store.MAX_BG_IMAGE:
+        raise HTTPException(400, f"Bild zu groß (max. {store.MAX_BG_IMAGE // (1024 * 1024)} MB)")
+    return {"id": store.save_bg_image(data, ct)}
+
+
+@router.get("/bg/image/{bid}")
+async def bg_image_get(bid: str):
+    if not re.fullmatch(r"[0-9a-f]{32}", bid):
+        raise HTTPException(400, "Ungültige Bild-ID")
+    hit = store.load_bg_image(bid)
+    if not hit:
+        raise HTTPException(404, "Bild nicht gefunden")
+    data, ct = hit
+    return Response(data, media_type=ct, headers={
+        "cache-control": "private, max-age=31536000, immutable",
+        "x-content-type-options": "nosniff",
+    })
 
 
 async def archive(chat_id: str) -> None:

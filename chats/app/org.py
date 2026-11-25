@@ -187,7 +187,8 @@ def net_key(n: str) -> str:
 def norm_name(t: str) -> str:
     """„꧁☬Moro☬꧂“ → „moro“, „Lúka  Meier (Arbeit)“ → „luka meier“: nur Buchstaben/Ziffern, ohne Akzente, klein."""
     import unicodedata
-    t = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", t or "")
+    t = "".join(ch for ch in (t or "") if unicodedata.category(ch) != "Cf")
+    t = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", t)
     t = "".join(ch for ch in unicodedata.normalize("NFKD", t) if not unicodedata.combining(ch))
     t = re.sub(r"[^\w\s]|_", " ", t.lower())
     return re.sub(r"\s+", " ", t).strip()

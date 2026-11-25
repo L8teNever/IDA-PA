@@ -12,7 +12,7 @@ let PREFS = { snaps_quiet: false, snap_join: true, stt_local: false, stt_auto: f
 let MUTES = new Map();   // stummgeschaltete Chats: ID → bis (ms, 0 = bis du es aufhebst)
 // Privat-Modus (Einstellungen pro Gerät, siehe pvApply weiter unten) – früh, weil Liste und Verlauf schon beim Start pvReapply() rufen
 const PV_KEY = "chats-privacy";
-const PV = (() => { const d = { on: false, secs: 5, media: true, names: false, start: false, chats: {} };   // chats: Chat → 1 immer / 0 nie unscharf
+const PV = (() => { const d = { on: false, secs: 5, media: true, names: false, start: false, btn: false, chats: {} };   // chats: Chat → 1 immer / 0 nie unscharf
   try { return { ...d, ...JSON.parse(localStorage.getItem(PV_KEY) || "{}") }; } catch { return d; } })();
 if (PV.start) PV.on = true;   // „Beim Öffnen der App an“
 const PEEK = new Map();   // Schlüssel → Timer (0 = solange die Maus drauf ist)
@@ -23,6 +23,26 @@ const fmtDay = new Intl.DateTimeFormat("de-DE", { weekday: "long", day: "2-digit
 const fmtDayY = new Intl.DateTimeFormat("de-DE", { weekday: "short", day: "2-digit", month: "long", year: "numeric" });
 const fmtShort = new Intl.DateTimeFormat("de-DE", { day: "2-digit", month: "2-digit" });
 const fmtTime = new Intl.DateTimeFormat("de-DE", { hour: "2-digit", minute: "2-digit" });
+const fmtNum = (n) => new Intl.NumberFormat("de-DE").format(Math.round(n || 0));
+const fmtPct = (p) => `${String(Number(p || 0).toFixed(1)).replace(/\.0$/, "").replace(".", ",")} %`;
+function fmtDur(sec, exact = false) {
+  if (!Number.isFinite(sec) || sec < 0) return "—";
+  if (sec < 1) return exact ? "unter 1 Sek." : "< 1 Sek.";
+  if (sec < 60) return `${Math.round(sec)} Sek.`;
+  if (sec < 3600) {
+    let m = Math.floor(sec / 60), s = Math.round(sec % 60);
+    if (s === 60) { m += 1; s = 0; }
+    if (m < 60) return exact && m < 10 && s > 0 ? `${m} Min. ${s} Sek.` : `${Math.round(sec / 60)} Min.`;
+  }
+  if (sec < 86400) {
+    let h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+    if (m === 60) { h += 1; m = 0; }
+    if (h < 24) return `${h} Std.${m > 0 ? ` ${m} Min.` : ""}`;
+  }
+  let d = Math.floor(sec / 86400), h = Math.round((sec % 86400) / 3600);
+  if (h === 24) { d += 1; h = 0; }
+  return d >= 3 || h === 0 ? `${d} Tag${d === 1 ? "" : "e"}` : `${d} Tag${d === 1 ? "" : "e"} ${h} Std.`;
+}
 const dayKey = (iso) => new Date(iso).toDateString();
 function when(iso) {
   if (!iso) return "";
@@ -149,17 +169,18 @@ const VT_OK = !!document.startViewTransition, VT_PHONE = matchMedia("(max-width:
 let vtReady = false;   // erst nach dem ersten Aufbau: beim Laden der Seite gibt es keinen Übergang
 function route() {
   const to = readUrl(), from = S.id, plain = /^(chat\/[^/]+|filter\/[^/]+)?$/.test(location.pathname.slice(BASE.length));
-  if (!vtReady || !VT_OK || !VT_PHONE.matches || VT_CALM.matches || !plain || !!to === document.body.classList.contains("reading") || $("#ctx") || $("#sett") || $("#info")) { vtReady = true; document.documentElement.classList.remove("vt"); return routeNow(); }
+  const same = !!to === document.body.classList.contains("reading");
+  if (!vtReady || !VT_OK || !VT_PHONE.matches || VT_CALM.matches || !plain || same || $("#ctx") || $("#sett") || $("#info")) { vtReady = true; if (!same) document.documentElement.classList.remove("vt"); return routeNow(); }
   const mark = (id) => {   // genau ein Profilbild in der Liste trägt den Namen: das des Chats, der auf- oder zugeht
     document.querySelectorAll("#list .vt-av").forEach((x) => x.classList.remove("vt-av"));
     if (id) document.querySelector(`#list [data-id="${CSS.escape(id)}"] .av`)?.classList.add("vt-av");
   };
   mark(to || from);
-  document.documentElement.classList.add("vt");
+  document.documentElement.classList.add("vt", "vt-run");
   const t = document.startViewTransition(() => { routeNow(); mark(to || from); });
   // "vt" bleibt bis zum nächsten Wechsel ohne Übergang stehen: Nähme man es hier weg, liefe das Reinschieben (pagein/pageback) nach dem
-  // Übergang noch einmal los – die Seite wackelt dann kurz.
-  t.finished.finally(() => mark(null));
+  // Übergang noch einmal los – die Seite wackelt dann kurz. "vt-run" schaltet nur backdrop-filter während der Animation ab (Pixelrauschen).
+  t.finished.finally(() => { document.documentElement.classList.remove("vt-run"); mark(null); });
 }
 function routeNow() {
   let id = readUrl();
@@ -441,9 +462,74 @@ function suggSheet(sg, picked = null, nameVal = "") {
 async function loadMerges() {
   try {
     MERGES = (await api("/merges")).items;
+    DEAD = null;
+    STATS.clear();
     try { localStorage.setItem("chats-merges", JSON.stringify(MERGES)); } catch {}
     drawList();
   } catch { /* letzter Stand bleibt */ }
+}
+let DEAD = null;   // null = noch nicht geprüft, sonst [{grp, group_name, old, best, candidates, already}]
+async function loadDead() {
+  toast("Prüfe zusammengeführte Chats …");
+  try {
+    DEAD = (await api("/merges/dead?fresh=1")).items || [];
+    redrawSett();
+    if (!DEAD.length) return toast("Alle zusammengeführten Chats sind aktiv");
+    deadSheet(DEAD);
+  } catch (e) { toast(`Prüfung ging nicht: ${e.message}`); }
+}
+function deadSheet(items, picks = null) {
+  closeMenu();
+  const key = (it) => `${it.grp}|${it.old.id}`;
+  const state = picks || new Map(items.map((it) => [key(it), { on: !!(it.best || it.already), cand: it.best || null }]));
+  const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
+  const draw = () => {
+    const cnt = items.filter((it) => state.get(key(it))?.on).length;
+    d.innerHTML = `<div class="ctx-back"></div><div class="sheet fwd gset"><div class="fwd-top"><b>Tote Chats (${items.length})</b><button class="icon-btn" data-x="close" aria-label="Schließen"><span class="ms">close</span></button></div>
+      <div class="fwd-list">
+        <div class="gset-h">Diese Chats kennt Beeper nicht mehr (z. B. nach Konto-Neuverbindung). Haken an = ersetzen bzw. entfernen.</div>
+        ${items.map((it) => {
+          const st = state.get(key(it)), net = netName(it.old.network), gtitle = clean(it.group_name || it.old.title);
+          const sub = st.cand ? `→ Ersetzen durch ${clean(st.cand.title)} (${Math.round(st.cand.score * 100)} %)`
+            : it.already ? `→ ${net || "App"} schon in der Gruppe · alten entfernen`
+            : "→ Kein passender Ersatz · aus Gruppe entfernen";
+          return `<div class="fwd-row ${st.on ? "on" : ""}" data-dk="${esc(key(it))}">${netAv(it.old)}<span class="fwd-t">${esc(gtitle)} · ${esc(clean(it.old.title))}${net ? ` (${esc(net)})` : ""}<small>${esc(sub)}</small></span>${it.candidates?.length ? `<button type="button" class="icon-btn" data-dch="${esc(key(it))}" title="Ersatz wählen" aria-label="Ersatz wählen"><span class="ms">swap_horiz</span></button>` : ""}${tick(st.on)}</div>`;
+        }).join("")}
+      </div>
+      <div class="sugg-btns"><button class="btn ghost" data-x="close">Abbrechen</button><button class="btn fwd-go" ${cnt ? "" : "disabled"}>Anwenden (${cnt})</button></div></div>`;
+  };
+  draw();
+  d.addEventListener("click", async (e) => {
+    if (e.target.closest("[data-x=close]") || e.target.classList.contains("ctx-back")) return closeMenu();
+    const ch = e.target.closest("[data-dch]");
+    if (ch) {
+      const k = ch.dataset.dch, it = items.find((x) => key(x) === k), st = state.get(k);
+      const opts = [...(it.candidates || []).map((c) => [c.id, "sync_alt", clean(c.title), `${netName(c.network)} · ${Math.round(c.score * 100)} % Ähnlichkeit`]),
+        ["", "delete_outline", "Nur entfernen", it.already ? "Diese App ist schon mit einem lebenden Chat in der Gruppe" : "Toten Chat ohne Ersatz aus der Gruppe nehmen"]];
+      return sheetPick(opts, st.cand?.id || "", (id) => {
+        st.cand = id ? it.candidates.find((c) => c.id === id) || null : null;
+        st.on = true;
+        deadSheet(items, state);
+      });
+    }
+    const row = e.target.closest("[data-dk]");
+    if (row) { const st = state.get(row.dataset.dk); st.on = !st.on; draw(); return; }
+    if (!e.target.closest(".fwd-go")) return;
+    const ops = items.filter((it) => state.get(key(it))?.on).map((it) => {
+      const c = state.get(key(it)).cand;
+      return { grp: it.grp, old: it.old.id, new: c ? { id: c.id, title: clean(c.title || ""), network: c.network || "" } : null };
+    });
+    if (!ops.length) return;
+    closeMenu();
+    try {
+      const r = await api("/merges/replace", { method: "POST", body: JSON.stringify({ ops }) });
+      if (r?.items) { MERGES = r.items; try { localStorage.setItem("chats-merges", JSON.stringify(MERGES)); } catch {} }
+      DEAD = items.filter((it) => !state.get(key(it))?.on);
+      drawList(); redrawSett(); loadChats({ quiet: true }); loadOrg(); loadAutoRead(); loadMutes(); uiLoad();
+      toast(`${ops.length} ${ops.length === 1 ? "Eintrag" : "Einträge"} aktualisiert`);
+    } catch (err) { toast(`Ging nicht: ${err.message}`); }
+  });
+  document.body.append(d);
 }
 // Chat „Ida“ (chats/app/ida.py): direkt mit Ida schreiben, ihre Benachrichtigungen kommen auch hier an. Steht wie ein Chat in der Liste.
 let IDA = (() => { try { return JSON.parse(localStorage.getItem("chats-ida") || "null"); } catch { return null; } })();
@@ -718,16 +804,28 @@ async function doMerge(a, list) {
 }
 async function unMerge(g, chat = "") {
   if (!g) return;
-  const m = g.chats.find((x) => x.id === chat), name = clean(g.name || g.chats[0]?.title || "Chat");
-  const ok = await sure(chat ? `${clean(m?.title || "Chat")} herausnehmen?` : "Zusammenführung aufheben?",
-    chat ? `Der Chat steht danach wieder einzeln in der Liste.` : `„${name}“ wird wieder zu ${g.chats.length} einzelnen Chats (${g.chats.map((x) => netName(x.network)).join(", ")}). Eigener Name und Einstellungen der Gruppe gehen verloren.`,
+  const m = g.chats.find((x) => x.id === chat), name = clean(g.name || g.chats[0]?.title || "Chat"), last = chat && g.chats.length <= 2;
+  const rest = g.chats.filter((x) => x.id !== chat);
+  const ok = await sure(chat ? `${netName(m?.network)} herausnehmen?` : "Zusammenführung aufheben?",
+    chat ? (last ? `Dann bleibt nur ${netName(rest[0]?.network)} übrig – die Zusammenführung wird aufgehoben, beide Chats stehen wieder einzeln in der Liste.`
+      : `„${clean(m?.title || "Chat")}“ (${netName(m?.network)}) steht danach wieder einzeln in der Liste. ${rest.map((x) => netName(x.network)).join(", ")} bleiben zusammengeführt.`)
+      : `„${name}“ wird wieder zu ${g.chats.length} einzelnen Chats (${g.chats.map((x) => netName(x.network)).join(", ")}). Eigener Name und Einstellungen der Gruppe gehen verloren.`,
     chat ? "Herausnehmen" : "Aufheben", true);
   if (!ok) return;
   try {
-    await api(`/merges/${encodeURIComponent(g.id)}${chat ? `?chat=${encodeURIComponent(chat)}` : ""}`, { method: "DELETE" });
-    await loadMerges(); toast(chat ? "Chat herausgenommen" : "Zusammenführung aufgehoben");
-    if (S.id === g.id) { MC.delete(g.id); S.id = null; route(); }
+    const r = await api(`/merges/${encodeURIComponent(g.id)}${chat ? `?chat=${encodeURIComponent(chat)}` : ""}`, { method: "DELETE" });
+    await loadMerges(); toast(chat && r.id ? `${netName(m?.network)} herausgenommen` : "Zusammenführung aufgehoben");
+    if (S.id !== g.id) return;
+    MC.delete(g.id); S.to = null;
+    const next = () => { if (r.id) { MC.delete(r.id); S.id = null; go(r.id, false); } else { S.id = null; route(); } };   // r.id ≠ g.id: der erste Chat war's, die Gruppe heißt jetzt nach dem nächsten
+    if ($("#info") && history.state?.info) { addEventListener("popstate", () => setTimeout(next), { once: true }); closeInfo(); }   // erst zurück, sonst überholt das Zurück den neuen Chat
+    else { if ($("#info")) closeInfo(); next(); }
   } catch (e) { toast(`Ging nicht: ${e.message}`); }
+}
+// Einen Chat aus der Zusammenführung herausnehmen – die anderen bleiben zusammen
+function unMergeOne(c) {
+  const g = grpOf(c.id); if (!g) return;
+  sheetPick(g.chats.map((x) => [x.id, "link_off", `${netName(x.network)} herausnehmen`, clean(x.title || "")]), null, (id) => unMerge(g, id));
 }
 // Einstellungen einer Gruppe: eigener Name, von welchem Chat das Profilbild kommt, über welchen standardmäßig gesendet wird
 function groupSettings(c) {
@@ -765,6 +863,37 @@ function groupSettings(c) {
 }
 // ---------------- Info-Seite: Tipp auf den Chat-Kopf (wie "Kontaktinfo" bei WhatsApp) ----------------
 const ABOUT = new Map();   // pro Chat kurz gemerkt, damit die Seite beim zweiten Öffnen sofort da ist
+const STATS = new Map();   // Chat-Statistiken vom Server (Antwortzeiten, Anteil, Gesprächsanfänge)
+let statsTimer = 0;
+async function loadStats(c, force = false) {
+  if (!c || ownChat(c.id)) return;
+  const hit = STATS.get(c.id);
+  if (!force && hit && hit.at === (c.at || "") && hit.d?.sync?.complete && Date.now() - hit.t < 60000) return;
+  if (force && hit?.d) { hit.d = { ...hit.d, sync: { ...(hit.d.sync || {}), syncing: true, error: "" } }; redrawInfo(); }
+  try {
+    const d = await api(force ? `/chats/${encodeURIComponent(c.id)}/stats/sync` : `/chats/${encodeURIComponent(c.id)}/stats?sync=1`, force ? { method: "POST" } : {});
+    STATS.set(c.id, { t: Date.now(), at: c.at || "", d });
+    redrawInfo();
+    scheduleStatsPoll(c.id, d);
+  } catch (e) {
+    if (!hit) { STATS.set(c.id, { t: Date.now(), at: c.at || "", d: { error: e.message } }); redrawInfo(); }
+    else if (force) toast(`Statistiken gingen nicht: ${e.message}`);
+  }
+}
+function scheduleStatsPoll(id, d) {
+  clearTimeout(statsTimer);
+  if (!d?.sync?.syncing || !$("#info") || S.id !== id) return;
+  statsTimer = setTimeout(async () => {
+    if (!$("#info") || S.id !== id) return;
+    try {
+      const next = await api(`/chats/${encodeURIComponent(id)}/stats?sync=0`);
+      const prev = STATS.get(id);
+      STATS.set(id, { t: Date.now(), at: prev?.at ?? (cur()?.at || ""), d: next });
+      redrawInfo();
+      scheduleStatsPoll(id, next);
+    } catch { /* beim nächsten Öffnen erneut */ }
+  }, 1500);
+}
 // Die Info-Seite hat eine eigene Adresse (…/chat/<id>/info): die Zurück-Taste am Handy schließt sie.
 // Gruppeninfo → Mitglied antippen: den Einzelchat mit ihm öffnen (gleiche App wie die Gruppe). Steckt er in einem zusammengeführten
 // Chat, öffnet der – mit dem Filter auf genau diesen Chat, damit Schreiben über dieselbe App geht (z. B. WhatsApp-Gruppe → WhatsApp).
@@ -778,6 +907,7 @@ async function openDm(from, user, name) {
   buzz(10); dropInfo(); go(to);
 }
 function dropInfo() {
+  clearTimeout(statsTimer);
   const el = $("#info"); if (!el) return;
   el.classList.add("out"); setTimeout(() => el.remove(), 200);
 }
@@ -794,13 +924,54 @@ async function openInfo() {
   const path = `${urlFor(c.id)}/info`;
   if (location.pathname === path) history.replaceState(history.state, "", urlFor(c.id));   // per Link geöffnet: davor liegt der Chat
   pushView({ ...(history.state || {}), info: true }, "", path);
-  const draw = (d) => { if (el.isConnected) morphHtml(el, infoHtml(c, d)); };   // nur ändern, was anders ist: kein Flackern, Bilder laden nicht neu, Stelle bleibt
+  const draw = (d) => { if (el.isConnected) { morphHtml(el, infoHtml(c, d)); bgInfoApply(); } };   // nur ändern, was anders ist: kein Flackern, Bilder laden nicht neu, Stelle bleibt
   const hit = ABOUT.get(c.id);
   draw(hit?.d || null);
   loadBmFull(c);
+  loadStats(c);
   if (hit && Date.now() - hit.t < 60000) return;
   try { const d = await api(`/chats/${encodeURIComponent(c.id)}/about`); ABOUT.set(c.id, { t: Date.now(), d }); draw(d); }
   catch (e) { if (!hit) draw({ error: e.message }); }
+}
+function statsCard(c, st) {
+  if (ownChat(c.id)) return "";
+  if (!st) return `<div class="icard istat"><div class="ich"><small>Statistiken</small><small class="ist-sync"><span class="ms spin">progress_activity</span>Lädt …</small></div></div>`;
+  if (st.supported === false) return "";
+  if (st.error) return `<div class="icard istat"><div class="ich"><small>Statistiken</small><button class="icon-btn ist-ref" data-i="stats-sync" title="Erneut laden" aria-label="Aktualisieren"><span class="ms">refresh</span></button></div><p class="ihint">${esc(st.error)}</p></div>`;
+  const partner = c.type === "group" ? "Andere" : (clean(c.title || "").split(/\s+/)[0] || "Kontakt");
+  const total = st.total || 0, syncing = !!st.sync?.syncing, complete = !!st.sync?.complete;
+  const headR = syncing
+    ? `<small class="ist-sync"><span class="ms spin">progress_activity</span>${fmtNum(total)} erfasst …</small>`
+    : `<span class="ist-head-r"><small>${fmtNum(total)} Nachrichten${complete ? "" : " · Teilstand"}</small><button class="icon-btn ist-ref" data-i="stats-sync" title="${complete ? "Aktualisieren" : "Ganzen Verlauf laden"}" aria-label="Statistiken aktualisieren"><span class="ms">refresh</span></button></span>`;
+  if (!total) return `<div class="icard istat"><div class="ich"><small>Statistiken</small>${headR}</div><p class="ihint">${syncing ? "Verlauf wird vom Server geladen …" : "Noch keine Nachrichten gespeichert."}</p></div>`;
+  const rMe = st.reply_mine, rOt = st.reply_other, sg = st.starters || {};
+  const replySub = (r) => r ? `Median ${fmtDur(r.median_s)} · ${fmtNum(r.n)}×${r.slow ? " (> 6 Std.)" : ""}` : "Noch keine Daten";
+  const apps = c.merged && (st.by_chat || []).length > 1 ? `<div class="ist-apps">${st.by_chat.map((b) => {
+    const m = c.merged.find((x) => x.id === b.chat);
+    const nk = netKey(m?.network), nn = netName(m?.network) || "Chat";
+    return `<div class="ist-app" data-net="${esc(nk)}"><span class="ist-dot"></span><b>${esc(nn)}</b><span class="ist-app-m">${fmtNum(b.total)} (${fmtPct(b.share_pct)})</span><small>Du ${fmtPct(b.mine_pct)}</small></div>`;
+  }).join("")}</div>` : "";
+  const foot = !complete && !syncing
+    ? "Teilstand – Tipp auf ↻ lädt den ganzen Verlauf auf den Server"
+    : st.first_at ? `Auf dem Server gespeichert · Seit ${fmtShort.format(new Date(st.first_at))}${new Date(st.first_at).getFullYear()}` : "Auf dem Server gespeichert";
+  return `<div class="icard istat"><div class="ich"><small>Statistiken</small>${headR}</div>
+    <div class="ist-sec">
+      <div class="ist-split-h"><span><b>Du</b> ${fmtPct(st.mine_pct)} <small>(${fmtNum(st.mine)})</small></span><span><b>${esc(partner)}</b> ${fmtPct(st.other_pct)} <small>(${fmtNum(st.other)})</small></span></div>
+      <div class="ist-bar" role="img" aria-label="Nachrichtenanteil: Du ${fmtPct(st.mine_pct)}, ${esc(partner)} ${fmtPct(st.other_pct)}"><span class="ist-me" style="width:${st.mine_pct}%"></span><span class="ist-ot" style="width:${st.other_pct}%"></span></div>
+    </div>
+    <div class="ist-grid">
+      <div class="ist-box"><small>Du antwortest</small><b>${rMe ? `Ø ${fmtDur(rMe.avg_s)}` : "—"}</b><span>${esc(replySub(rMe))}</span></div>
+      <div class="ist-box"><small>${esc(partner)} antwortet</small><b>${rOt ? `Ø ${fmtDur(rOt.avg_s)}` : "—"}</b><span>${esc(replySub(rOt))}</span></div>
+    </div>
+    <div class="ist-box wide">
+      <div class="ist-wh"><small>Gespräche gestartet</small><small class="ist-sub">nach ≥ ${sg.gap_hours || 6} Std. Pause</small></div>
+      <div class="ist-split-h"><span><b>Du</b> ${fmtNum(sg.mine || 0)}× <small>(${fmtPct(sg.mine_pct || 0)})</small></span><span><b>${esc(partner)}</b> ${fmtNum(sg.other || 0)}× <small>(${fmtPct(sg.other_pct || 0)})</small></span></div>
+      <div class="ist-bar sm"><span class="ist-me" style="width:${sg.mine_pct || 0}%"></span><span class="ist-ot" style="width:${sg.other_pct || 0}%"></span></div>
+    </div>
+    ${apps}
+    ${st.sync?.error && !syncing ? `<p class="ihint ist-err">${esc(st.sync.error)}</p>` : ""}
+    <p class="ihint">${esc(foot)}</p>
+  </div>`;
 }
 function infoHtml(c, d) {
   const title = clean(c.title || "Chat"), chats = d?.chats || [], one = chats[0];
@@ -843,28 +1014,31 @@ function infoHtml(c, d) {
       ${row("add_a_photo", "Eigenes Profilbild wählen", one?.custom_avatar ? "Eigenes Bild aktiv – antippen zum Ändern" : "Standard-Symbol durch ein eigenes Bild ersetzen", 'data-i="av-up"')}
       ${one?.custom_avatar ? row("delete", "Eigenes Bild entfernen", "Zurück zum Standard-Symbol", 'data-i="av-del"') : ""}
     </div></div>` : ""}
-    <div class="iitem" style="--o:9">${isGroup && one ? `<div class="icard"><div class="ich"><small>${one.total} Mitglieder</small></div>${one.people.filter((p) => !p.bot).sort((a, b) => (b.self - a.self) || (b.admin - a.admin) || a.name.localeCompare(b.name)).map((p) =>
+    <div class="iitem" style="--o:10">${isGroup && one ? `<div class="icard"><div class="ich"><small>${one.total} Mitglieder</small></div>${one.people.filter((p) => !p.bot).sort((a, b) => (b.self - a.self) || (b.admin - a.admin) || a.name.localeCompare(b.name)).map((p) =>
         `<div class="iperson${p.self ? "" : " dm"}"${p.self ? "" : ` data-i="dm" data-user="${esc(p.id)}" data-from="${esc(one.id || c.id)}" data-name="${esc(clean(p.name) || "Unbekannt")}" role="button" tabindex="0" title="Chat öffnen"`}>${avatar(clean(p.name), c.id, p.id)}<span class="it"><b>${p.self ? "Du" : esc(clean(p.name) || "Unbekannt")}</b><small>${esc([p.phone, p.username && "@" + p.username].filter(Boolean).join(" · "))}</small></span>${p.admin ? '<span class="iadm">Admin</span>' : ""}</div>`).join("")}</div>` : ""}</div>
-    <div class="iitem" style="--o:12">${keepCard(c)}</div>
+    <div class="iitem" style="--o:13">${keepCard(c)}</div>
     </div><div class="icol r">
     <div class="iitem" style="--o:6">${media.length || nLinks || nFiles ? `<div class="icard"><div class="ich"><small>Medien, Links und Dateien</small><small>${media.length} · ${nLinks} · ${nFiles}</small></div>
       ${media.length ? `<div class="igrid">${media.slice(0, 9).map((f) => `<button class="ithumb" data-i="media" data-src="${esc(f.src || "")}" data-kind="${f.kind}">${f.kind === "image" ? `<img loading="lazy" alt="" src="${mediaUrl(f)}">` : f.poster ? `<img loading="lazy" alt="" src="${mediaUrl({ src: f.poster })}">` : ""}${f.kind === "video" ? '<span class="ms">play_circle</span>' : ""}</button>`).join("")}</div>` : ""}
       <p class="ihint">Aus den geladenen Nachrichten</p></div>` : ""}</div>
-    <div class="iitem" style="--o:7">${bmCard(c)}</div>
-    ${c.merged ? `<div class="iitem" style="--o:8"><div class="icard"><small>Zusammengeführte Chats</small>${c.merged.map((x) => { const a = chats.find((y) => y.id === x.id), p = other(a);
-        return `<div class="iperson">${netAv(x, true)}<span class="it"><b>${esc(clean(x.title))}</b><small>${esc([netName(x.network), a?.untis && (a.subjects || []).join(", "), p?.phone, p?.username && "@" + p.username].filter(Boolean).join(" · "))}</small></span></div>`; }).join("")}
+    <div class="iitem" style="--o:7">${statsCard(c, STATS.get(c.id)?.d)}</div>
+    <div class="iitem" style="--o:8">${bmCard(c)}</div>
+    ${c.merged ? `<div class="iitem" style="--o:9"><div class="icard"><small>Zusammengeführte Chats</small>${c.merged.map((x) => { const a = chats.find((y) => y.id === x.id), p = other(a);
+        return `<div class="iperson">${netAv(x, true)}<span class="it"><b>${esc(clean(x.title))}</b><small>${esc([netName(x.network), a?.untis && (a.subjects || []).join(", "), p?.phone, p?.username && "@" + p.username].filter(Boolean).join(" · "))}</small></span><button class="icon-btn iout" data-i="unone" data-chat="${esc(x.id)}" aria-label="${esc(netName(x.network))} herausnehmen" title="Herausnehmen"><span class="ms">link_off</span></button></div>`; }).join("")}
       ${row("tune", "Name, Profilbild, Standard", "", 'data-i="gset"')}</div></div>` : ""}
-    ${!isGroup && !c.merged && other(one) && (other(one).username || other(one).email) ? `<div class="iitem" style="--o:10"><div class="icard">${other(one).username ? row("alternate_email", esc(other(one).username), "Benutzername") : ""}${other(one).email ? row("mail", esc(other(one).email), "E-Mail") : ""}</div></div>` : ""}
-    <div class="iitem" style="--o:11"><div class="icard">
+    ${!isGroup && !c.merged && other(one) && (other(one).username || other(one).email) ? `<div class="iitem" style="--o:11"><div class="icard">${other(one).username ? row("alternate_email", esc(other(one).username), "Benutzername") : ""}${other(one).email ? row("mail", esc(other(one).email), "E-Mail") : ""}</div></div>` : ""}
+    <div class="iitem" style="--o:12"><div class="icard">
       ${expiry ? row("timer", "Selbstlöschende Nachrichten", `Nach ${per(expiry)}`) : ""}
       ${isKept(c.id) ? "" : row(isMuted(c.id) ? "notifications_off" : "notifications", isMuted(c.id) ? "Stummgeschaltet" : "Stummschalten", isMuted(c.id) ? muteText(c.id) : "Keine Benachrichtigungen aufs Handy", 'data-i="mute"')}
       ${!ownChat(c.id) ? row("mark_chat_read", "Automatisch als gelesen", esc(AR_TEXT[arOf(c.id)] + (!arOwn(c.id) && arNet(c.id) ? ` (wie alle ${netName(c.network)}-Chats)` : "")), 'data-i="autoread"') : ""}
       ${row(pvChat(c.id) ? "visibility_off" : "visibility", "Privat-Modus", esc(pvChatText(c.id)), 'data-i="pv"')}
       ${row("wallpaper", "Hintergrund", esc(bgText(c.id)), 'data-i="bg"')}
-      ${bgOf(c) || c.id in BG_DIMS_OF ? row("contrast", "Hintergrund abdunkeln", esc(c.id in BG_DIMS_OF ? dimName(BG_DIMS_OF[c.id]) : `Wie alle Chats (${dimName(BG_DIM)})`), 'data-i="bgdim"') : ""}
+      ${bgOf(c) || c.id in BG_DIMS_OF ? row("contrast", "Hintergrund abdunkeln", esc((c.id in BG_DIMS_OF ? dimName(BG_DIMS_OF[c.id]) : `Wie alle Chats (${dimName(BG_DIM)})`) + (bgDimOf(c.id) < 0 && bgOf(c) ? ` – gerade ${bgAutoDim(bgDimOf(c.id), bgOf(c).url)} %` : "")), 'data-i="bgdim"') : ""}
       ${bgOf(c) || c.id in BG_BLURS_OF ? row("blur_on", "Hintergrund weichzeichnen", esc(c.id in BG_BLURS_OF ? blurName(BG_BLURS_OF[c.id]) : `Wie alle Chats (${blurName(BG_BLUR)})`), 'data-i="bgblur"') : ""}
       ${bgOf(c) || c.id in BG_POSS_OF ? row("crop", "Hintergrund-Ausschnitt", esc(c.id in BG_POSS_OF ? posName(BG_POSS_OF[c.id]) : `Wie alle Chats (${posName(BG_POS)})`), 'data-i="bgpos"') : ""}
       ${c.merged ? row("filter_list", "Hintergrund folgt dem Filter", BG_FOLLOW[c.id] ? "An – „nur WhatsApp“ zeigt das WhatsApp-Profilbild" : "Aus – immer der Hintergrund, den du gewählt hast", 'data-i="bgfollow"') : ""}
+      ${bgOf(c) || c.id in BG_INFOS_OF ? row("contact_page", "Hintergrund in Kontaktinfo", esc(bgInfoText(c.id)), 'data-i="bginfo"') : ""}
+      ${bgOf(c) && (bgInfoOn(c.id) || c.id in BG_INFO_DIMS_OF) ? row("brightness_medium", "Kontaktinfo abdunkeln", esc((c.id in BG_INFO_DIMS_OF ? dimName(BG_INFO_DIMS_OF[c.id]) : BG_INFO_DIM == null ? `Wie alle (${dimName(bgDimOf(c.id))})` : `Wie alle (${dimName(BG_INFO_DIM)})`) + (bgInfoDimOf(c.id) < 0 && bgOf(c) ? ` – gerade ${bgAutoDim(bgInfoDimOf(c.id), bgOf(c).url)} %` : "")), 'data-i="bginfodim"') : ""}
       ${row(visOf(c) ? "visibility_off" : "visibility", "Auf der Startseite", esc(VIS_TEXT[visOf(c)] + (!ownVis(c) && netVis(c) ? ` (wie alle ${netName(c.network)}-Chats)` : "")), 'data-i="vis"')}
       ${row("label", "Listen", esc(ORG.labels.filter((l) => inLabel(l, c)).map((l) => l.name).join(", ") || "In keiner Liste"), 'data-i="lists"')}
       ${!ownChat(c.id) ? row("archive", "Archivieren", "In Beeper archivieren – taucht bei einer neuen Nachricht wieder auf", 'data-i="arch"') : ""}
@@ -915,6 +1089,7 @@ document.addEventListener("click", (e) => {
   const a = e.target.closest("#info [data-i]")?.dataset.i; if (!a) return;
   const c = cur(); if (!c) return;
   if (a === "close" || a === "chat") return closeInfo();
+  if (a === "stats-sync") return loadStats(c, true);
   if (a === "dm") { const t = e.target.closest("[data-i=dm]"); return openDm(t.dataset.from, t.dataset.user, t.dataset.name); }
   if (a === "pin") { togglePin(c); setTimeout(() => { const el = $("#info"); if (el) morphHtml(el, infoHtml(cur(), ABOUT.get(c.id)?.d)); }, 50); return; }
   if (a === "search") return openSearch();
@@ -935,6 +1110,8 @@ document.addEventListener("click", (e) => {
   if (a === "bgblur") return bgBlurMenu(c.id);
   if (a === "bgpos") return bgPosMenu(c.id);
   if (a === "bgfollow") return bgFollow(c.id);
+  if (a === "bginfo") return bgInfoMenu(c.id);
+  if (a === "bginfodim") return bgInfoDimMenu(c.id);
   if (a === "lists") return labelPick(c);
   if (a === "arch") { closeInfo(); return archiveChat(c, true); }
   if (a === "keep") return keepChat(c);
@@ -944,6 +1121,7 @@ document.addEventListener("click", (e) => {
   if (a === "unread") { markUnread(c); return closeInfo(); }
   if (a === "merge") return chatPick({ title: "Zusammenführen mit …", verb: "Zusammenführen", multi: true, from: c, skip: new Set(["ida", ...(c.merged || [c]).map((x) => x.id)]) }, (to) => { closeInfo(); doMerge(c, to); });
   if (a === "split") { closeInfo(); return unMerge(grpOf(c.id)); }
+  if (a === "unone") return unMerge(grpOf(c.id), e.target.closest("[data-chat]").dataset.chat);
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#ctx") && !$(".lightbox")) { if ($("#srch")) closeSrch(); else if ($("#info")) closeInfo(); } });
 
@@ -1074,6 +1252,7 @@ function rowMenu(c) {
     <button data-p="mute"><span class="ms">${isMuted(c.id) ? "notifications" : "notifications_off"}</span>${isMuted(c.id) ? "Stummschaltung ändern" : "Stummschalten"}</button>
     ${!ida && !isKept(c.id) ? '<button data-p="merge"><span class="ms">call_merge</span>Mit anderem Chat zusammenführen</button>' : ""}
     ${c.merged ? '<button data-p="gset"><span class="ms">tune</span>Name, Profilbild, Standard</button>' : ""}
+    ${c.merged ? '<button data-p="unone"><span class="ms">link_off</span>Einen Chat herausnehmen</button>' : ""}
     ${c.merged ? '<button data-p="split"><span class="ms">call_split</span>Zusammenführung aufheben</button>' : ""}
     ${left(c) ? '<button data-p="read"><span class="ms">done_all</span>Als gelesen markieren</button>' : !own ? '<button data-p="unread"><span class="ms">mark_chat_unread</span>Als ungelesen markieren</button>' : ""}
     <button data-p="vis"><span class="ms">${visOf(c) ? "visibility_off" : "visibility"}</span>Auf der Startseite<small>${esc(VIS_TEXT[visOf(c)])}</small></button>
@@ -1096,6 +1275,7 @@ function rowMenu(c) {
     if (p === "unread") markUnread(c);
     if (p === "merge") chatPick({ title: "Zusammenführen mit …", verb: "Zusammenführen", multi: true, from: c, skip: new Set(["ida", ...(c.merged || [c]).map((x) => x.id)]) }, (to) => doMerge(c, to));
     if (p === "split") unMerge(grpOf(c.id));
+    if (p === "unone") unMergeOne(c);
     if (p === "gset") groupSettings(c);
     if (p === "mute") muteMenu(c);
   });
@@ -1358,13 +1538,14 @@ function toChip() {
   const b = $("#toBtn"), c = cur(), ta = $("#txt"); if (!b) return;
   b.hidden = !c?.merged;
   $("#conv").dataset.net = c?.merged ? "" : netKey(c?.network);   // gemeinsamer Verlauf: Farbe pro Nachricht statt für den ganzen Chat
-  const form = $("#form");   // Eingabe in der Farbe des Netzwerks, über das gesendet wird
-  if (form) form.dataset.net = netKey((c?.merged ? c.merged.find((x) => x.id === target()) || c.merged[0] : c)?.network);
-  if (!c?.merged) { if (ta) ta.placeholder = "Nachricht"; return closeTo(); }
-  const t = c.merged.find((x) => x.id === target()) || c.merged[0];
+  const t = c?.merged ? c.merged.find((x) => x.id === (S.edit?.chat || target())) || c.merged[0] : c;
+  const form = $("#form");   // Eingabe in der Farbe des Netzwerks, über das gesendet bzw. in dem bearbeitet wird
+  if (form) form.dataset.net = netKey(t?.network);
+  if (!c?.merged) { if (ta) ta.placeholder = S.edit ? "Nachricht bearbeiten" : "Nachricht"; return closeTo(); }
   const app = netName(String(t.network || "").split("|")[0]);   // Beeper-Sammelchat: nur die App des Abzeichens, nicht alle aufgezählt
-  b.innerHTML = netAv(t); b.title = `Senden über ${app} an ${clean(t.title)}`;
-  if (ta && !S.edit) ta.placeholder = `${app}-Nachricht`;
+  b.innerHTML = netAv(t);
+  b.title = S.edit ? `${app}-Nachricht wird bearbeitet` : `Senden über ${app} an ${clean(t.title)}`;
+  if (ta) ta.placeholder = S.edit ? `${app}-Nachricht bearbeiten` : `${app}-Nachricht`;
   if ($("#topanel")) drawTo();
 }
 // "Senden an …": klappt über dem Eingabefeld auf, eine Karte pro Chat
@@ -1378,6 +1559,7 @@ function drawTo() {
 }
 function toMenu() {
   const c = cur(); if (!c?.merged) return;
+  if (S.edit) return toast("Beim Bearbeiten bleibt die App der Nachricht");
   if ($("#topanel")) return closeTo();
   closeMenu();
   const p = document.createElement("div");
@@ -2476,7 +2658,7 @@ function menu(m) {
       ${!m.pending && !m.deleted && (m.text || m.files.length) ? '<button data-c="fwd"><span class="ms">forward</span>Weiterleiten</button>' : ""}
       ${m.pending ? "" : '<button data-c="info"><span class="ms">info</span>Info</button>'}
       ${m.text ? '<button data-c="copy" title="Gedrückt halten: Smart Copy"><span class="ms">content_copy</span>Text kopieren<span class="ms sc-hint" aria-hidden="true">auto_awesome</span></button>' : ""}
-      ${m.mine && m.text && !m.files.length && !m.pending && !m.deleted && CANEDIT.get(S.id) !== false ? '<button data-c="edit"><span class="ms">edit</span>Bearbeiten</button>' : ""}
+      ${m.mine && m.text && !m.files.length && !m.pending && !m.deleted && CANEDIT.get(cid(m)) !== false && CANEDIT.get(S.id) !== false ? '<button data-c="edit"><span class="ms">edit</span>Bearbeiten</button>' : ""}
       ${!m.pending && !m.typing ? (isBm(m) ? '<button data-c="bmnote"><span class="ms">edit_note</span>' + (BM.get(bmKey(m))?.note ? "Notiz bearbeiten" : "Notiz hinzufügen") + '</button><button data-c="bm"><span class="ms">bookmark_remove</span>Nicht mehr merken</button>' : '<button data-c="bm"><span class="ms">bookmark_add</span>Merken</button>') : ""}
       ${IDA && !m.pending && (m.text || m.files.length || m.was) ? '<button data-c="ida"><span class="ms">auto_awesome</span>An Ida schicken</button>' : ""}
       ${stkFile(m) ? (stkHas(stkFile(m)) ? '<button data-c="stkdel"><span class="ms">heart_minus</span>Aus Sticker-Favoriten</button>' : '<button data-c="stkfav"><span class="ms">favorite</span>Zu Sticker-Favoriten</button>') : ""}
@@ -2617,7 +2799,63 @@ async function toIda(m) {
     toast(`Ging nicht an Ida: ${e.message}`);
   }
 }
-// Nachrichten-Info: wann gesendet, über welches Netzwerk und wer sie wann gelesen hat (statt "Gelesen von …" im Chat)
+// Nachrichten-Info: wann gesendet, über welches Netzwerk, Antwortzeit (auch über zusammengeführte Chats hinweg) und wer sie wann gelesen hat
+function msgTiming(m, at) {
+  const tM = m.at ? Date.parse(m.at) : NaN;
+  if (!Number.isFinite(tM) || m.sys) return "";
+  const mc = cur()?.merged;
+  const viaOf = (x) => { const v = mc ? mc.find((k) => k.id === x.chat)?.network : cur()?.network; return v ? netName(v) : ""; };
+  const whoOf = (x) => x.mine ? "Du" : (clean(x.sender) || (cur()?.type === "group" ? "Jemand" : (clean(cur()?.title || "").split(/\s+/)[0] || "Kontakt")));
+  const row = (icon, t, sub) => `<div class="fwd-row inf"><span class="av"><span class="ms">${icon}</span></span><span class="fwd-t">${t}<small>${sub}</small></span></div>`;
+  const list = S.msgs.filter((x) => !x.pending && !x.typing && !x.sys && !x.deleted && x.at)
+    .map((x) => ({ x, ts: Date.parse(x.at) }))
+    .filter((o) => Number.isFinite(o.ts))
+    .sort((a, b) => a.ts - b.ts);
+  const idx = list.findIndex((o) => o.x === m || (o.x.id && o.x.id === m.id));
+  const rows = [];
+
+  // 1) Antwortzeit auf die vorherige Nachricht der Gegenseite (Zitat bevorzugt)
+  let prev = m.reply_to ? list.find((o) => o.x.id === m.reply_to && !!o.x.mine !== !!m.mine && o.ts <= tM)?.x : null;
+  if (!prev) {
+    const start = idx >= 0 ? idx - 1 : list.length - 1;
+    for (let i = start; i >= 0; i--) {
+      if (list[i].ts > tM) continue;
+      if (!!list[i].x.mine !== !!m.mine) { prev = list[i].x; break; }
+    }
+  }
+  if (prev) {
+    const dt = (tM - Date.parse(prev.at)) / 1000;
+    if (dt >= 0 && dt <= 48 * 3600) {
+      const sameNet = !viaOf(m) || !viaOf(prev) || viaOf(m) === viaOf(prev);
+      const netTxt = sameNet ? (viaOf(m) ? ` · ${viaOf(m)}` : "") : ` · ${viaOf(prev)} → ${viaOf(m)}`;
+      rows.push(row("schedule",
+        m.mine ? `Nach ${esc(fmtDur(dt, true))} geantwortet` : `${esc(whoOf(m))} antwortete nach ${esc(fmtDur(dt, true))}`,
+        `Auf ${m.mine ? `${esc(whoOf(prev))}s` : "deine"} Nachricht vom ${esc(at(prev.at))}${esc(netTxt)}`));
+    }
+  }
+
+  // 2) Antwort der Gegenseite auf diese Nachricht (über alle zusammengeführten Chats)
+  let rep = list.find((o) => o.ts >= tM && o.x.reply_to === m.id && !!o.x.mine !== !!m.mine)?.x;
+  const firstNext = list.find((o, i) => (idx >= 0 ? i > idx : o.ts > tM) && o.ts >= tM && !!o.x.mine !== !!m.mine)?.x;
+  if (!rep || (firstNext && Date.parse(firstNext.at) < Date.parse(rep.at))) rep = firstNext;
+  if (rep) {
+    const dt = (Date.parse(rep.at) - tM) / 1000;
+    const sameNet = !viaOf(m) || !viaOf(rep) || viaOf(m) === viaOf(rep);
+    const netTxt = sameNet ? (viaOf(rep) ? ` · ${viaOf(rep)}` : "") : ` · über ${viaOf(rep)}`;
+    rows.push(row("reply",
+      m.mine ? `Antwort erhalten nach ${esc(fmtDur(dt, true))}` : `Du hast nach ${esc(fmtDur(dt, true))} geantwortet`,
+      `${m.mine ? `${esc(whoOf(rep))} · ` : ""}${esc(at(rep.at))}${esc(netTxt)}`));
+  } else if (m.mine) {
+    const waitS = (Date.now() - tM) / 1000;
+    rows.push(row("hourglass_empty", "Noch keine Antwort",
+      waitS >= 0 && waitS < 7 * 86400 ? `Seit ${esc(fmtDur(waitS))}` : "Im geladenen Verlauf keine Antwort danach"));
+  } else if (!list.some((o) => o.ts > tM && o.x.mine)) {
+    rows.push(row("mark_chat_unread", "Noch nicht geantwortet",
+      `Vor ${esc(fmtDur(Math.max(0, (Date.now() - tM) / 1000)))} gesendet`));
+  }
+
+  return rows.length ? `<div class="gset-h">Antwortzeit</div>${rows.join("")}` : "";
+}
 function msgInfo(m) {
   closeMenu();
   const at = (iso) => { const d = new Date(iso); return `${fmtDay.format(d)}, ${fmtTime.format(d)}`; };
@@ -2626,10 +2864,11 @@ function msgInfo(m) {
   const seen = m.read_by || [];
   const d = document.createElement("div");
   d.className = "ctx"; d.id = "ctx";
-  d.innerHTML = `<div class="ctx-back"></div><div class="sheet fwd gset"><div class="fwd-top"><b>Nachrichteninfo</b><button class="icon-btn" data-x="close" aria-label="Schließen"><span class="ms">close</span></button></div>
+  d.innerHTML = `<div class="ctx-back"></div><div class="sheet fwd gset"><div class="fwd-top"><b>Nachrichteninfo</b><button class="icon-btn" data-x="close" aria-label="Schließen\"><span class="ms">close</span></button></div>
     <div class="fwd-list">
       ${row('<span class="av"><span class="ms">' + (m.mine ? "send" : "call_received") + "</span></span>", m.mine ? "Gesendet" : `Von ${esc(clean(m.sender) || "Unbekannt")}`, `${m.at ? esc(at(m.at)) : ""}${via ? ` · ${esc(netName(via))}` : ""}`)}
       ${m.edited ? row('<span class="av"><span class="ms">edit</span></span>', "Bearbeitet", "") : ""}
+      ${msgTiming(m, at)}
       ${m.mine ? `<div class="gset-h">Gelesen von${seen.length ? ` (${seen.length})` : ""}</div>
       ${seen.length ? seen.map((r) => row(avatar(clean(r.name) || "?", cid(m), r.id), esc(clean(r.name) || "Jemand"), r.at ? esc(at(r.at)) : "Zeit unbekannt", '<span class="ms inf-ok">done_all</span>')).join("")
         : `<div class="inf-none">${cur()?.type === "group" ? "Noch hat niemand die Nachricht gelesen." : "Noch nicht gelesen."}</div>`}` : ""}
@@ -2825,11 +3064,12 @@ document.addEventListener("contextmenu", (e) => {   // Rechtsklick am PC, langes
 // Bearbeiten: der Text steht im Eingabefeld, Senden speichert die Änderung (nur eigene Textnachrichten; ob es geht, entscheidet das Netzwerk)
 function setEdit(m) {
   const ta = $("#txt"), bar = $("#replybar"); if (!ta || !bar) return;
-  if (m) S.reply = null;
+  if (m) { S.reply = null; closeTo(); }
   S.edit = m || null;
   bar.hidden = !m;
-  const mc = cur()?.merged;   // gemeinsamer Verlauf: Leiste in der Farbe des Netzwerks, auf das geantwortet wird
+  const mc = cur()?.merged;   // gemeinsamer Verlauf: Leiste und Eingabefeld in der Farbe des Netzwerks der Nachricht
   if (m && mc) bar.dataset.net = netKey((mc.find((x) => x.id === (m.chat || target())) || {}).network); else delete bar.dataset.net;
+  toChip();
   ta.value = m ? m.text : draftOf(S.id); ta.dispatchEvent(new Event("input"));
   if (m) { bar.innerHTML = `<span class="ms">edit</span><div><b>Bearbeiten</b>${esc(m.text.slice(0, 100))}</div><button class="icon-btn" data-a="cancel" aria-label="Abbrechen"><span class="ms">close</span></button>`; ta.focus(); }
 }
@@ -2938,6 +3178,8 @@ function setReply(m) {
   if (m?.chat && cur()?.merged?.some((x) => x.id === m.chat) && S.to !== m.chat) { S.to = m.chat; toChip(); }
   const bar = $("#replybar"); if (!bar) return;
   bar.hidden = !m;
+  const mc = cur()?.merged;
+  if (m && mc) bar.dataset.net = netKey((mc.find((x) => x.id === (m.chat || target())) || {}).network); else delete bar.dataset.net;
   if (m) { bar.innerHTML = `<span class="ms">reply</span><div><b>${esc(m.mine ? "Du" : clean(m.sender))}</b>${esc((quoteText(m) || (m.files[0] ? "Anhang" : "")).slice(0, 100))}</div><button class="icon-btn" data-a="cancel" aria-label="Abbrechen"><span class="ms">close</span></button>`; $("#txt").focus(); }
 }
 // ---------------- Erwähnungen (@): beim Tippen Mitglieder vorschlagen, in Blasen hervorheben ----------------
@@ -3699,6 +3941,7 @@ function live(on) {
     try { d = JSON.parse(e.data); } catch { return; }
     if (d.type === "code" || d.type === "mailcode") { addCode(d); drawList(); return; }   // Bestätigungscode in einer neuen Nachricht/Mail
     if (d.type === "merges") { loadMerges(); return; }   // Beeper-Sammelchat wurde als Gruppe übernommen
+    if (d.type === "ui") { uiLoad(); return; }   // Privat-Modus / Hintergrund auf anderem Gerät geändert
     if (d.type === "sched") { loadSched(); setTimeout(() => { if (S.id) loadMsgs({ quiet: true }); }, 500); return; }   // Geplantes wurde gesendet/geändert
     const gid = d.id && (grpOf(d.id)?.id || d.id);
     if (d.type === "stt") { if (S.id && gid === S.id) loadMsgs({ quiet: true }); return; }   // eine Sprachnachricht wurde umgewandelt: Text laden
@@ -3720,7 +3963,7 @@ document.addEventListener("visibilitychange", () => {
   poll(!document.hidden);
   if (document.hidden) { flushDrafts(); return live(false); }
   loadChats({ quiet: true }); if (S.id) { loadMsgs({ quiet: true }); clearNotes(S.id); }
-  loadMutes(); loadOrg(); loadSched(); loadDrafts(); loadBm(); loadCodes(); live(true); checkVersion();
+  loadMutes(); loadOrg(); loadSched(); loadDrafts(); loadBm(); loadCodes(); uiLoad(); live(true); checkVersion();
 });
 // Nach einem Update: ein offener Tab hätte sonst noch den alten Code im Speicher. Beim Zurückholen (höchstens einmal pro Minute)
 // kurz die Version abfragen und neu laden, wenn sie sich geändert hat und gerade nichts getippt wird.
@@ -3879,16 +4122,16 @@ function pvApply() {
   b.toggle("privacy", any); b.toggle("pv-media", any && PV.media); b.toggle("pv-names", any && PV.names);
   pvScope();
   const btn = $("#pvbtn");
-  if (btn) { btn.classList.toggle("on", PV.on); btn.querySelector(".ms").textContent = PV.on ? "visibility_off" : "visibility"; const t = PV.on ? "Privat-Modus aus (Strg+Umschalt+P)" : "Privat-Modus an (Strg+Umschalt+P)"; btn.title = t; btn.setAttribute("aria-label", t); }
+  if (btn) { btn.hidden = !PV.btn; btn.classList.toggle("on", PV.on); btn.querySelector(".ms").textContent = PV.on ? "visibility_off" : "visibility"; const t = PV.on ? "Privat-Modus aus (Strg+Umschalt+P)" : "Privat-Modus an (Strg+Umschalt+P)"; btn.title = t; btn.setAttribute("aria-label", t); }
   if (!any) pvHideAll();
 }
-function pvSet(patch) { Object.assign(PV, patch); pvSave(); pvApply(); redrawSett(); }
+function pvSet(patch, { sync = true } = {}) { Object.assign(PV, patch); pvSave(); pvApply(); redrawSett(); if (sync) uiPush({ pv: patch }); }
 // Pro Chat: wie überall / immer / nie unscharf (Kontaktinfo und langes Drücken in der Liste)
 const PV_CHAT_TEXT = { "": "Wie überall", 1: "Immer unscharf", 0: "Nie unscharf" };
 const pvChatText = (id) => { const o = pvOwn(id); return o == null ? `Wie überall (${PV.on ? "gerade unscharf" : "gerade aus"})` : PV_CHAT_TEXT[o ? 1 : 0]; };
 function pvChatMenu(c) {
   const o = pvOwn(c.id), now = o == null ? "" : o ? "1" : "0";
-  sheetPick([["", "visibility", "Wie überall", "Folgt dem Auge unten bzw. Strg+Umschalt+P"], ["1", "visibility_off", "Immer unscharf", "Auch wenn der Privat-Modus aus ist"], ["0", "lock_open", "Nie unscharf", "Auch wenn der Privat-Modus an ist"]], now, (v) => {
+  sheetPick([["", "visibility", "Wie überall", "Folgt der Einstellung bzw. Strg+Umschalt+P"], ["1", "visibility_off", "Immer unscharf", "Auch wenn der Privat-Modus aus ist"], ["0", "lock_open", "Nie unscharf", "Auch wenn der Privat-Modus an ist"]], now, (v) => {
     const chats = { ...PV.chats }; if (v === "") delete chats[c.id]; else chats[c.id] = v === "1" ? 1 : 0;
     pvSet({ chats }); redrawInfo();
     toast(v === "" ? "Privat-Modus: wie überall" : v === "1" ? "Chat ist jetzt immer unscharf" : "Chat ist nie unscharf");
@@ -3941,18 +4184,53 @@ document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.
 $("#pvbtn")?.addEventListener("click", pvToggle);
 pvSave(); pvApply();
 
-// ---------------- Chat-Hintergrund (nur auf diesem Gerät, IndexedDB „chats-bg“) ----------------
+// ---------------- Chat-Hintergrund (synchron auf allen Geräten über /ui + /bg/image, lokal in IndexedDB „chats-bg“ gepuffert) ----------------
 // Für alle Chats (Schlüssel "*") und pro Chat: eigenes Bild, "avatar" (Profilbild des Chats, weich gezeichnet) oder pro Chat "none"
-// (dann ohne Bild, auch wenn es eins für alle gibt). Eigene Bilder liegen verkleinert (max. 2000 px, JPEG) im Gerät – kein Netz, sie stehen
-// beim Öffnen sofort da. Angezeigt hinter #conv (der Verlauf scrollt darüber, Kopf und Eingabe schweben davor), abgedunkelt um BG_DIM %
-// bzw. die eigene Stufe des Chats. Zusammengeführte Chats können dem Filter folgen: „nur WhatsApp“ → Profilbild des WhatsApp-Chats.
+// (dann ohne Bild, auch wenn es eins für alle gibt). Eigene Bilder liegen verkleinert (max. 2000 px, JPEG) im Gerät und auf dem Server –
+// sie stehen beim Öffnen sofort da und gelten auf Handy wie PC. Angezeigt hinter #conv (und optional #info), abgedunkelt um BG_DIM %.
 const BG = new Map();   // Schlüssel → Objekt-URL, "avatar" oder "none"
 const lsJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k) || "null") ?? d; } catch { return d; } };
 const lsPut = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* egal */ } };
+const BG_META = lsJson("chats-bg-meta", {});   // Schlüssel → "avatar" | "none" | "img:<id>"
+let UI_REV = lsJson("chats-ui-rev", 0);
 let BG_DIM = lsJson("chats-bg-dim", 40);   // für alle
 const BG_DIMS_OF = lsJson("chats-bg-dims", {});   // Chat → eigene Stufe
 const BG_FOLLOW = lsJson("chats-bg-follow", {});   // zusammengeführter Chat → 1 = Hintergrund folgt dem Filter
+let BG_INFO = lsJson("chats-bg-info", false);   // Hintergrund auch auf der Kontakt-/Gruppeninfo (#info)
+const BG_INFOS_OF = lsJson("chats-bg-infos", {});   // Chat → 1 an / 0 aus
+let BG_INFO_DIM = lsJson("chats-bg-info-dim", null);   // null = wie im Chat, sonst -60…80
+const BG_INFO_DIMS_OF = lsJson("chats-bg-info-dims", {});   // Chat → eigene Info-Abdunklung
 const BG_DIMS = [[0, "Nicht"], [20, "Leicht"], [40, "Mittel"], [60, "Stark"], [80, "Sehr stark"]];
+// Automatisch (negative Werte): misst, wie hell das Bild ist, und dunkelt es auf eine Ziel-Helligkeit ab – ein helles Bild stärker,
+// ein dunkles kaum. Die Stufe legt das Ziel fest (Leicht = darf heller bleiben). Gemessen wird verkleinert auf 32 × 32 Pixel.
+const BG_AUTO = [[-20, "Automatisch · Leicht", .5], [-40, "Automatisch · Mittel", .34], [-60, "Automatisch · Stark", .22]];
+const LUM = new Map();   // Bild-URL → Helligkeit 0…1 (null = nicht messbar)
+function bgLum(url) {
+  if (LUM.has(url)) return LUM.get(url);
+  LUM.set(url, undefined);
+  const img = new Image();
+  img.onload = () => {
+    let v = null;
+    try {
+      const cv = document.createElement("canvas"); cv.width = cv.height = 32;
+      const cx = cv.getContext("2d", { willReadFrequently: true }); cx.drawImage(img, 0, 0, 32, 32);
+      const d = cx.getImageData(0, 0, 32, 32).data, l = [];
+      for (let i = 0; i < d.length; i += 4) l.push((.2126 * d[i] + .7152 * d[i + 1] + .0722 * d[i + 2]) / 255);
+      l.sort((a, b) => a - b);
+      // Mittelwert und helle Stellen (75 %-Grenze) zusammen: ein heller Fleck hinter den Blasen stört auch, wenn der Rest dunkel ist
+      v = (l.reduce((a, b) => a + b, 0) / l.length + l[Math.floor(l.length * .75)]) / 2;
+    } catch { /* fremdes Bild ohne Freigabe: nicht messbar */ }
+    LUM.set(url, v); bgApply(); bgInfoApply();
+  };
+  img.onerror = () => LUM.set(url, null);
+  img.src = url;
+  return undefined;
+}
+function bgAutoDim(v, url) {   // v < 0 → wirksame Abdunklung in % (bis gemessen ist bzw. wenn nicht messbar: Betrag der Stufe)
+  const a = BG_AUTO.find(([x]) => x === v) || BG_AUTO[1], l = bgLum(url);
+  if (l == null) return -a[0];
+  return Math.round(Math.min(85, Math.max(0, (1 - a[2] / Math.max(l, .01)) * 100)));
+}
 // Weichzeichnen (wie stark der Hintergrund verschwimmt): -1 = automatisch (Profilbild stark, eigenes Bild scharf)
 let BG_BLUR = lsJson("chats-bg-blur", -1);   // für alle
 const BG_BLURS_OF = lsJson("chats-bg-blurs", {});   // Chat → eigene Stufe
@@ -3967,10 +4245,12 @@ const BG_POSS = [["center", "filter_center_focus", "Mitte", "Mittig in Höhe und
   ["left top", "north_west", "Oben links", "Ecke oben links bündig"], ["right top", "north_east", "Oben rechts", "Ecke oben rechts bündig"],
   ["left bottom", "south_west", "Unten links", "Ecke unten links bündig"], ["right bottom", "south_east", "Unten rechts", "Ecke unten rechts bündig"]];
 const posName = (v) => BG_POSS.find(([x]) => x === v)?.[2] || v;
-const dimName = (v) => BG_DIMS.find(([x]) => x === v)?.[1] || `${v} %`;
+const dimName = (v) => [...BG_DIMS, ...BG_AUTO].find(([x]) => x === v)?.[1] || `${v} %`;
 const bgDb = () => new Promise((ok, no) => { const r = indexedDB.open("chats-bg", 1); r.onupgradeneeded = () => r.result.createObjectStore("bg"); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 const idbReq = (r) => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 const bgVal = (v) => v instanceof Blob ? URL.createObjectURL(v) : v === "avatar" ? "avatar" : "none";
+const BG_WARM = new Set();
+function bgWarm(url) { if (!url || BG_WARM.has(url)) return; if (BG_WARM.size > 80) BG_WARM.clear(); BG_WARM.add(url); const i = new Image(); i.src = url; i.decode?.().catch(() => {}); }
 async function bgLoad() {
   try {
     const db = await bgDb(), st = db.transaction("bg").objectStore("bg");
@@ -3980,13 +4260,26 @@ async function bgLoad() {
   } catch { /* ohne IndexedDB (z. B. privates Fenster): kein Hintergrund */ }
   bgApply(); redrawSett();
 }
-async function bgPut(key, val) {   // val: Blob, "avatar", "none" oder null (= wieder wie alle bzw. für alle entfernen)
+const bgSyncChats = () => Object.fromEntries(Object.entries(BG_META).filter(([k, v]) => k !== "*" && (v === "avatar" || v === "none" || /^img:[0-9a-f]{32}$/.test(v))));
+async function bgUpload(blob) {
+  const fd = new FormData(); fd.append("file", blob, "bg.jpg");
+  const r = await fetch(`${API}/bg/image`, { method: "PUT", credentials: "same-origin", body: fd });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `HTTP ${r.status}`);
+  return `img:${(await r.json()).id}`;
+}
+async function bgPut(key, val, { sync = true } = {}) {   // val: Blob, "avatar", "none" oder null (= wieder wie alle bzw. für alle entfernen)
   const db = await bgDb();
   await new Promise((ok, no) => { const t = db.transaction("bg", "readwrite"), st = t.objectStore("bg"); if (val == null) st.delete(key); else st.put(val, key); t.oncomplete = ok; t.onerror = () => no(t.error); });
   db.close();
   const old = BG.get(key); if (old?.startsWith("blob:")) URL.revokeObjectURL(old);
   if (val == null) BG.delete(key); else BG.set(key, bgVal(val));
-  bgApply(); redrawInfo();
+  bgApply(); redrawInfo(); redrawSett();
+  if (!sync) return;
+  if (val instanceof Blob) BG_META[key] = await bgUpload(val);
+  else if (val == null) delete BG_META[key];
+  else BG_META[key] = val;
+  lsPut("chats-bg-meta", BG_META);
+  await uiPush({ bg: key === "*" ? { all: BG_META["*"] || "" } : { chats: bgSyncChats() } });
 }
 const bgOwnImg = (k) => !!BG.get(k)?.startsWith("blob:");
 // Was hinter dem Chat steht: { url, soft } (soft = Profilbild, weich gezeichnet) oder null
@@ -4001,13 +4294,24 @@ function bgOf(c) {
 const bgDimOf = (id) => id in BG_DIMS_OF ? BG_DIMS_OF[id] : BG_DIM;
 const bgPosOf = (id) => BG_POSS.some(([x]) => x === (BG_POSS_OF[id] ?? BG_POS)) ? BG_POSS_OF[id] ?? BG_POS : "center";
 const bgBlurOf = (id, soft) => { const v = id in BG_BLURS_OF ? BG_BLURS_OF[id] : BG_BLUR; return v < 0 ? (soft ? 40 : 0) : v; };
+const bgInfoOn = (id) => id in BG_INFOS_OF ? !!BG_INFOS_OF[id] : !!BG_INFO;
+const bgInfoDimOf = (id) => id in BG_INFO_DIMS_OF ? BG_INFO_DIMS_OF[id] : BG_INFO_DIM != null ? BG_INFO_DIM : bgDimOf(id);
+const bgInfoText = (id) => id in BG_INFOS_OF ? (BG_INFOS_OF[id] ? "Immer zeigen" : "Ausblenden") : (BG_INFO ? "An (wie alle Chats)" : "Aus (wie alle Chats)");
 function bgApply() {   // als function: openChat ruft das schon beim Start
   const el = $("#conv"); if (!el) return;
   const c = S.id && cur(), b = c ? bgOf(c) : null, ok = b && !AV_NO.has(b.url);
   const blur = ok ? bgBlurOf(c.id, b.soft) : 0;
   // Profilbilder sind klein: ohne Weichzeichnen werden sie groß gezogen pixelig – das ist dann gewollt
   el.classList.toggle("hasbg", !!ok); el.classList.toggle("bgsoft", !!ok && blur > 0); el.classList.toggle("bgpf", !!ok && b.soft);
-  if (ok) { el.style.setProperty("--chatbg", `url("${b.url}")`); el.style.setProperty("--bgdim", bgDimOf(c.id) / 100); el.style.setProperty("--bgblur", `${blur}px`); el.style.setProperty("--bgpos", bgPosOf(c.id)); } else el.style.removeProperty("--chatbg");
+  if (ok) { bgWarm(b.url); el.style.setProperty("--chatbg", `url("${b.url}")`); const dv = bgDimOf(c.id); el.style.setProperty("--bgdim", (dv < 0 ? bgAutoDim(dv, b.url) : dv) / 100); el.style.setProperty("--bgblur", `${blur}px`); el.style.setProperty("--bgpos", bgPosOf(c.id)); } else el.style.removeProperty("--chatbg");
+  bgInfoApply();
+}
+function bgInfoApply() {
+  const el = $("#info"); if (!el) return;
+  const c = S.id && cur(), b = c && bgInfoOn(c.id) ? bgOf(c) : null, ok = b && !AV_NO.has(b.url);
+  const blur = ok ? bgBlurOf(c.id, b.soft) : 0;
+  el.classList.toggle("hasbg", !!ok); el.classList.toggle("bgsoft", !!ok && blur > 0); el.classList.toggle("bgpf", !!ok && b.soft);
+  if (ok) { const dv = bgInfoDimOf(c.id); el.style.setProperty("--infobg", `url("${b.url}")`); el.style.setProperty("--infodim", (dv < 0 ? bgAutoDim(dv, b.url) : dv) / 100); el.style.setProperty("--infoblur", `${blur}px`); el.style.setProperty("--infopos", bgPosOf(c.id)); } else el.style.removeProperty("--infobg");
 }
 async function bgShrink(f) {   // verkleinern, damit IndexedDB klein bleibt und das Bild schnell da ist
   const img = await createImageBitmap(f), k = Math.min(1, 2000 / Math.max(img.width, img.height));
@@ -4033,7 +4337,7 @@ function bgMenu(key) {
   const items = all ? [] : [["", "wallpaper", "Wie alle Chats", bgAllText()]];
   items.push(["avatar", "account_circle", "Profilbild", all ? "Das Profilbild des jeweiligen Chats, weich gezeichnet" : "Das Profilbild dieses Chats, weich gezeichnet"]);
   if (own) items.push(["cur", "image", "Eigenes Bild", "Ist gerade gesetzt"]);
-  items.push(["own", "add_photo_alternate", own ? "Anderes Bild wählen" : "Eigenes Bild wählen", all ? "Ein Bild für alle Chats, gespeichert auf diesem Gerät" : "Nur für diesen Chat, gespeichert auf diesem Gerät"],
+  items.push(["own", "add_photo_alternate", own ? "Anderes Bild wählen" : "Eigenes Bild wählen", all ? "Ein Bild für alle Chats" : "Nur für diesen Chat"],
     [all ? "off" : "none", "hide_image", "Keiner", all ? "Chats mit eigener Einstellung behalten sie" : "Auch wenn es einen für alle Chats gibt"]);
   sheetPick(items, own ? "cur" : o === "avatar" ? "avatar" : o === "none" ? "none" : all ? "off" : "", (v) => {
     if (v === "own") return bgPick(key);
@@ -4042,40 +4346,143 @@ function bgMenu(key) {
 }
 function bgDimMenu(id) {   // id = null: für alle
   const items = [...(id ? [["", "contrast", `Wie alle Chats (${dimName(BG_DIM)})`, "Folgt der Einstellung für alle"]] : []),
-    ...BG_DIMS.map(([v, t]) => [String(v), "contrast", t, v ? `Bild um ${v} % dunkler` : "Bild in voller Helligkeit"])];
+    ...BG_AUTO.map(([v, t]) => [String(v), "brightness_auto", t, v === -20 ? "Helle Bilder dunkler, dunkle kaum – bleibt eher hell" : v === -40 ? "Helle Bilder dunkler, dunkle kaum" : "Helle Bilder deutlich dunkler, dunkle kaum – Nachrichten am besten lesbar"]),
+    ...BG_DIMS.map(([v, t]) => [String(v), "contrast", t, v ? `Bild immer um ${v} % dunkler` : "Bild in voller Helligkeit"])];
   sheetPick(items, id ? (id in BG_DIMS_OF ? String(BG_DIMS_OF[id]) : "") : String(BG_DIM), (v) => {
-    if (!id) { BG_DIM = +v; lsPut("chats-bg-dim", BG_DIM); }
-    else { if (v === "") delete BG_DIMS_OF[id]; else BG_DIMS_OF[id] = +v; lsPut("chats-bg-dims", BG_DIMS_OF); }
-    bgApply(); redrawInfo();
+    if (!id) { BG_DIM = +v; lsPut("chats-bg-dim", BG_DIM); uiPush({ bg: { dim: BG_DIM } }); }
+    else { if (v === "") delete BG_DIMS_OF[id]; else BG_DIMS_OF[id] = +v; lsPut("chats-bg-dims", BG_DIMS_OF); uiPush({ bg: { dims: BG_DIMS_OF } }); }
+    bgApply(); redrawInfo(); redrawSett();
   });
 }
 function bgBlurMenu(id) {   // id = null: für alle
   const items = [...(id ? [["", "blur_on", `Wie alle Chats (${blurName(BG_BLUR)})`, "Folgt der Einstellung für alle"]] : []),
     ...BG_BLURS.map(([v, t]) => [String(v), v ? "blur_on" : "blur_off", t, v < 0 ? "Profilbild stark verschwommen, eigenes Bild scharf" : v ? `${v} px weichgezeichnet` : "Bild gestochen scharf (Profilbilder werden pixelig)"])];
   sheetPick(items, id ? (id in BG_BLURS_OF ? String(BG_BLURS_OF[id]) : "") : String(BG_BLUR), (v) => {
-    if (!id) { BG_BLUR = +v; lsPut("chats-bg-blur", BG_BLUR); }
-    else { if (v === "") delete BG_BLURS_OF[id]; else BG_BLURS_OF[id] = +v; lsPut("chats-bg-blurs", BG_BLURS_OF); }
-    bgApply(); redrawInfo();
+    if (!id) { BG_BLUR = +v; lsPut("chats-bg-blur", BG_BLUR); uiPush({ bg: { blur: BG_BLUR } }); }
+    else { if (v === "") delete BG_BLURS_OF[id]; else BG_BLURS_OF[id] = +v; lsPut("chats-bg-blurs", BG_BLURS_OF); uiPush({ bg: { blurs: BG_BLURS_OF } }); }
+    bgApply(); redrawInfo(); redrawSett();
   });
 }
 function bgPosMenu(id) {   // id = null: für alle
   const items = [...(id ? [["", "crop", `Wie alle Chats (${posName(BG_POS)})`, "Folgt der Einstellung für alle"]] : []), ...BG_POSS.map(([v, ic, t, d]) => [v, ic, t, d])];
   sheetPick(items, id ? BG_POSS_OF[id] ?? "" : BG_POS, (v) => {
-    if (!id) { BG_POS = v; lsPut("chats-bg-pos", BG_POS); }
-    else { if (v === "") delete BG_POSS_OF[id]; else BG_POSS_OF[id] = v; lsPut("chats-bg-poss", BG_POSS_OF); }
+    if (!id) { BG_POS = v; lsPut("chats-bg-pos", BG_POS); uiPush({ bg: { pos: BG_POS } }); }
+    else { if (v === "") delete BG_POSS_OF[id]; else BG_POSS_OF[id] = v; lsPut("chats-bg-poss", BG_POSS_OF); uiPush({ bg: { poss: BG_POSS_OF } }); }
+    bgApply(); redrawInfo(); redrawSett();
+  });
+}
+function bgInfoMenu(id) {
+  const now = id in BG_INFOS_OF ? (BG_INFOS_OF[id] ? "1" : "0") : "";
+  sheetPick([["", "contact_page", `Wie alle Chats (${BG_INFO ? "An" : "Aus"})`, "Folgt der Einstellung in den Einstellungen"],
+    ["1", "visibility", "Immer zeigen", "Hintergrund auch auf dieser Info-Seite zeigen"],
+    ["0", "visibility_off", "Ausblenden", "Info-Seite ohne Hintergrundbild"]], now, (v) => {
+    if (v === "") delete BG_INFOS_OF[id]; else BG_INFOS_OF[id] = v === "1" ? 1 : 0;
+    lsPut("chats-bg-infos", BG_INFOS_OF); uiPush({ bg: { infos: BG_INFOS_OF } });
     bgApply(); redrawInfo();
   });
 }
-function bgResetPoss() { for (const k of Object.keys(BG_POSS_OF)) delete BG_POSS_OF[k]; lsPut("chats-bg-poss", BG_POSS_OF); bgApply(); redrawInfo(); toast("Alle Chats nutzen jetzt denselben Ausschnitt"); }
-function bgResetBlurs() { for (const k of Object.keys(BG_BLURS_OF)) delete BG_BLURS_OF[k]; lsPut("chats-bg-blurs", BG_BLURS_OF); bgApply(); redrawInfo(); toast("Alle Chats nutzen jetzt dasselbe Weichzeichnen"); }
-function bgFollow(id) { if (BG_FOLLOW[id]) delete BG_FOLLOW[id]; else BG_FOLLOW[id] = 1; lsPut("chats-bg-follow", BG_FOLLOW); bgApply(); redrawInfo(); }
-const bgChats = () => [...new Set([...BG.keys(), ...Object.keys(BG_DIMS_OF), ...Object.keys(BG_BLURS_OF), ...Object.keys(BG_POSS_OF), ...Object.keys(BG_FOLLOW)])].filter((k) => k !== "*");
-function bgReset(id) {   // alles Eigene des Chats weg: Bild, Abdunkeln, Filter-Folgen
-  delete BG_DIMS_OF[id]; delete BG_BLURS_OF[id]; delete BG_POSS_OF[id]; delete BG_FOLLOW[id]; lsPut("chats-bg-poss", BG_POSS_OF); lsPut("chats-bg-dims", BG_DIMS_OF); lsPut("chats-bg-blurs", BG_BLURS_OF); lsPut("chats-bg-follow", BG_FOLLOW);
-  return BG.has(id) ? bgPut(id, null) : (bgApply(), redrawInfo());
+function bgInfoDimMenu(id) {   // id = null: für alle
+  const items = [
+    ["", "brightness_medium", id ? `Wie alle (${BG_INFO_DIM == null ? "wie im Chat" : dimName(BG_INFO_DIM)})` : "Wie im Chat", id ? "Folgt der Info-Einstellung für alle" : "Übernimmt die Abdunklung des jeweiligen Chats"],
+    ...BG_AUTO.map(([v, t]) => [String(v), "brightness_auto", t, v === -20 ? "Helle Bilder dunkler, dunkle kaum" : v === -40 ? "Helle Bilder dunkler, dunkle kaum" : "Helle Bilder deutlich dunkler"]),
+    ...BG_DIMS.map(([v, t]) => [String(v), "contrast", t, v ? `Bild in Info-Seite um ${v} % dunkler` : "Bild in voller Helligkeit"]),
+  ];
+  sheetPick(items, id ? (id in BG_INFO_DIMS_OF ? String(BG_INFO_DIMS_OF[id]) : "") : (BG_INFO_DIM == null ? "" : String(BG_INFO_DIM)), (v) => {
+    if (!id) { BG_INFO_DIM = v === "" ? null : +v; lsPut("chats-bg-info-dim", BG_INFO_DIM); uiPush({ bg: { info_dim: BG_INFO_DIM } }); }
+    else { if (v === "") delete BG_INFO_DIMS_OF[id]; else BG_INFO_DIMS_OF[id] = +v; lsPut("chats-bg-info-dims", BG_INFO_DIMS_OF); uiPush({ bg: { info_dims: BG_INFO_DIMS_OF } }); }
+    bgApply(); redrawInfo(); redrawSett();
+  });
 }
-function bgResetDims() { for (const k of Object.keys(BG_DIMS_OF)) delete BG_DIMS_OF[k]; lsPut("chats-bg-dims", BG_DIMS_OF); bgApply(); redrawInfo(); toast("Alle Chats nutzen jetzt dieselbe Abdunklung"); }
-bgLoad();
+function bgResetPoss() { for (const k of Object.keys(BG_POSS_OF)) delete BG_POSS_OF[k]; lsPut("chats-bg-poss", BG_POSS_OF); uiPush({ bg: { poss: BG_POSS_OF } }); bgApply(); redrawInfo(); redrawSett(); toast("Alle Chats nutzen jetzt denselben Ausschnitt"); }
+function bgResetBlurs() { for (const k of Object.keys(BG_BLURS_OF)) delete BG_BLURS_OF[k]; lsPut("chats-bg-blurs", BG_BLURS_OF); uiPush({ bg: { blurs: BG_BLURS_OF } }); bgApply(); redrawInfo(); redrawSett(); toast("Alle Chats nutzen jetzt dasselbe Weichzeichnen"); }
+function bgResetInfoDims() { for (const k of Object.keys(BG_INFO_DIMS_OF)) delete BG_INFO_DIMS_OF[k]; lsPut("chats-bg-info-dims", BG_INFO_DIMS_OF); uiPush({ bg: { info_dims: BG_INFO_DIMS_OF } }); bgApply(); redrawInfo(); redrawSett(); toast("Alle Info-Seiten nutzen jetzt dieselbe Abdunklung"); }
+function bgFollow(id) { if (BG_FOLLOW[id]) delete BG_FOLLOW[id]; else BG_FOLLOW[id] = 1; lsPut("chats-bg-follow", BG_FOLLOW); uiPush({ bg: { follow: BG_FOLLOW } }); bgApply(); redrawInfo(); }
+const bgChats = () => [...new Set([...BG.keys(), ...Object.keys(BG_DIMS_OF), ...Object.keys(BG_BLURS_OF), ...Object.keys(BG_POSS_OF), ...Object.keys(BG_FOLLOW), ...Object.keys(BG_INFOS_OF), ...Object.keys(BG_INFO_DIMS_OF)])].filter((k) => k !== "*");
+async function bgReset(id) {   // alles Eigene des Chats weg: Bild, Abdunkeln, Info, Filter-Folgen
+  delete BG_DIMS_OF[id]; delete BG_BLURS_OF[id]; delete BG_POSS_OF[id]; delete BG_FOLLOW[id]; delete BG_INFOS_OF[id]; delete BG_INFO_DIMS_OF[id];
+  lsPut("chats-bg-poss", BG_POSS_OF); lsPut("chats-bg-dims", BG_DIMS_OF); lsPut("chats-bg-blurs", BG_BLURS_OF); lsPut("chats-bg-follow", BG_FOLLOW); lsPut("chats-bg-infos", BG_INFOS_OF); lsPut("chats-bg-info-dims", BG_INFO_DIMS_OF);
+  if (BG.has(id)) { await bgPut(id, null, { sync: false }); delete BG_META[id]; lsPut("chats-bg-meta", BG_META); }
+  else { bgApply(); redrawInfo(); redrawSett(); }
+  uiPush({ bg: { chats: bgSyncChats(), dims: BG_DIMS_OF, blurs: BG_BLURS_OF, poss: BG_POSS_OF, follow: BG_FOLLOW, infos: BG_INFOS_OF, info_dims: BG_INFO_DIMS_OF } });
+}
+function bgResetDims() { for (const k of Object.keys(BG_DIMS_OF)) delete BG_DIMS_OF[k]; lsPut("chats-bg-dims", BG_DIMS_OF); uiPush({ bg: { dims: BG_DIMS_OF } }); bgApply(); redrawInfo(); redrawSett(); toast("Alle Chats nutzen jetzt dieselbe Abdunklung"); }
+const bgReady = bgLoad();
+const replaceObj = (dst, src) => { for (const k of Object.keys(dst)) delete dst[k]; if (src && typeof src === "object") Object.assign(dst, src); };
+let uiPushSeq = 0, uiBoot = true;
+async function uiPush(patch) {
+  const seq = ++uiPushSeq;
+  try {
+    const d = await api("/ui", { method: "PUT", body: JSON.stringify(patch) });
+    if (seq >= uiPushSeq && d?.rev) { UI_REV = d.rev; lsPut("chats-ui-rev", UI_REV); }
+  } catch { /* bleibt lokal; nächster Abgleich holt bzw. korrigiert */ }
+}
+async function uiApply(d, { boot = false } = {}) {
+  const npv = d.pv || {};
+  Object.assign(PV, { ...npv, on: boot && npv.start ? true : !!npv.on });
+  pvSave(); pvApply();
+  const nbg = d.bg || {};
+  BG_DIM = nbg.dim ?? 40; lsPut("chats-bg-dim", BG_DIM);
+  replaceObj(BG_DIMS_OF, nbg.dims); lsPut("chats-bg-dims", BG_DIMS_OF);
+  BG_BLUR = nbg.blur ?? -1; lsPut("chats-bg-blur", BG_BLUR);
+  replaceObj(BG_BLURS_OF, nbg.blurs); lsPut("chats-bg-blurs", BG_BLURS_OF);
+  BG_POS = nbg.pos || "center"; lsPut("chats-bg-pos", BG_POS);
+  replaceObj(BG_POSS_OF, nbg.poss); lsPut("chats-bg-poss", BG_POSS_OF);
+  replaceObj(BG_FOLLOW, nbg.follow); lsPut("chats-bg-follow", BG_FOLLOW);
+  BG_INFO = !!nbg.info; lsPut("chats-bg-info", BG_INFO);
+  replaceObj(BG_INFOS_OF, nbg.infos); lsPut("chats-bg-infos", BG_INFOS_OF);
+  BG_INFO_DIM = nbg.info_dim ?? null; lsPut("chats-bg-info-dim", BG_INFO_DIM);
+  replaceObj(BG_INFO_DIMS_OF, nbg.info_dims); lsPut("chats-bg-info-dims", BG_INFO_DIMS_OF);
+  const want = { ...(nbg.chats || {}) };
+  if (nbg.all) want["*"] = nbg.all;
+  for (const k of [...BG.keys()]) if (!(k in want)) { await bgPut(k, null, { sync: false }); delete BG_META[k]; }
+  for (const [k, ref] of Object.entries(want)) {
+    if (ref === "avatar" || ref === "none") {
+      if (BG.get(k) !== ref) await bgPut(k, ref, { sync: false });
+      BG_META[k] = ref;
+    } else if (ref.startsWith("img:")) {
+      if (BG_META[k] !== ref || !bgOwnImg(k)) {
+        try {
+          const r = await fetch(`${API}/bg/image/${encodeURIComponent(ref.slice(4))}`, { credentials: "same-origin" });
+          if (r.ok) { await bgPut(k, await r.blob(), { sync: false }); BG_META[k] = ref; }
+        } catch { /* nächstes Mal erneut */ }
+      }
+    }
+  }
+  lsPut("chats-bg-meta", BG_META);
+  UI_REV = d.rev; lsPut("chats-ui-rev", UI_REV);
+  bgApply(); redrawInfo(); redrawSett();
+}
+async function uiMigrateLocal() {
+  const has = PV.on || !PV.media || PV.names || PV.start || PV.btn || PV.secs !== 5 || Object.keys(PV.chats || {}).length || BG.size > 0
+    || BG_DIM !== 40 || Object.keys(BG_DIMS_OF).length || BG_BLUR !== -1 || Object.keys(BG_BLURS_OF).length || BG_POS !== "center"
+    || Object.keys(BG_POSS_OF).length || Object.keys(BG_FOLLOW).length || BG_INFO || Object.keys(BG_INFOS_OF).length || BG_INFO_DIM != null || Object.keys(BG_INFO_DIMS_OF).length;
+  if (!has) return;
+  try {
+    const db = await bgDb(), st = db.transaction("bg").objectStore("bg");
+    const [keys, vals] = await Promise.all([idbReq(st.getAllKeys()), idbReq(st.getAll())]);
+    db.close();
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i], v = vals[i];
+      if (v instanceof Blob) { if (!BG_META[k]?.startsWith("img:")) BG_META[k] = await bgUpload(v); }
+      else if (v === "avatar" || v === "none") BG_META[k] = v;
+    }
+    lsPut("chats-bg-meta", BG_META);
+  } catch { /* ohne IndexedDB */ }
+  await uiPush({
+    pv: { ...PV, on: PV.start ? false : PV.on },
+    bg: { all: BG_META["*"] || "", chats: bgSyncChats(), dim: BG_DIM, dims: BG_DIMS_OF, blur: BG_BLUR, blurs: BG_BLURS_OF, pos: BG_POS, poss: BG_POSS_OF, follow: BG_FOLLOW, info: BG_INFO, infos: BG_INFOS_OF, info_dim: BG_INFO_DIM, info_dims: BG_INFO_DIMS_OF },
+  });
+}
+async function uiLoad() {
+  await bgReady;
+  try {
+    const d = await api("/ui");
+    if (!d || typeof d.rev !== "number") return;
+    if (d.rev === 0) { if (uiBoot) await uiMigrateLocal(); uiBoot = false; return; }
+    await uiApply(d, { boot: uiBoot });
+    uiBoot = false;
+  } catch { /* letzter Stand bleibt */ }
+}
 
 function openSett(push = true) {
   if ($("#sett")) return;
@@ -4149,16 +4556,20 @@ function redrawSett() {
       ${Object.keys(BG_BLURS_OF).length ? row("restart_alt", "Eigenes Weichzeichnen überall zurücksetzen", "Dann gilt für alle Chats dieselbe Stufe", 'data-s="bgblurreset"') : ""}
       ${row("crop", "Ausschnitt für alle", esc(posName(BG_POS)) + (Object.keys(BG_POSS_OF).length ? ` – ${Object.keys(BG_POSS_OF).length} Chat(s) mit eigenem` : " – wo das Bild am Rand anliegt"), 'data-s="bgpos"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
       ${Object.keys(BG_POSS_OF).length ? row("restart_alt", "Eigenen Ausschnitt überall zurücksetzen", "Dann gilt für alle Chats derselbe", 'data-s="bgposreset"') : ""}
+      ${row("contact_page", "Auch in Kontaktinfo", BG_INFO ? "An – der Hintergrund erscheint auch auf der Info-Seite" : "Aus – Info-Seite bleibt schlicht", 'data-s="bginfo"', `<span class="sw${BG_INFO ? " on" : ""}" aria-hidden="true"></span>`)}
+      ${row("contrast", "Kontaktinfo abdunkeln", (BG_INFO_DIM == null ? "Wie im Chat" : esc(dimName(BG_INFO_DIM))) + (Object.keys(BG_INFO_DIMS_OF).length ? ` – ${Object.keys(BG_INFO_DIMS_OF).length} Chat(s) mit eigener Stufe` : " – Lesbarkeit auf der Info-Seite"), 'data-s="bginfodim"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
+      ${Object.keys(BG_INFO_DIMS_OF).length ? row("restart_alt", "Eigene Info-Abdunklung überall zurücksetzen", "Dann gilt für alle Info-Seiten dieselbe Stufe", 'data-s="bginfodimreset"') : ""}
       ${(() => { const ids = bgChats(); return ids.length ? row("tune", "Einzelne Chats", `${ids.length} mit eigener Einstellung`, 'data-s="bgchats"', '<span class="ms" aria-hidden="true">chevron_right</span>') : ""; })()}
-      <p class="ihint">Pro Chat (eigenes Bild, Profilbild, keins, eigene Abdunklung, bei Zusammenführungen „folgt dem Filter“): oben im Chat auf den Namen → „Hintergrund“. Eigene Bilder liegen auf diesem Gerät und sind sofort da, auch ohne Netz. Handy und PC haben ihre eigenen.</p></div>
+      <p class="ihint">Pro Chat (eigenes Bild, Profilbild, keins, eigene Abdunklung, Info-Hintergrund, bei Zusammenführungen „folgt dem Filter“): oben im Chat auf den Namen → „Hintergrund“. Eigene Bilder und Einstellungen werden über alle Geräte abgeglichen und auf diesem Gerät für den Schnellstart gepuffert.</p></div>
     <div class="icard"><small>Privat-Modus</small>
-      ${row(PV.on ? "visibility_off" : "visibility", "Nachrichten unscharf", PV.on ? "An – auch über das Auge unten oder Strg+Umschalt+P" : "Aus", 'data-s="pvon"', `<span class="sw${PV.on ? " on" : ""}" aria-hidden="true"></span>`)}
+      ${row(PV.on ? "visibility_off" : "visibility", "Nachrichten unscharf", PV.on ? `An – auch über Strg+Umschalt+P${PV.btn ? " oder das Auge unten" : ""}` : "Aus", 'data-s="pvon"', `<span class="sw${PV.on ? " on" : ""}" aria-hidden="true"></span>`)}
+      ${row(PV.btn ? "visibility" : "visibility_off", "Auge in der Leiste unten", PV.btn ? "An – Schnellschalter in der Leiste unten sichtbar" : "Aus – schaltest du hier oder mit Strg+Umschalt+P um", 'data-s="pvbtn"', `<span class="sw${PV.btn ? " on" : ""}" aria-hidden="true"></span>`)}
       ${row("timer", "Wieder unscharf nach", PV.secs ? `${PV.secs} Sekunden` : "Nie – bleibt aufgedeckt, bis die App in den Hintergrund geht", 'data-s="pvsecs"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
       ${row("photo", "Medien unscharf", PV.media ? "An – Fotos, Videos, Sticker und Link-Vorschauen" : "Aus – nur Text", 'data-s="pvmedia"', `<span class="sw${PV.media ? " on" : ""}" aria-hidden="true"></span>`)}
       ${row("account_circle", "Namen und Bilder unscharf", PV.names ? "An – auch Namen und Profilbilder" : "Aus", 'data-s="pvnames"', `<span class="sw${PV.names ? " on" : ""}" aria-hidden="true"></span>`)}
       ${row("power_settings_new", "Beim Öffnen an", PV.start ? "An – nach jedem Start und Neuladen ist der Modus an" : "Aus", 'data-s="pvstart"', `<span class="sw${PV.start ? " on" : ""}" aria-hidden="true"></span>`)}
       ${(() => { const ids = Object.keys(PV.chats || {}), on = ids.filter((id) => PV.chats[id]).length; return ids.length ? row("tune", "Einzelne Chats", esc([on && `${on} immer unscharf`, ids.length - on && `${ids.length - on} nie unscharf`].filter(Boolean).join(" · ")), 'data-s="pvchats"', '<span class="ms" aria-hidden="true">chevron_right</span>') : ""; })()}
-      <p class="ihint">Antippen zeigt eine Nachricht kurz (öffnet dabei nichts), am PC reicht die Maus drüber. Wechselst du die App oder den Tab, ist sofort alles wieder unscharf. Benachrichtigungen zeigen dann nur „Neue Nachricht von …“. Eingabefeld und Entwürfe bleiben lesbar. Einzelne Chats stellst du über den Namen oben im Chat → „Privat-Modus“ auf immer oder nie unscharf. Gilt nur auf diesem Gerät bzw. in diesem Browser, in der App wie auf der Webseite.</p></div>
+      <p class="ihint">Antippen zeigt eine Nachricht kurz (öffnet dabei nichts), am PC reicht die Maus drüber. Wechselst du die App oder den Tab, ist sofort alles wieder unscharf. Benachrichtigungen zeigen dann nur „Neue Nachricht von …“. Eingabefeld und Entwürfe bleiben lesbar. Einzelne Chats stellst du über den Namen oben im Chat → „Privat-Modus“ auf immer oder nie unscharf. Gilt auf allen deinen Geräten, in der App wie auf der Webseite.</p></div>
     <div class="icard"><small>WebUntis</small>
       ${UNTIS.on ? row("school", `Verbunden als ${esc(UNTIS.user || "")}`, esc([UNTIS.school, UNTIS.error ? `Gerade nicht erreichbar: ${UNTIS.error}` : `${UNTIS.items.length} ${UNTIS.items.length === 1 ? "Chat" : "Chats"}, ${UNTIS.teachers.length} Lehrkräfte`].filter(Boolean).join(" · ")), 'data-s="untis"')
         + row("logout", "Abmelden", "Die Lehrer-Chats verschwinden aus der Liste", 'data-s="untisoff"')
@@ -4198,6 +4609,7 @@ function redrawSett() {
       ${SUGG === null ? '<p class="ihint">Suche …</p>' : SUGG.length ? SUGG.map((sg, i) => `<button class="irow iperson sugg" data-s="sugg" data-n="${i}"><span class="savs">${sg.chats.slice(0, 3).map((x) => netAv(x)).join("")}</span>
         <span class="it"><b>${esc(sg.chats.map((x) => clean(x.title)).filter((t, j, l) => l.indexOf(t) === j).join(" · "))}</b><small>${esc(`${sg.reason} · ${sg.chats.map((x) => netName(x.network)).join(", ")}`)}</small></span><span class="ms">chevron_right</span></button>`).join("")
         : '<p class="ihint">Gerade nichts – dieselbe Person in mehreren Apps findet sich hier, sobald es passt.</p>'}
+      ${row("troubleshoot", "Tote Chats prüfen", "Findet nicht mehr erreichbare Konten in zusammengeführten Chats", 'data-s="deadcheck"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
       <p class="ihint">Nach Namen über verschiedene Apps hinweg. Antippen zum Prüfen: abwählen, weitere dazunehmen, Namen geben und speichern.</p></div>
     <div class="icard"><small>Listen</small>
       ${ORG.labels.map((l) => row("label", esc(l.name), `${l.chats.length} ${l.chats.length === 1 ? "Chat" : "Chats"}`, `data-s="label" data-l="${l.id}"`)).join("")}
@@ -4242,8 +4654,12 @@ document.addEventListener("click", (e) => {
   if (a === "bgblurreset") return bgResetBlurs();
   if (a === "bgpos") return bgPosMenu(null);
   if (a === "bgposreset") return bgResetPoss();
-  if (a === "bgchats") return sheetPick(bgChats().map((id) => [id, "wallpaper", clean(chatOf(id).title || "Chat"), [bgText(id), id in BG_DIMS_OF && `abgedunkelt: ${dimName(BG_DIMS_OF[id])}`, id in BG_BLURS_OF && `weichgezeichnet: ${blurName(BG_BLURS_OF[id])}`, id in BG_POSS_OF && `Ausschnitt: ${posName(BG_POSS_OF[id])}`, BG_FOLLOW[id] && "folgt dem Filter"].filter(Boolean).join(" · ") + " – antippen setzt zurück"]), null, (id) => bgReset(id));
+  if (a === "bginfo") { BG_INFO = !BG_INFO; lsPut("chats-bg-info", BG_INFO); uiPush({ bg: { info: BG_INFO } }); bgApply(); redrawInfo(); return redrawSett(); }
+  if (a === "bginfodim") return bgInfoDimMenu(null);
+  if (a === "bginfodimreset") return bgResetInfoDims();
+  if (a === "bgchats") return sheetPick(bgChats().map((id) => [id, "wallpaper", clean(chatOf(id).title || "Chat"), [bgText(id), id in BG_DIMS_OF && `abgedunkelt: ${dimName(BG_DIMS_OF[id])}`, id in BG_BLURS_OF && `weichgezeichnet: ${blurName(BG_BLURS_OF[id])}`, id in BG_POSS_OF && `Ausschnitt: ${posName(BG_POSS_OF[id])}`, id in BG_INFOS_OF && `Kontaktinfo: ${BG_INFOS_OF[id] ? "an" : "aus"}`, id in BG_INFO_DIMS_OF && `Info-Abdunklung: ${dimName(BG_INFO_DIMS_OF[id])}`, BG_FOLLOW[id] && "folgt dem Filter"].filter(Boolean).join(" · ") + " – antippen setzt zurück"]), null, (id) => bgReset(id));
   if (a === "pvon") return pvSet({ on: !PV.on });
+  if (a === "pvbtn") return pvSet({ btn: !PV.btn });
   if (a === "pvmedia") return pvSet({ media: !PV.media });
   if (a === "pvnames") return pvSet({ names: !PV.names });
   if (a === "pvstart") return pvSet({ start: !PV.start });
@@ -4260,6 +4676,7 @@ document.addEventListener("click", (e) => {
   if (a === "label") return labelMenu(ORG.labels.find((l) => l.id === t.dataset.l));
   if (a === "labelnew") return labelNew();
   if (a === "sugg") { const sg = SUGG?.[+t.dataset.n]; if (sg) suggSheet(sg); }
+  if (a === "deadcheck") return loadDead();
   if (a === "export") return EXPORT?.state === "running" ? toast("Der Export läuft noch") : chatPick({ title: "Welche Chats exportieren?", verb: "Weiter", multi: true }, exportSheet);
   if (a === "exdl") return exportGet("dl");
   if (a === "excopy") return exportGet("copy");
@@ -4389,7 +4806,7 @@ function muteText(id) {
 async function loadMutes() {
   try { const r = await api("/mutes"); MUTES = new Map(r.items.map((x) => [x.id, x.until * 1000])); drawList(); redrawSett(); } catch { /* bleibt */ }
 }
-function redrawInfo() { const el = $("#info"), c = cur(); if (el && c) morphHtml(el, infoHtml(c, ABOUT.get(c.id)?.d)); redrawSett(); }
+function redrawInfo() { const el = $("#info"), c = cur(); if (el && c) { morphHtml(el, infoHtml(c, ABOUT.get(c.id)?.d)); bgInfoApply(); } redrawSett(); }
 async function setMute(c, hours) {
   const was = MUTES.get(c.id);
   if (hours === null) MUTES.delete(c.id); else MUTES.set(c.id, hours ? Date.now() + hours * 36e5 : 0);
@@ -4699,6 +5116,7 @@ function keepCard(c) {
 loadAutoRead();
 loadMutes();
 loadPrefs();
+uiLoad();
 if (readMenu()) history.replaceState(history.state, "", menuBase());   // Neuladen mit offenem Menü: das Menü ist weg, die Adresse auch
 route();
 if (readLsrch()) showLsrch(true);

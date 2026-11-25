@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import api, export, ida, keep, live, mailcodes, org, push, schedule, smartcopy, stt, untis
+from . import api, export, ida, keep, live, mailcodes, org, push, schedule, smartcopy, stats, stt, untis
 from .config import get_settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -57,7 +57,7 @@ async def lifespan(app: FastAPI):
 
 
 # POSTs, die nur etwas ausrechnen und nichts an Chats ändern – sie lassen die gemerkte Chatliste stehen (api.list_dirty)
-READ_ONLY = re.compile(r"^/api/v1/(korrektur|korrektur/stil|korrektur/antwort|smartcopy|fcm/test|export)$")
+READ_ONLY = re.compile(r"^/api/v1/(korrektur|korrektur/stil|korrektur/antwort|smartcopy|fcm/test|export|ui|bg/image|chats/[^/]+/stats/sync)$")
 
 
 def create_app() -> FastAPI:
@@ -80,6 +80,7 @@ def create_app() -> FastAPI:
     app.include_router(untis.router)   # vor api: /chats/untis:…/… sind WebUntis-Nachrichten
     app.include_router(keep.router)   # vor api: /chats/kept:…/… sind gesicherte Chats
     app.include_router(api.router)
+    app.include_router(stats.router)
     app.include_router(schedule.router)
     app.include_router(stt.router)
     app.include_router(smartcopy.router)

@@ -160,16 +160,22 @@ Browser (chats.example.com, Cloudflare Access) ──> chats :8000 ──MCP─�
   Der Knopf ist hervorgehoben, solange gefiltert wird. Einstellungen → „Filter im Chat“ → „Filter merken“ (nur auf diesem Gerät, `localStorage` `chats-filter-keep`/`chats-filter`):
   aus (Standard) = beim Verlassen des Chats springt der Filter auf „Alle Apps“ zurück, an = er bleibt pro Chat, bis man ihn ändert.
   Aufheben bzw. einen Chat herausnehmen fragt vorher nach (eigenes Blatt `sure()`, kein `confirm()` – das zeigt die WebView der APK nicht sicher).
+  **Einen Chat herausnehmen**, ohne alles aufzulösen: in der Info neben jedem Chat unter „Zusammengeführte Chats“ (Symbol `link_off`) oder im Menü oben „Einen Chat herausnehmen“. Die anderen bleiben samt Name zusammen; war der Chat Profilbild oder Standard zum Senden, geht das zurück auf automatisch. Ist es der erste Chat (= ID der Gruppe), heißt die Gruppe danach nach dem nächsten (`store.split()` zieht `merges` und `merge_meta` um, die Antwort nennt die neue `id`) – sonst hätten Gruppe und wieder einzelner Chat dieselbe ID. Bleibt nur ein Chat übrig, wird aufgelöst (`id: null`). Am Gerät gespeicherte Einstellungen der Gruppe (Hintergrund usw.) hängen an der alten ID und bleiben dann beim herausgenommenen Chat.
   In der Liste trägt das Profilbild unten rechts das Logo der App (`NET_SVG`, eigene vereinfachte Zeichnungen), Zusammengeführte ein eigenes Zeichen.
 * **Vorschläge zum Zusammenführen** (Einstellungen): `GET /api/v1/merges/suggestions` sucht in den neuesten 200 Chats dieselbe Person in
   verschiedenen Apps (`org.suggest`: gleicher Name nach `norm_name`, sehr ähnlicher Name oder gleicher Vorname bei Einzelchats; gleiche Art;
-  pro Netzwerk höchstens einer). Antippen: abwählen, weitere dazunehmen, Namen geben, speichern (`POST /merges` + `PATCH`).
+  pro Netzwerk höchstens einer; `norm_name` entfernt dabei auch unsichtbare Formatierungszeichen wie `\u00ad`, Zero-Width- und Bidi-Steuerzeichen). Antippen: abwählen, weitere dazunehmen, Namen geben, speichern (`POST /merges` + `PATCH`).
   „Nicht vorschlagen“ → `POST /merges/suggestions/dismiss` merkt alle Paare (Tabelle `merge_nope`); Abgewählte werden beim Speichern ebenso gemerkt.
+* **Tote Chats in Zusammenführungen** (Einstellungen → „Tote Chats prüfen“, `loadDead()`, `deadSheet()`): `GET /api/v1/merges/dead` prüft alle
+  Mitglieder zusammengeführter Gruppen gegen Beeper (`GET /v1/chats/{id}`, 404 = tot) und sucht aus den lebenden Chats desselben Kontos
+  passende Ersatzkandidaten (`candidates`, bester ab `0.62` vorgewählt bzw. Hinweis falls die App schon lebendig in der Gruppe steckt).
+  `POST /api/v1/merges/replace` ersetzt oder entfernt ausgewählte Einträge gesammelt in einer Transaktion (`store.replace_dead()`) und zieht
+  dabei Gruppen-ID, `merge_meta`, `chat_vis`, `autoread`, `mutes`, `label_chats` sowie `ui_settings` sauber mit um.
 * **Link-Vorschauen:** Doppelte Links von Beeper (kurz/lang, mit/ohne www, gleicher Titel+Bild) werden zu einer Vorschau zusammengefasst;
   besteht der Text nur aus dem Link, steht nur die Vorschau da. Liefert Beeper keine Vorschau (z. B. Snapchat), holt der Dienst sie selbst:
   `GET /api/v1/link?url=` liest og:-Titel/-Text/-Bild der Seite, `GET /api/v1/link/img?u=` reicht das Bild durch. Nur öffentliche Adressen
   (jede Weiterleitung wird geprüft, keine privaten IPs), Größenlimit, 6 h im Speicher; die Seite fragt nur die letzten 40 Nachrichten ab.
-  `POST /api/v1/merges`, `DELETE /api/v1/merges/{gruppe}[?chat=…]` (ganze Gruppe bzw. einen Chat herausnehmen).
+  `POST /api/v1/merges`, `DELETE /api/v1/merges/{gruppe}[?chat=…]` (ganze Gruppe bzw. einen Chat herausnehmen; Antwort `{id}` = Gruppe danach oder `null`).
 * **Farben:** Eigene Nachrichten in der Farbe des Netzwerks; eingehende bleiben dunkel mit einem Hauch Netzwerkfarbe (7 %), Akzente (Name, Zitat, Links, Sprachnachricht,
   Antwortleiste) bekommen die Netzwerkfarbe. Der Netzwerkname steht nicht mehr in der Blase, die Farbe zeigt es. Mehrere Konten pro Netzwerk (z. B. ein zweites, lokal verbundenes Signal) erkennt die App am Kontonamen.
 * **Tippfehler-Vorschlag:** 1 s nach dem letzten Tippen fragt die App den Dienst `korrektur` (docs/KORREKTUR.md). Hat er etwas korrigiert, steht der
@@ -229,7 +235,7 @@ Browser (chats.example.com, Cloudflare Access) ──> chats :8000 ──MCP─�
 Wie „Obscure messages“ bei Beeper Desktop: Nachrichten sind unscharf, bis du sie ansiehst. Gleich in der Webseite und in der
 Android-App (dieselbe Seite), alles in `frontend/chats/app.js` (`pvApply`, `pvScope`, `pvPeek`) und `app.css`.
 
-- **An/aus:** Auge in der Leiste unten neben dem Zahnrad (an = grün), Strg+Umschalt+P oder Einstellungen → „Privat-Modus“.
+- **An/aus:** Strg+Umschalt+P, Einstellungen → „Privat-Modus“ oder optional über das Auge in der Leiste unten (`#pvbtn`, Standard aus – einschaltbar unter Einstellungen → „Auge in der Leiste unten“, `PV.btn`; grün wenn der Modus an ist).
 - **Unscharf:** Vorschau in der Liste, Text der Blasen, Zitate, umgewandelte Sprachnachrichten, Umfragen, Dateien und Link-Vorschauen.
   Schalter „Medien unscharf“ (Standard an): auch Fotos, Videos, Sticker. Schalter „Namen und Bilder unscharf“ (Standard aus): auch
   Namen und Profilbilder. Eingabefeld und Entwürfe bleiben lesbar, unscharfer Text lässt sich nicht markieren.
@@ -247,20 +253,20 @@ Android-App (dieselbe Seite), alles in `frontend/chats/app.js` (`pvApply`, `pvSc
 - **Technik:** Nur Klassen, nichts wird neu gezeichnet: `body.privacy` (+ `pv-media`, `pv-names`), `.pvc` an Zeilen/Kacheln privater
   Chats und an `#conv`, wenn der offene Chat privat ist; aufgedeckt = `.peek` an `.bw` bzw. `.row`. Weil Liste und Verlauf neu
   gezeichnet werden, merkt sich `PEEK` die aufgedeckten Nachrichten/Chats und `pvReapply()` setzt Klassen danach wieder richtig.
-- **Gespeichert** nur auf diesem Gerät bzw. in diesem Browser (`localStorage` `chats-privacy`, `{on, secs, media, names, start,
-  chats: {Chat: 1|0}}`), nicht über `/prefs`. Handy und PC haben ihre eigene Einstellung.
+- **Synchron auf allen Geräten:** Gespeichert auf dem Server (`chats.db`, `kv.ui_settings`, `GET/PUT /api/v1/ui`, Live-Abgleich per SSE `type: "ui"`) und lokal im Browser (`localStorage` `chats-privacy`) für den Sofortstart gepuffert. Beim ersten Abgleich (`rev === 0`) lädt ein Gerät vorhandene lokale Einstellungen einmalig hoch.
 
 ## Chat-Hintergrund
 
-Bild hinter dem Verlauf, für alle Chats und/oder pro Chat (`frontend/chats/app.js`: `bgLoad`, `bgPut`, `bgOf`, `bgApply`).
+Bild hinter dem Verlauf, für alle Chats und/oder pro Chat (`frontend/chats/app.js`: `bgLoad`, `bgPut`, `bgOf`, `bgApply`, `bgInfoApply`).
 
 - **Für alle:** Einstellungen → „Hintergrund“ → „Für alle Chats“: „Profilbild“ (das Profilbild des jeweiligen Chats), „Eigenes Bild
-  wählen“ oder „Keiner“. „Abdunkeln für alle“: nicht/leicht/mittel/stark/sehr stark (0–80 %, Standard 40 %). Chats mit eigener Stufe
+  wählen“ oder „Keiner“. „Abdunkeln für alle“: nicht/leicht/mittel/stark/sehr stark (0–80 %, Standard 40 %), dazu **Automatisch · Leicht/Mittel/Stark**: misst die Helligkeit des Bildes (`bgLum()`, verkleinert auf 32 × 32, Mittel aus Durchschnitt und 75 %-Grenze, je Bild-URL gemerkt) und dunkelt auf eine Ziel-Helligkeit ab (0,5 / 0,34 / 0,22; `bgAutoDim()`, höchstens 85 %) – helle Bilder stärker, dunkle kaum. Gespeichert als −20/−40/−60; bis gemessen ist oder wenn nicht messbar gilt 20/40/60 %. Die Info zeigt dann die gerade wirksame Stufe („– gerade 52 %“). Chats mit eigener Stufe
   behalten sie; „Eigene Abdunklung überall zurücksetzen“ nimmt sie allen weg.
+- **Kontaktinfo (`#info`):** Einstellungen → „Auch in Kontaktinfo“ (`BG_INFO`, Standard aus) und „Kontaktinfo abdunkeln“ (`BG_INFO_DIM`, Standard *Wie im Chat*), pro Chat in der Info unter „Info-Hintergrund“ (`BG_INFOS_OF`) und „Info-Abdunklung“ (`BG_INFO_DIMS_OF`). Angezeigt als `::before` von `#info` (`.info.hasbg`, Variablen `--infobg`, `--infodim`, `--infoblur`, `--infopos`; am Desktop ab 820 px im sichtbaren Container abgeschnitten).
 - **Pro Chat:** Chat-Kopf antippen → Info → „Hintergrund“: „Wie alle Chats“, „Profilbild“, „Eigenes Bild wählen“ oder „Keiner“ (auch
   wenn es einen für alle gibt). Ist ein Hintergrund da, zusätzlich „Hintergrund abdunkeln“ (eigene Stufe oder wie alle). Es geht also
   auch: keiner für alle und nur einzelne Chats mit eigenem Bild. Einstellungen → „Einzelne Chats“ listet alle Chats mit eigener
-  Einstellung, Antippen setzt einen Chat ganz zurück (Bild, Abdunkeln, Weichzeichnen, Ausschnitt, Filter).
+  Einstellung, Antippen setzt einen Chat ganz zurück (Bild, Abdunkeln, Weichzeichnen, Ausschnitt, Info-Einstellung, Filter).
 - **Profilbild als Hintergrund:** Profilbilder sind klein, deshalb stark weich gezeichnet und etwas satter (`.conv.bgsoft`). Das wirkt
   wie ein Farbverlauf in den Farben des Bilds. Es kommt über `/avatar/{id}` wie in der Liste und ist meist schon im Browser-Cache.
 - **Weichzeichnen:** Einstellungen → „Weichzeichnen für alle“: automatisch/nicht/leicht/mittel/stark/sehr stark (8–80 px). Automatisch
@@ -273,11 +279,10 @@ Bild hinter dem Verlauf, für alle Chats und/oder pro Chat (`frontend/chats/app.
 - **Zusammengeführte Chats:** Info → „Hintergrund folgt dem Filter“. Aus: immer der gewählte Hintergrund (bei „Profilbild“ das Bild der
   Zusammenführung). An: Ist oben rechts der Filter z. B. auf WhatsApp, steht das Profilbild des WhatsApp-Chats dahinter, bei „Alle Apps“
   wieder der gewählte Hintergrund. „Keiner“ bleibt keiner.
-- **Gespeichert auf dem Gerät:** Eigene Bilder werden beim Wählen verkleinert (max. 2000 px, JPEG) und in IndexedDB `chats-bg`
-  abgelegt (Schlüssel `*` = alle, sonst die Chat-ID bzw. Gruppe; Wert Bild, `"avatar"` oder `"none"`). Nichts wird hochgeladen, das Bild
-  steht beim Öffnen sofort da, auch ohne Netz. Abdunkeln und Filter-Folgen: `localStorage` `chats-bg-dim`, `chats-bg-dims`,
-  `chats-bg-follow`. Handy, PC und die Android-App haben jeweils ihre eigenen.
-- Angezeigt als `::before` von `#conv` (`.conv.hasbg`, Variablen `--chatbg`, `--bgdim`). Der Verlauf scrollt darüber, das Bild bleibt stehen.
+- **Synchron auf allen Geräten & lokal gepuffert:** Eigene Bilder werden beim Wählen verkleinert (max. 2000 px, JPEG), per
+  `PUT /api/v1/bg/image` auf den Server geladen (`chats.db`, Tabelle `bgs`, Auslieferung unter `GET /api/v1/bg/image/{id}`; nicht
+  mehr verwendete Bilder werden beim Speichern nach 5 Minuten automatisch aufgeräumt) und lokal in IndexedDB `chats-bg` gepuffert (`uiLoad()`, `uiPush()`). Alle Stufen, Info-Optionen und Zuordnungen liegen in `kv.ui_settings` (`GET/PUT /api/v1/ui`, SSE `type: "ui"`) und werden für den Sofortstart zusätzlich im `localStorage` gehalten.
+- Angezeigt als `::before` von `#conv` (`.conv.hasbg`, `overflow: hidden`, Variablen `--chatbg`, `--bgdim`). Der Verlauf scrollt darüber, das Bild bleibt stehen; `bgWarm()` dekodiert Hintergrundbilder vorab und `html.vt-run` schaltet `backdrop-filter` während des View-Transition-Übergangs ab, damit es am Handy unten links beim Einblenden nicht rauscht.
 
 ## Gleiche Nachrichten zusammenfassen
 
@@ -459,3 +464,22 @@ für den Fortschritt → `GET /api/v1/export/{id}/file`, eine Stunde abrufbar, n
   und Links (bleibt nur die Domain). Dateinamen, IDs, Pfade und Kontonummern kommen nicht mit; Systemhinweise („X left the chat“) fallen weg.
 - Jede Nachricht hat eine Nummer; Antworten zeigen `↩ #12 (User 2: „…“)` bzw. „auf eine ältere Nachricht“, darunter Reaktionen mit Deckname.
   Sprachnachrichten stehen mit Text da, soweit umgewandelt. WebUntis- und Ida-Chats sind nicht dabei.
+
+## Chat-Statistiken und Antwortzeit
+
+- **Pro Nachricht (Halte-Menü → Info):** `msgTiming()` zeigt in der Nachrichteninfo zusätzlich die Antwortzeit direkt an der Nachricht –
+  wie lange du bzw. die andere Person auf die vorige Nachricht geantwortet hat und wie schnell danach eine Antwort kam (bei zusammengeführten
+  Chats auch app-übergreifend, inkl. App-Hinweis).
+- **Profil-/Info-Seite (Karte „Statistiken“, `chats/app/stats.py`):**
+  - **Nachrichtenanteil:** prozentualer Anteil und Anzahl aller Nachrichten (Du vs. Kontakt/Andere) mit Balken.
+  - **Durchschnittliche Antwortzeit:** Durchschnitt (`Ø`), Median und Anzahl erfasster Antworten für beide Seiten. Gezählt wird pro
+    Gesprächszug (Wechsel der schreibenden Person innerhalb eines laufenden Gesprächs bis 6 Stunden Pause, alternativ explizite Zitate bis
+    48 Stunden; bei sehr langsamen Chats Fallback bis 48 Stunden).
+  - **Gesprächsanfänge:** wie oft du bzw. die Gegenseite nach mindestens 6 Stunden Funkstille ein Gespräch neu begonnen hat (plus erste Nachricht).
+  - **Zusammengeführte Chats:** kombiniert alle Teil-Chats zeitlich in einem gemeinsamen Verlauf und zeigt zusätzlich eine Aufteilung pro App (`by_chat`).
+- **Auf dem Server gespeichert (`chats.db`, Tabellen `chat_msgs`, `chat_stats_sync`):** Jedes normale Laden von Nachrichten schreibt
+  leichtgewichtige Metadaten (Zeit, Absender, Antwort-Bezug) pro einzelnem Teil-Chat mit (`stats.record_messages`). Beim Öffnen der
+  Info-Seite liefert `GET /api/v1/chats/{id}/stats?sync=1` sofort den gespeicherten Stand und lädt fehlende ältere Seiten bei Bedarf
+  im Hintergrund nach (`POST /api/v1/chats/{id}/stats/sync` stößt einen kompletten Abgleich manuell an). Gesicherte Chats (`kept:`)
+  werten ihre gespeicherten Nachrichten aus; Ida und WebUntis zeigen keine Statistiken.
+

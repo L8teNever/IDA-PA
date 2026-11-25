@@ -2,6 +2,7 @@
 Nachricht später, zeigt die Seite trotzdem, was drinstand. Außerdem: was du "für mich" gelöscht hast, bleibt ausgeblendet."""
 import json
 import logging
+import re
 import sqlite3
 import threading
 import time
@@ -294,20 +295,145 @@ def replace_member(old: str, new: list[dict]) -> None:
         d.commit()
 
 
-def split(grp: str, chat: str | None = None) -> None:
-    """Ganze Gruppe auflösen oder nur einen Chat herausnehmen."""
+def split(grp: str, chat: str | None = None) -> str | None:
+    """Ganze Gruppe auflösen oder nur einen Chat herausnehmen. Gibt die ID der Gruppe danach zurück (None = aufgelöst).
+    Die Gruppe heißt nach ihrem ersten Chat: wird genau der herausgenommen, heißt sie danach nach dem nächsten –
+    sonst hätten der wieder einzelne Chat und die Gruppe dieselbe ID."""
     with _lock:
         d = _merges()
-        if chat and chat != grp:
+        rows = [c for (c,) in d.execute("SELECT chat FROM merges WHERE grp=? ORDER BY pos", (grp,))]
+        if chat and chat in rows and len(rows) > 2:
             d.execute("DELETE FROM merges WHERE grp=? AND chat=?", (grp, chat))
-        else:
-            d.execute("DELETE FROM merges WHERE grp=?", (grp,))
-        if d.execute("SELECT COUNT(*) FROM merges WHERE grp=?", (grp,)).fetchone()[0] < 2:
-            d.execute("DELETE FROM merges WHERE grp=?", (grp,))
-            d.execute("DELETE FROM merge_meta WHERE grp=?", (grp,))
-        elif chat:   # herausgenommener Chat war Profilbild/Standard: zurück auf automatisch
             d.execute("UPDATE merge_meta SET avatar=CASE WHEN avatar=? THEN '' ELSE avatar END, send=CASE WHEN send=? THEN '' ELSE send END WHERE grp=?", (chat, chat, grp))
+            if chat == grp:
+                new = next(c for c in rows if c != chat)
+                d.execute("UPDATE merges SET grp=? WHERE grp=?", (new, grp))
+                d.execute("DELETE FROM merge_meta WHERE grp=?", (new,))
+                d.execute("UPDATE merge_meta SET grp=? WHERE grp=?", (new, grp))
+                grp = new
+            d.commit()
+            return grp
+        if chat and chat not in rows:
+            return grp if len(rows) > 1 else None
+        d.execute("DELETE FROM merges WHERE grp=?", (grp,))   # alles aufheben – oder es bliebe nur ein Chat übrig
+        d.execute("DELETE FROM merge_meta WHERE grp=?", (grp,))
         d.commit()
+        return None
+
+
+def _migrate_chat(d: sqlite3.Connection, old: str, new: str) -> None:
+    """Einstellungen eines Chats (Startseite, Auto-Read, Stumm, Listen) auf seinen Nachfolger übertragen."""
+    if not old or not new or old == new:
+        return
+    tables = {r[0] for r in d.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for tbl, cols in (("chat_vis", ("mode",)), ("autoread", ("mode",)), ("mutes", ("until",))):
+        if tbl in tables:
+            row = d.execute(f"SELECT {', '.join(cols)} FROM {tbl} WHERE chat=?", (old,)).fetchone()
+            if row:
+                d.execute(f"INSERT OR IGNORE INTO {tbl} (chat, {', '.join(cols)}) VALUES ({','.join('?' * (1 + len(cols)))})", (new, *row))
+                d.execute(f"DELETE FROM {tbl} WHERE chat=?", (old,))
+    if "label_chats" in tables:
+        d.execute("INSERT OR IGNORE INTO label_chats (label, chat, title, network) SELECT label, ?, title, network FROM label_chats WHERE chat=?", (new, old))
+        d.execute("DELETE FROM label_chats WHERE chat=?", (old,))
+
+
+def _migrate_ui_chat(d: sqlite3.Connection, pairs: list[tuple[str, str | None]]) -> bool:
+    """Privat-Modus- und Hintergrund-Einstellungen pro Chat in ui_settings umschreiben oder bereinigen."""
+    if not pairs:
+        return False
+    tables = {r[0] for r in d.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "kv" not in tables:
+        return False
+    r = d.execute("SELECT v FROM kv WHERE k='ui_settings'").fetchone()
+    if not r:
+        return False
+    try:
+        ui = _ui_norm(json.loads(r[0] or "{}"))
+    except ValueError:
+        return False
+    changed = False
+    maps = [ui["pv"]["chats"], *(ui["bg"][k] for k in ("chats", "dims", "blurs", "poss", "follow", "infos", "info_dims"))]
+    for old, new in pairs:
+        for mp in maps:
+            if old in mp:
+                val = mp.pop(old)
+                if new and new not in mp:
+                    mp[new] = val
+                changed = True
+    if changed:
+        ui["rev"] = int(ui.get("rev") or 0) + 1
+        d.execute("INSERT INTO kv (k, v) VALUES ('ui_settings', ?) ON CONFLICT (k) DO UPDATE SET v=excluded.v",
+                  (json.dumps(ui, ensure_ascii=False),))
+    return changed
+
+
+def replace_dead(ops: list[dict]) -> dict:
+    """Tote Chats in Zusammenführungen ersetzen oder entfernen. Zieht Gruppen-ID, Metadaten, Chat- und UI-Einstellungen nach."""
+    touched: list[str] = []
+    ui_pairs: list[tuple[str, str | None]] = []
+    with _lock:
+        d = _merges()
+        renamed: dict[str, str] = {}
+        for op in ops:
+            old = str(op.get("old") or "").strip()
+            if not old:
+                continue
+            row = d.execute("SELECT grp FROM merges WHERE chat=?", (old,)).fetchone()
+            if not row:
+                continue
+            grp = row[0]
+            want_grp = str(op.get("grp") or "").strip()
+            if want_grp and renamed.get(want_grp, want_grp) != grp:
+                continue
+            new = op.get("new")
+            nid = str(new.get("id") or "").strip() if isinstance(new, dict) and new.get("id") else ""
+            if nid:
+                taken = d.execute("SELECT grp FROM merges WHERE chat=?", (nid,)).fetchone()
+                if taken and taken[0] != grp:
+                    nid = ""   # steckt schon in einer anderen Gruppe: toten nur sauber rausnehmen
+            touched.append(old)
+            if nid:
+                touched.append(nid)
+            same_grp = bool(nid and d.execute("SELECT 1 FROM merges WHERE grp=? AND chat=?", (grp, nid)).fetchone())
+            if nid and not same_grp:
+                d.execute("UPDATE merges SET chat=?, title=?, network=? WHERE grp=? AND chat=?",
+                          (nid, (new.get("title") or "")[:300], (new.get("network") or "")[:100], grp, old))
+                d.execute("UPDATE merge_meta SET avatar=CASE WHEN avatar=? THEN ? ELSE avatar END, "
+                          "send=CASE WHEN send=? THEN ? ELSE send END WHERE grp=?", (old, nid, old, nid, grp))
+            else:
+                d.execute("DELETE FROM merges WHERE grp=? AND chat=?", (grp, old))
+                d.execute("UPDATE merge_meta SET avatar=CASE WHEN avatar=? THEN ? ELSE avatar END, "
+                          "send=CASE WHEN send=? THEN ? ELSE send END WHERE grp=?",
+                          (old, nid if same_grp else "", old, nid if same_grp else "", grp))
+            rem = [c for (c,) in d.execute("SELECT chat FROM merges WHERE grp=? ORDER BY pos", (grp,))]
+            d.executemany("UPDATE merges SET pos=? WHERE grp=? AND chat=?", [(i, grp, c) for i, c in enumerate(rem)])
+            if len(rem) < 2:
+                if len(rem) == 1 and old == grp:
+                    surv = rem[0]
+                    _migrate_chat(d, old, surv)
+                    ui_pairs.append((old, surv))
+                    touched.append(surv)
+                else:
+                    ui_pairs.append((old, nid or None))
+                d.execute("DELETE FROM merges WHERE grp=?", (grp,))
+                d.execute("DELETE FROM merge_meta WHERE grp=?", (grp,))
+            elif old == grp:
+                new_grp = nid if (nid and not same_grp and nid in rem) else rem[0]
+                if new_grp != grp:
+                    d.execute("UPDATE merges SET grp=? WHERE grp=?", (new_grp, grp))
+                    d.execute("DELETE FROM merge_meta WHERE grp=?", (new_grp,))
+                    d.execute("UPDATE merge_meta SET grp=? WHERE grp=?", (new_grp, grp))
+                    _migrate_chat(d, grp, new_grp)
+                    ui_pairs.append((grp, new_grp))
+                    renamed[grp] = new_grp
+                    touched.append(new_grp)
+                else:
+                    ui_pairs.append((old, nid or None))
+            else:
+                ui_pairs.append((old, nid or None))
+        ui_changed = _migrate_ui_chat(d, ui_pairs)
+        d.commit()
+    return {"touched": list(dict.fromkeys(touched)), "ui": ui_changed}
 
 
 # ---------------- Entwürfe ----------------
@@ -456,3 +582,146 @@ def drop_hidden(items: list[dict]) -> list[dict]:
             _hidden().executemany("DELETE FROM hidden_chats WHERE chat=?", [(i,) for i in back])
             db().commit()
     return out
+
+
+# ---------------- Oberfläche (Privat-Modus & Hintergrund): auf allen Geräten synchron ----------------
+MAX_BG_IMAGE = 10 * 1024 * 1024
+_BG_POS = {"center", "top", "bottom", "left", "right", "left top", "right top", "left bottom", "right bottom"}
+
+
+def _kv() -> sqlite3.Connection:
+    d = db()
+    d.execute("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)")
+    return d
+
+
+def _bgs() -> sqlite3.Connection:
+    d = db()
+    d.execute("CREATE TABLE IF NOT EXISTS bgs (id TEXT PRIMARY KEY, data BLOB NOT NULL, ct TEXT NOT NULL, at REAL)")
+    return d
+
+
+def save_bg_image(data: bytes, ct: str) -> str:
+    import hashlib
+    bid = hashlib.sha256(data).hexdigest()[:32]
+    with _lock:
+        _bgs().execute("INSERT INTO bgs (id, data, ct, at) VALUES (?,?,?,?) ON CONFLICT (id) DO UPDATE SET at=excluded.at",
+                       (bid, data, ct, time.time()))
+        db().commit()
+    return bid
+
+
+def load_bg_image(bid: str) -> tuple[bytes, str] | None:
+    with _lock:
+        r = _bgs().execute("SELECT data, ct FROM bgs WHERE id=?", (bid,)).fetchone()
+    return (bytes(r[0]), r[1]) if r else None
+
+
+def _clamp_int(v, lo: int, hi: int, default: int) -> int:
+    try:
+        return max(lo, min(hi, int(v)))
+    except (ValueError, TypeError):
+        return default
+
+
+def _bg_ref(v, allow_none: bool = False) -> str:
+    if isinstance(v, str):
+        if v == "avatar" or (allow_none and v == "none"):
+            return v
+        if re.fullmatch(r"img:[0-9a-f]{32}", v):
+            return v
+    return ""
+
+
+def _ui_default() -> dict:
+    return {
+        "rev": 0,
+        "pv": {"on": False, "media": True, "names": False, "secs": 5, "start": False, "btn": False, "chats": {}},
+        "bg": {"all": "", "chats": {}, "dim": 40, "dims": {}, "blur": -1, "blurs": {}, "pos": "center", "poss": {},
+               "follow": {}, "info": False, "infos": {}, "info_dim": None, "info_dims": {}},
+    }
+
+
+def _ui_norm(raw: dict | None) -> dict:
+    out = _ui_default()
+    if not isinstance(raw, dict):
+        return out
+    out["rev"] = max(0, _clamp_int(raw.get("rev", 0), 0, 10**9, 0))
+    rpv = raw.get("pv")
+    if isinstance(rpv, dict):
+        pv = out["pv"]
+        for k in ("on", "media", "names", "start", "btn"):
+            if k in rpv:
+                pv[k] = bool(rpv[k])
+        if "secs" in rpv:
+            pv["secs"] = _clamp_int(rpv["secs"], 0, 3600, 5)
+        if isinstance(rpv.get("chats"), dict):
+            pv["chats"] = {str(k)[:300]: (1 if v else 0) for k, v in rpv["chats"].items() if k and v is not None}
+    rbg = raw.get("bg")
+    if isinstance(rbg, dict):
+        bg = out["bg"]
+        if "all" in rbg:
+            bg["all"] = _bg_ref(rbg["all"], allow_none=False)
+        if isinstance(rbg.get("chats"), dict):
+            bg["chats"] = {str(k)[:300]: ref for k, v in rbg["chats"].items() if k and (ref := _bg_ref(v, allow_none=True))}
+        if "dim" in rbg:
+            bg["dim"] = _clamp_int(rbg["dim"], -60, 80, 40)
+        if isinstance(rbg.get("dims"), dict):
+            bg["dims"] = {str(k)[:300]: _clamp_int(v, -60, 80, 40) for k, v in rbg["dims"].items() if k and v is not None}
+        if "blur" in rbg:
+            bg["blur"] = _clamp_int(rbg["blur"], -1, 80, -1)
+        if isinstance(rbg.get("blurs"), dict):
+            bg["blurs"] = {str(k)[:300]: _clamp_int(v, -1, 80, -1) for k, v in rbg["blurs"].items() if k and v is not None}
+        if rbg.get("pos") in _BG_POS:
+            bg["pos"] = rbg["pos"]
+        if isinstance(rbg.get("poss"), dict):
+            bg["poss"] = {str(k)[:300]: v for k, v in rbg["poss"].items() if k and v in _BG_POS}
+        if isinstance(rbg.get("follow"), dict):
+            bg["follow"] = {str(k)[:300]: 1 for k, v in rbg["follow"].items() if k and v}
+        if "info" in rbg:
+            bg["info"] = bool(rbg["info"])
+        if isinstance(rbg.get("infos"), dict):
+            bg["infos"] = {str(k)[:300]: (1 if v else 0) for k, v in rbg["infos"].items() if k and v is not None}
+        if "info_dim" in rbg:
+            v = rbg["info_dim"]
+            bg["info_dim"] = None if v is None or v == "" else _clamp_int(v, -60, 80, 40)
+        if isinstance(rbg.get("info_dims"), dict):
+            bg["info_dims"] = {str(k)[:300]: _clamp_int(v, -60, 80, 40) for k, v in rbg["info_dims"].items() if k and v is not None}
+    return out
+
+
+def ui_settings() -> dict:
+    with _lock:
+        r = _kv().execute("SELECT v FROM kv WHERE k='ui_settings'").fetchone()
+    if not r:
+        return _ui_default()
+    try:
+        return _ui_norm(json.loads(r[0] or "{}"))
+    except ValueError:
+        return _ui_default()
+
+
+def save_ui_settings(patch: dict) -> dict:
+    with _lock:
+        d = _kv()
+        r = d.execute("SELECT v FROM kv WHERE k='ui_settings'").fetchone()
+        try:
+            cur = _ui_norm(json.loads(r[0] or "{}") if r else None)
+        except ValueError:
+            cur = _ui_default()
+        if isinstance(patch.get("pv"), dict):
+            cur = _ui_norm({**cur, "pv": {**cur["pv"], **patch["pv"]}})
+        if isinstance(patch.get("bg"), dict):
+            cur = _ui_norm({**cur, "bg": {**cur["bg"], **patch["bg"]}})
+        cur["rev"] = int(cur.get("rev") or 0) + 1
+        d.execute("INSERT INTO kv (k, v) VALUES ('ui_settings', ?) ON CONFLICT (k) DO UPDATE SET v=excluded.v",
+                  (json.dumps(cur, ensure_ascii=False),))
+        used = {v[4:] for v in [cur["bg"]["all"], *cur["bg"]["chats"].values()] if isinstance(v, str) and v.startswith("img:")}
+        bgs = _bgs()
+        cutoff = time.time() - 300
+        if used:
+            bgs.execute(f"DELETE FROM bgs WHERE at < ? AND id NOT IN ({','.join('?' * len(used))})", [cutoff, *used])
+        else:
+            bgs.execute("DELETE FROM bgs WHERE at < ?", (cutoff,))
+        d.commit()
+        return cur
