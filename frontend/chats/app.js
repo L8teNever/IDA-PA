@@ -124,8 +124,10 @@ window.addEventListener("popstate", () => {
   if (OV && !readOv()) { const c = OV; OV = null; c(); }   // Zurück-Taste schließt Bild/Video
   if ($("#srch") && !readSrch()) dropSrch();                // … die Suche
   if ($("#info") && !readInfo() && !readSrch()) dropInfo();   // … und die Info-Seite
+  else if ($("#info") && readInfo()) redrawInfo();   // … oder deren Unterseite gewechselt
   if (!$("#tools").hidden !== readLsrch()) showLsrch(readLsrch());
-  if (!!$("#sett") !== readSett()) { if (readSett()) openSett(false); else dropSett(); }   // … und die Einstellungen   // … und die Chat-Suche in der Übersicht
+  if (!!$("#sett") !== readSett()) { if (readSett()) openSett(false); else dropSett(); }
+  else if ($("#sett")) redrawSett();   // Unterseite der Einstellungen gewechselt   // … und die Einstellungen   // … und die Chat-Suche in der Übersicht
   route();
   if (!OV) openFromUrl();
 });
@@ -1044,9 +1046,16 @@ function dropInfo() {
   const el = $("#info"); if (!el) return;
   el.classList.add("out"); setTimeout(() => el.remove(), 200);
 }
-const readInfo = () => /^chat\/[^/]+\/info$/.test(location.pathname.slice(BASE.length));
-function closeInfo() {
-  if (readInfo()) { if (history.state?.info) history.back(); else history.replaceState(history.state, "", urlFor(S.id)); }
+const readInfo = () => /^chat\/[^/]+\/info(?:\/(?!menue$)[a-z]+)?$/.test(location.pathname.slice(BASE.length));
+// Unterseiten der Info (…/info/<seite>): eigener Verlaufseintrag, die Zurück-Taste führt zur Info zurück
+const infoPage = () => { const m = /^chat\/[^/]+\/info\/([a-z]+)/.exec(location.pathname.slice(BASE.length)); return m && m[1] !== "menue" ? m[1] : ""; };
+function infoOpen(p) { pushView({ ...(history.state || {}), ip: true }, "", `${urlFor(S.id)}/info/${p}`); redrawInfo(); }
+function infoBack() {
+  if (history.state?.ip) return history.back();
+  history.replaceState(history.state, "", `${urlFor(S.id)}/info`); redrawInfo();
+}
+function closeInfo() {   // auch von einer Unterseite aus ganz zu
+  if (readInfo()) { const st = history.state; if (st?.info) history.go(st.ip ? -2 : -1); else history.replaceState(history.state, "", urlFor(S.id)); }
   dropInfo();
 }
 async function openInfo() {
@@ -1054,10 +1063,11 @@ async function openInfo() {
   const el = document.createElement("div");
   el.className = "info"; el.id = "info";
   $("#conv").append(el);
-  const path = `${urlFor(c.id)}/info`;
-  if (location.pathname === path) history.replaceState(history.state, "", urlFor(c.id));   // per Link geöffnet: davor liegt der Chat
+  const path = `${urlFor(c.id)}/info`, sub = infoPage();
+  if (location.pathname === path || sub) history.replaceState(history.state, "", urlFor(c.id));   // per Link geöffnet: davor liegt der Chat
   pushView({ ...(history.state || {}), info: true }, "", path);
-  const draw = (d) => { if (el.isConnected) { morphHtml(el, infoHtml(c, d)); bgInfoApply(); } };   // nur ändern, was anders ist: kein Flackern, Bilder laden nicht neu, Stelle bleibt
+  if (sub) pushView({ ...(history.state || {}), ip: true }, "", `${path}/${sub}`);   // Link auf eine Unterseite: Zurück führt zur Info
+  const draw = (d) => { if (el.isConnected) { morphHtml(el, infoHtml(c, d)); pageTop(el, infoPage()); bgInfoApply(); } };   // nur ändern, was anders ist: kein Flackern, Bilder laden nicht neu, Stelle bleibt
   const hit = ABOUT.get(c.id);
   draw(hit?.d || null);
   loadBmFull(c);
@@ -1124,6 +1134,51 @@ function infoHtml(c, d) {
   const desc = chats.map((x) => x.description || x.about).find(Boolean);
   const expiry = chats.map((x) => x.expiry).find(Boolean);
   const per = (sec) => sec >= 86400 ? `${Math.round(sec / 86400)} Tag${sec >= 172800 ? "e" : ""}` : sec >= 3600 ? `${Math.round(sec / 3600)} Std.` : `${Math.round(sec / 60)} Min.`;
+  // Einstellungen des Chats: auf der Hauptseite nur Kategorien mit kurzer Zusammenfassung, jede öffnet eine Unterseite (…/info/<seite>)
+  const pages = [
+    ["benach", "notifications", "Benachrichtigungen & Lesen", [isMuted(c.id) ? `Stumm – ${muteText(c.id)}` : "Benachrichtigungen an", !ownChat(c.id) && AR_TEXT[arOf(c.id)]].filter(Boolean).join(" · "),
+      `<div class="icard">
+      ${expiry ? row("timer", "Selbstlöschende Nachrichten", `Nach ${per(expiry)}`) : ""}
+      ${isKept(c.id) ? "" : row(isMuted(c.id) ? "notifications_off" : "notifications", isMuted(c.id) ? "Stummgeschaltet" : "Stummschalten", isMuted(c.id) ? muteText(c.id) : "Keine Benachrichtigungen aufs Handy", 'data-i="mute"')}
+      ${!ownChat(c.id) ? row("mark_chat_read", "Automatisch als gelesen", esc(AR_TEXT[arOf(c.id)] + (!arOwn(c.id) && arNet(c.id) ? ` (wie alle ${netName(c.network)}-Chats)` : "")), 'data-i="autoread"') : ""}
+      ${chats.some((x) => x.muted) ? row("notifications_off", "In Beeper stummgeschaltet", "Auch hier keine Benachrichtigungen") : ""}
+      ${left(c) ? row("done_all", "Als gelesen markieren", "", 'data-i="read"') : !ownChat(c.id) ? row("mark_chat_unread", "Als ungelesen markieren", "", 'data-i="unread"') : ""}
+      </div>`],
+    ["look", "palette", "Aussehen", [OWN_AV[c.id] && "Eigenes Profilbild", `Hintergrund: ${bgText(c.id)}`, pvChat(c.id) && pvChatText(c.id)].filter(Boolean).join(" · "),
+      `    ${!ownChat(c.id) ? `<div class="iitem" style="--o:5"><div class="icard"><small>Profilbild</small>
+      ${row("add_a_photo", "Eigenes Profilbild wählen", OWN_AV[c.id] ? "Eigenes Bild aktiv – antippen zum Ändern" : `Nur hier in IDA Chats – ${c.merged ? "ersetzt das Bild des zusammengeführten Chats" : c.type === "group" ? "ersetzt das Gruppenbild" : "ersetzt das Profilbild"}`, 'data-i="own-av-up"')}
+      ${OWN_AV[c.id] ? row("delete", "Eigenes Bild entfernen", c.merged ? "Zurück zum gewählten Bild" : "Zurück zum Bild aus der App", 'data-i="own-av-del"') : ""}
+    </div></div>` : ""}
+    ${ida ? `<div class="iitem" style="--o:5"><div class="icard"><small>Profilbild</small>
+      ${row("add_a_photo", "Eigenes Profilbild wählen", one?.custom_avatar ? "Eigenes Bild aktiv – antippen zum Ändern" : "Standard-Symbol durch ein eigenes Bild ersetzen", 'data-i="av-up"')}
+      ${one?.custom_avatar ? row("delete", "Eigenes Bild entfernen", "Zurück zum Standard-Symbol", 'data-i="av-del"') : ""}
+    </div></div>` : ""}
+      <div class="icard"><small>Hintergrund</small>
+      ${row("wallpaper", "Hintergrund", esc(bgText(c.id)), 'data-i="bg"')}
+      ${bgOf(c) || c.id in BG_DIMS_OF ? row("contrast", "Hintergrund abdunkeln", esc((c.id in BG_DIMS_OF ? dimName(BG_DIMS_OF[c.id]) : `Wie alle Chats (${dimName(BG_DIM)})`) + (bgDimOf(c.id) < 0 && bgOf(c) ? ` – gerade ${bgAutoDim(bgDimOf(c.id), bgOf(c).url)} %` : "")), 'data-i="bgdim"') : ""}
+      ${bgOf(c) || c.id in BG_BLURS_OF ? row("blur_on", "Hintergrund weichzeichnen", esc(c.id in BG_BLURS_OF ? blurName(BG_BLURS_OF[c.id]) : `Wie alle Chats (${blurName(BG_BLUR)})`), 'data-i="bgblur"') : ""}
+      ${bgOf(c) || c.id in BG_POSS_OF ? row("crop", "Hintergrund-Ausschnitt", esc(c.id in BG_POSS_OF ? posName(BG_POSS_OF[c.id]) : `Wie alle Chats (${posName(BG_POS)})`), 'data-i="bgpos"') : ""}
+      ${c.merged ? row("filter_list", "Hintergrund folgt dem Filter", BG_FOLLOW[c.id] ? "An – „nur WhatsApp“ zeigt das WhatsApp-Profilbild" : "Aus – immer der Hintergrund, den du gewählt hast", 'data-i="bgfollow"') : ""}
+      ${bgOf(c) || c.id in BG_INFOS_OF ? row("contact_page", "Hintergrund in Kontaktinfo", esc(bgInfoText(c.id)), 'data-i="bginfo"') : ""}
+      ${bgOf(c) && (bgInfoOn(c.id) || c.id in BG_INFO_DIMS_OF) ? row("brightness_medium", "Kontaktinfo abdunkeln", esc((c.id in BG_INFO_DIMS_OF ? dimName(BG_INFO_DIMS_OF[c.id]) : BG_INFO_DIM == null ? `Wie alle (${dimName(bgDimOf(c.id))})` : `Wie alle (${dimName(BG_INFO_DIM)})`) + (bgInfoDimOf(c.id) < 0 && bgOf(c) ? ` – gerade ${bgAutoDim(bgInfoDimOf(c.id), bgOf(c).url)} %` : "")), 'data-i="bginfodim"') : ""}
+      </div>
+      <div class="icard"><small>Privat-Modus</small>
+      ${row(pvChat(c.id) ? "visibility_off" : "visibility", "Privat-Modus", esc(pvChatText(c.id)), 'data-i="pv"')}
+      </div>`],
+    ["ordnen", "folder_open", "Startseite, Listen & Zusammenführen", [VIS_TEXT[visOf(c)], ORG.labels.filter((l) => inLabel(l, c)).map((l) => l.name).join(", ")].filter(Boolean).join(" · "),
+      `<div class="icard">
+      ${row(visOf(c) ? "visibility_off" : "visibility", "Auf der Startseite", esc(VIS_TEXT[visOf(c)] + (!ownVis(c) && netVis(c) ? ` (wie alle ${netName(c.network)}-Chats)` : "")), 'data-i="vis"')}
+      ${row("label", "Listen", esc(ORG.labels.filter((l) => inLabel(l, c)).map((l) => l.name).join(", ") || "In keiner Liste"), 'data-i="lists"')}
+      ${!ownChat(c.id) ? row("archive", "Archivieren", "In Beeper archivieren – taucht bei einer neuen Nachricht wieder auf", 'data-i="arch"') : ""}
+      ${!ida && !isKept(c.id) ? row("call_merge", "Mit anderem Chat zusammenführen", "", 'data-i="merge"') : ""}
+      ${c.merged ? `<button class="irow danger" data-i="split"><span class="ms">call_split</span><span class="it"><b>Zusammenführung aufheben</b></span></button>` : ""}
+      </div>`],
+    ["storys", "auto_stories", "Instagram-Storys", "Storys dieser Person im Chat", igsCard(c)],
+  ].filter((x) => x[4].replace(/<[^>]*>|\s/g, ""));   // leere Seiten (z. B. keine Storys) gar nicht anbieten
+  const pg = infoPage(), P = pages.find((x) => x[0] === pg);
+  const setCard = `<div class="icard"><small>Einstellungen</small>${pages.map(([k, ic, t, sm]) => `<button class="irow" data-i="ipage" data-p="${k}"><span class="ms">${ic}</span><span class="it"><b>${t}</b>${sm ? `<small>${esc(sm)}</small>` : ""}</span><span class="ms ichev" aria-hidden="true">chevron_right</span></button>`).join("")}</div>`;
+  if (P) return `<div class="ihead"><button class="icon-btn" data-i="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>${esc(P[2])}</b></div>
+  <div class="ibody"><div class="isub">${P[4]}</div></div>`;
   return `<div class="ihead"><button class="icon-btn" data-i="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>${isGroup ? "Gruppeninfo" : "Kontaktinfo"}</b></div>
   <div class="ibody"><div class="icols"><div class="icol l">
     <div class="iitem" style="--o:1"><div class="ihero">${avatar(title, c.av || c.id)}<div class="iname-row"><h2>${esc(title)}</h2>${!ida ? '<button type="button" class="icon-btn iname-btn" data-i="rename" aria-label="Namen ändern" title="Namen ändern"><span class="ms">edit</span></button>' : ""}</div><p>${esc(sub)}</p>
@@ -1146,14 +1201,7 @@ function infoHtml(c, d) {
       ${untisCh.class_teacher ? row("verified", "Klassenlehrkraft", untisCh.school || "Deine Klasse") : ""}
       ${(untisCh.subjects || []).length ? `<div class="ufachs">${untisCh.subjects.map((s) => `<span class="ufach">${esc(s)}</span>`).join("")}</div>` : '<p class="ihint">Keine Fächer in WebUntis hinterlegt.</p>'}
     </div></div>` : ""}
-    ${!ownChat(c.id) ? `<div class="iitem" style="--o:5"><div class="icard"><small>Profilbild</small>
-      ${row("add_a_photo", "Eigenes Profilbild wählen", OWN_AV[c.id] ? "Eigenes Bild aktiv – antippen zum Ändern" : `Nur hier in IDA Chats – ${c.merged ? "ersetzt das Bild des zusammengeführten Chats" : c.type === "group" ? "ersetzt das Gruppenbild" : "ersetzt das Profilbild"}`, 'data-i="own-av-up"')}
-      ${OWN_AV[c.id] ? row("delete", "Eigenes Bild entfernen", c.merged ? "Zurück zum gewählten Bild" : "Zurück zum Bild aus der App", 'data-i="own-av-del"') : ""}
-    </div></div>` : ""}
-    ${ida ? `<div class="iitem" style="--o:5"><div class="icard"><small>Profilbild</small>
-      ${row("add_a_photo", "Eigenes Profilbild wählen", one?.custom_avatar ? "Eigenes Bild aktiv – antippen zum Ändern" : "Standard-Symbol durch ein eigenes Bild ersetzen", 'data-i="av-up"')}
-      ${one?.custom_avatar ? row("delete", "Eigenes Bild entfernen", "Zurück zum Standard-Symbol", 'data-i="av-del"') : ""}
-    </div></div>` : ""}
+    <div class="iitem" style="--o:5">${setCard}</div>
     <div class="iitem" style="--o:10">${isGroup && one ? `<div class="icard"><div class="ich"><small>${one.total} Mitglieder</small></div>${one.people.filter((p) => !p.bot).sort((a, b) => (b.self - a.self) || (b.admin - a.admin) || a.name.localeCompare(b.name)).map((p) =>
         `<div class="iperson${p.self ? "" : " dm"}"${p.self ? "" : ` data-i="dm" data-user="${esc(p.id)}" data-from="${esc(one.id || c.id)}" data-name="${esc(clean(p.name) || "Unbekannt")}" role="button" tabindex="0" title="Chat öffnen"`}>${avatar(clean(p.name), c.id, p.id)}<span class="it"><b>${p.self ? "Du" : esc(clean(p.name) || "Unbekannt")}</b><small>${esc([p.phone, p.username && "@" + p.username].filter(Boolean).join(" · "))}</small></span>${p.admin ? '<span class="iadm">Admin</span>' : ""}</div>`).join("")}</div>` : ""}</div>
     <div class="iitem" style="--o:13">${keepCard(c)}</div>
@@ -1162,32 +1210,11 @@ function infoHtml(c, d) {
       ${media.length ? `<div class="igrid">${media.slice(0, 9).map((f) => `<button class="ithumb" data-i="media" data-src="${esc(f.src || "")}" data-kind="${f.kind}">${f.kind === "image" ? `<img loading="lazy" alt="" src="${mediaUrl(f)}">` : f.poster ? `<img loading="lazy" alt="" src="${mediaUrl({ src: f.poster })}">` : ""}${f.kind === "video" ? '<span class="ms">play_circle</span>' : ""}</button>`).join("")}</div>` : ""}
       <p class="ihint">Aus den geladenen Nachrichten</p></div>` : ""}</div>
     <div class="iitem" style="--o:7">${statsCard(c, STATS.get(c.id)?.d)}</div>
-    <div class="iitem" style="--o:7">${igsCard(c)}</div>
     <div class="iitem" style="--o:8">${bmCard(c)}</div>
     ${c.merged ? `<div class="iitem" style="--o:9"><div class="icard"><small>Zusammengeführte Chats</small>${c.merged.map((x) => { const a = chats.find((y) => y.id === x.id), p = other(a);
         return `<div class="iperson">${netAv(x, true)}<span class="it"><b>${esc(clean(x.orig_title || x.title))}</b><small>${esc([netName(x.network), a?.untis && (a.subjects || []).join(", "), p?.phone, p?.username && "@" + p.username].filter(Boolean).join(" · "))}</small></span><button class="icon-btn iout" data-i="unone" data-chat="${esc(x.id)}" aria-label="${esc(netName(x.network))} herausnehmen" title="Herausnehmen"><span class="ms">link_off</span></button></div>`; }).join("")}
       ${row("tune", "Name, Profilbild, Standard", "", 'data-i="gset"')}</div></div>` : ""}
     ${!isGroup && !c.merged && other(one) && (other(one).username || other(one).email) ? `<div class="iitem" style="--o:11"><div class="icard">${other(one).username ? row("alternate_email", esc(other(one).username), "Benutzername") : ""}${other(one).email ? row("mail", esc(other(one).email), "E-Mail") : ""}</div></div>` : ""}
-    <div class="iitem" style="--o:12"><div class="icard">
-      ${expiry ? row("timer", "Selbstlöschende Nachrichten", `Nach ${per(expiry)}`) : ""}
-      ${isKept(c.id) ? "" : row(isMuted(c.id) ? "notifications_off" : "notifications", isMuted(c.id) ? "Stummgeschaltet" : "Stummschalten", isMuted(c.id) ? muteText(c.id) : "Keine Benachrichtigungen aufs Handy", 'data-i="mute"')}
-      ${!ownChat(c.id) ? row("mark_chat_read", "Automatisch als gelesen", esc(AR_TEXT[arOf(c.id)] + (!arOwn(c.id) && arNet(c.id) ? ` (wie alle ${netName(c.network)}-Chats)` : "")), 'data-i="autoread"') : ""}
-      ${row(pvChat(c.id) ? "visibility_off" : "visibility", "Privat-Modus", esc(pvChatText(c.id)), 'data-i="pv"')}
-      ${row("wallpaper", "Hintergrund", esc(bgText(c.id)), 'data-i="bg"')}
-      ${bgOf(c) || c.id in BG_DIMS_OF ? row("contrast", "Hintergrund abdunkeln", esc((c.id in BG_DIMS_OF ? dimName(BG_DIMS_OF[c.id]) : `Wie alle Chats (${dimName(BG_DIM)})`) + (bgDimOf(c.id) < 0 && bgOf(c) ? ` – gerade ${bgAutoDim(bgDimOf(c.id), bgOf(c).url)} %` : "")), 'data-i="bgdim"') : ""}
-      ${bgOf(c) || c.id in BG_BLURS_OF ? row("blur_on", "Hintergrund weichzeichnen", esc(c.id in BG_BLURS_OF ? blurName(BG_BLURS_OF[c.id]) : `Wie alle Chats (${blurName(BG_BLUR)})`), 'data-i="bgblur"') : ""}
-      ${bgOf(c) || c.id in BG_POSS_OF ? row("crop", "Hintergrund-Ausschnitt", esc(c.id in BG_POSS_OF ? posName(BG_POSS_OF[c.id]) : `Wie alle Chats (${posName(BG_POS)})`), 'data-i="bgpos"') : ""}
-      ${c.merged ? row("filter_list", "Hintergrund folgt dem Filter", BG_FOLLOW[c.id] ? "An – „nur WhatsApp“ zeigt das WhatsApp-Profilbild" : "Aus – immer der Hintergrund, den du gewählt hast", 'data-i="bgfollow"') : ""}
-      ${bgOf(c) || c.id in BG_INFOS_OF ? row("contact_page", "Hintergrund in Kontaktinfo", esc(bgInfoText(c.id)), 'data-i="bginfo"') : ""}
-      ${bgOf(c) && (bgInfoOn(c.id) || c.id in BG_INFO_DIMS_OF) ? row("brightness_medium", "Kontaktinfo abdunkeln", esc((c.id in BG_INFO_DIMS_OF ? dimName(BG_INFO_DIMS_OF[c.id]) : BG_INFO_DIM == null ? `Wie alle (${dimName(bgDimOf(c.id))})` : `Wie alle (${dimName(BG_INFO_DIM)})`) + (bgInfoDimOf(c.id) < 0 && bgOf(c) ? ` – gerade ${bgAutoDim(bgInfoDimOf(c.id), bgOf(c).url)} %` : "")), 'data-i="bginfodim"') : ""}
-      ${row(visOf(c) ? "visibility_off" : "visibility", "Auf der Startseite", esc(VIS_TEXT[visOf(c)] + (!ownVis(c) && netVis(c) ? ` (wie alle ${netName(c.network)}-Chats)` : "")), 'data-i="vis"')}
-      ${row("label", "Listen", esc(ORG.labels.filter((l) => inLabel(l, c)).map((l) => l.name).join(", ") || "In keiner Liste"), 'data-i="lists"')}
-      ${!ownChat(c.id) ? row("archive", "Archivieren", "In Beeper archivieren – taucht bei einer neuen Nachricht wieder auf", 'data-i="arch"') : ""}
-      ${chats.some((x) => x.muted) ? row("notifications_off", "In Beeper stummgeschaltet", "Auch hier keine Benachrichtigungen") : ""}
-      ${left(c) ? row("done_all", "Als gelesen markieren", "", 'data-i="read"') : !ownChat(c.id) ? row("mark_chat_unread", "Als ungelesen markieren", "", 'data-i="unread"') : ""}
-      ${!ida && !isKept(c.id) ? row("call_merge", "Mit anderem Chat zusammenführen", "", 'data-i="merge"') : ""}
-      ${c.merged ? `<button class="irow danger" data-i="split"><span class="ms">call_split</span><span class="it"><b>Zusammenführung aufheben</b></span></button>` : ""}
-    </div></div>
   </div></div></div>`;
 }
 function bmLine(m) {   // eine Zeile für gemerkte Nachrichten (Info-Seite, Suche): Text oder Art der Datei
@@ -1255,7 +1282,9 @@ document.addEventListener("click", (e) => {
   const av = e.target.closest("#info .ihero > .av, #info .iperson .av, #msgs .bw > .av"); if (av && avatarBig(av)) return;
   const a = e.target.closest("#info [data-i]")?.dataset.i; if (!a) return;
   const c = cur(); if (!c) return;
-  if (a === "close" || a === "chat") return closeInfo();
+  if (a === "close") return infoPage() ? infoBack() : closeInfo();
+  if (a === "chat") return closeInfo();
+  if (a === "ipage") return infoOpen(e.target.closest("[data-p]").dataset.p);
   if (a === "rename") return renameSheet(c);
   if (a === "stats-sync") return loadStats(c, true);
   if (a === "dm") { const t = e.target.closest("[data-i=dm]"); return openDm(t.dataset.from, t.dataset.user, t.dataset.name); }
@@ -4382,7 +4411,7 @@ async function pushTest() {
 }
 
 // ---------------- Einstellungen (Zahnrad in der Leiste unten, eigene Adresse …/einstellungen) ----------------
-const readSett = () => /^einstellungen(?:\/menue)?$/.test(location.pathname.slice(BASE.length));
+const readSett = () => /^einstellungen(?:\/(?!menue$)[a-z]+)?(?:\/menue)?$/.test(location.pathname.slice(BASE.length));
 // ---------------- Privat-Modus (wie „Obscure messages“ bei Beeper Desktop) ----------------
 // Nachrichten, Vorschauen in der Liste und – je nach Einstellung – Medien, Namen und Profilbilder sind unscharf. Antippen (Touch) deckt
 // eine Nachricht bzw. Zeile auf, ohne sie zu öffnen; nach PV.secs Sekunden wird sie wieder unscharf. Am PC deckt die Maus beim Drüberfahren auf.
@@ -4789,8 +4818,8 @@ function dropSett() {
   document.body.classList.remove("setts");
   el.id = ""; el.classList.add("out"); setTimeout(() => el.remove(), 200);
 }
-function closeSett() {
-  if (readSett()) { if (history.state?.sett) history.back(); else history.replaceState(null, "", urlFor(null)); }
+function closeSett() {   // auch von einer Unterseite aus ganz zu (sie hat einen eigenen Verlaufseintrag)
+  if (readSett()) { const st = history.state; if (st?.sett) history.go(st.sp ? -2 : -1); else history.replaceState(null, "", urlFor(null)); }
   dropSett();
 }
 const chatOf = (id) => rowChat(id) || { id, title: "Chat" };
@@ -4871,6 +4900,24 @@ function statsOverviewCard(row) {
     ${ov.chats ? row("leaderboard", `Erfasste Chats (${ov.chats})`, esc(previewNames), 'data-s="statslist"', '<span class="ms" aria-hidden="true">chevron_right</span>') : ""}
     <p class="ihint">${esc(foot)}</p></div>`;
 }
+// Einstellungen: Übersicht → Kategorie-Seiten
+const SETT_PAGES = [
+  ["benach", "notifications", "Benachrichtigungen", ["push", "muted", "auto"]],
+  ["look", "palette", "Darstellung", ["bg", "pv", "dedupe", "fkeep"]],
+  ["chats", "forum", "Chats & Startseite", ["home", "perchat", "labels", "sugg"]],
+  ["msgs", "chat", "Nachrichten", ["sched", "stt", "codes"]],
+  ["snap", "photo_camera", "Snapchat", ["snap"]],
+  ["konten", "hub", "Konten & Dienste", ["untis", "fcm"]],
+  ["daten", "database", "Daten & Statistiken", ["stats", "keep", "export"]],
+];
+const settPage = () => { const m = /^einstellungen\/([a-z]+)/.exec(location.pathname.slice(BASE.length)); return m && m[1] !== "menue" ? m[1] : ""; };
+function settOpen(p) { pushView({ ...(history.state || {}), sp: true }, "", `${BASE}einstellungen/${p}`); redrawSett(); }
+function settBack() {
+  if (history.state?.sp) return history.back();
+  history.replaceState(history.state, "", `${BASE}einstellungen`); redrawSett();
+}
+// Neue Seite (Unterseite auf oder zurück): nach oben, statt die Stelle der vorigen Seite zu halten
+function pageTop(el, pg) { if (el._pg === pg) return; el._pg = pg; const b = el.querySelector(".ibody"); if (b) b.scrollTop = 0; }
 function redrawSett() {
   const el = $("#sett"); if (!el) return;
   const row = (icon, main, small = "", attrs = "", end = "") => `<button class="irow" ${attrs}><span class="ms">${icon}</span><span class="it"><b>${main}</b>${small ? `<small>${small}</small>` : ""}</span>${end}</button>`;
@@ -4878,14 +4925,13 @@ function redrawSett() {
   const muted = [...MUTES.keys()].filter(isMuted).map(chatOf);
   const auto = [...AUTOREAD.keys()].map(chatOf);
   const pushTxt = { on: "An – neue Nachrichten melden sich auf diesem Gerät", off: "Aus auf diesem Gerät", denied: NATIVE ? "In Android blockiert – in den App-Einstellungen Benachrichtigungen erlauben" : "Im Browser blockiert – dort für diese Seite erlauben", none: "Dieser Browser kann keine Benachrichtigungen" }[PUSH];
-  morphHtml(el, `<div class="ihead"><button class="icon-btn" data-s="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>Einstellungen</b></div>
-  <div class="ibody">
-    <div class="icard"><small>Benachrichtigungen</small>
+  const C = {
+    push: `<div class="icard"><small>Benachrichtigungen</small>
       ${row(PUSH === "on" ? "notifications_active" : "notifications_off", "Benachrichtigungen", pushTxt, `data-s="push"${PUSH === "none" ? " disabled" : ""}`, `<span class="sw${PUSH === "on" ? " on" : ""}" aria-hidden="true"></span>`)}
       ${PUSH === "on" ? row("science", "Probemeldung", "Zeigt eine Benachrichtigung auf diesem Gerät", 'data-s="test"') : ""}
-      <p class="ihint">Kostet keinen Akku: Der Server weckt das Handy nur, wenn eine Nachricht kommt.</p></div>
-    ${statsOverviewCard(row)}
-    <div class="icard"><small>Hintergrund</small>
+      <p class="ihint">Kostet keinen Akku: Der Server weckt das Handy nur, wenn eine Nachricht kommt.</p></div>`,
+    stats: `${statsOverviewCard(row)}`,
+    bg: `<div class="icard"><small>Hintergrund</small>
       ${row("wallpaper", "Für alle Chats", esc(bgAllText()) + (bgOwnImg("*") ? " – antippen zum Ändern" : ""), 'data-s="bgall"', bgOwnImg("*") ? `<span class="bgthumb" style="background-image:url('${esc(BG.get("*"))}')" aria-hidden="true"></span>` : '<span class="ms" aria-hidden="true">chevron_right</span>')}
       ${row("contrast", "Abdunkeln für alle", esc(dimName(BG_DIM)) + (Object.keys(BG_DIMS_OF).length ? ` – ${Object.keys(BG_DIMS_OF).length} Chat(s) mit eigener Stufe` : " – damit die Nachrichten lesbar bleiben"), 'data-s="bgdim"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
       ${Object.keys(BG_DIMS_OF).length ? row("restart_alt", "Eigene Abdunklung überall zurücksetzen", "Dann gilt für alle Chats dieselbe Stufe", 'data-s="bgdimreset"') : ""}
@@ -4897,8 +4943,8 @@ function redrawSett() {
       ${row("contrast", "Kontaktinfo abdunkeln", (BG_INFO_DIM == null ? "Wie im Chat" : esc(dimName(BG_INFO_DIM))) + (Object.keys(BG_INFO_DIMS_OF).length ? ` – ${Object.keys(BG_INFO_DIMS_OF).length} Chat(s) mit eigener Stufe` : " – Lesbarkeit auf der Info-Seite"), 'data-s="bginfodim"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
       ${Object.keys(BG_INFO_DIMS_OF).length ? row("restart_alt", "Eigene Info-Abdunklung überall zurücksetzen", "Dann gilt für alle Info-Seiten dieselbe Stufe", 'data-s="bginfodimreset"') : ""}
       ${(() => { const ids = bgChats(); return ids.length ? row("tune", "Einzelne Chats", `${ids.length} mit eigener Einstellung`, 'data-s="bgchats"', '<span class="ms" aria-hidden="true">chevron_right</span>') : ""; })()}
-      <p class="ihint">Pro Chat (eigenes Bild, Profilbild, keins, eigene Abdunklung, Info-Hintergrund, bei Zusammenführungen „folgt dem Filter“): oben im Chat auf den Namen → „Hintergrund“. Eigene Bilder und Einstellungen werden über alle Geräte abgeglichen und auf diesem Gerät für den Schnellstart gepuffert.</p></div>
-    <div class="icard"><small>Privat-Modus</small>
+      <p class="ihint">Pro Chat (eigenes Bild, Profilbild, keins, eigene Abdunklung, Info-Hintergrund, bei Zusammenführungen „folgt dem Filter“): oben im Chat auf den Namen → „Hintergrund“. Eigene Bilder und Einstellungen werden über alle Geräte abgeglichen und auf diesem Gerät für den Schnellstart gepuffert.</p></div>`,
+    pv: `<div class="icard"><small>Privat-Modus</small>
       ${row(PV.on ? "visibility_off" : "visibility", "Nachrichten unscharf", PV.on ? `An – auch über Strg+Umschalt+P${PV.btn ? " oder das Auge unten" : ""}` : "Aus", 'data-s="pvon"', `<span class="sw${PV.on ? " on" : ""}" aria-hidden="true"></span>`)}
       ${row(PV.btn ? "visibility" : "visibility_off", "Auge in der Leiste unten", PV.btn ? "An – Schnellschalter in der Leiste unten sichtbar" : "Aus – schaltest du hier oder mit Strg+Umschalt+P um", 'data-s="pvbtn"', `<span class="sw${PV.btn ? " on" : ""}" aria-hidden="true"></span>`)}
       ${row("timer", "Wieder unscharf nach", PV.secs ? `${PV.secs} Sekunden` : "Nie – bleibt aufgedeckt, bis die App in den Hintergrund geht", 'data-s="pvsecs"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
@@ -4906,73 +4952,91 @@ function redrawSett() {
       ${row("account_circle", "Namen und Bilder unscharf", PV.names ? "An – auch Namen und Profilbilder" : "Aus", 'data-s="pvnames"', `<span class="sw${PV.names ? " on" : ""}" aria-hidden="true"></span>`)}
       ${row("power_settings_new", "Beim Öffnen an", PV.start ? "An – nach jedem Start und Neuladen ist der Modus an" : "Aus", 'data-s="pvstart"', `<span class="sw${PV.start ? " on" : ""}" aria-hidden="true"></span>`)}
       ${(() => { const ids = Object.keys(PV.chats || {}), on = ids.filter((id) => PV.chats[id]).length; return ids.length ? row("tune", "Einzelne Chats", esc([on && `${on} immer unscharf`, ids.length - on && `${ids.length - on} nie unscharf`].filter(Boolean).join(" · ")), 'data-s="pvchats"', '<span class="ms" aria-hidden="true">chevron_right</span>') : ""; })()}
-      <p class="ihint">Antippen zeigt eine Nachricht kurz (öffnet dabei nichts), am PC reicht die Maus drüber. Wechselst du die App oder den Tab, ist sofort alles wieder unscharf. Benachrichtigungen zeigen dann nur „Neue Nachricht von …“. Eingabefeld und Entwürfe bleiben lesbar. Einzelne Chats stellst du über den Namen oben im Chat → „Privat-Modus“ auf immer oder nie unscharf. Gilt auf allen deinen Geräten, in der App wie auf der Webseite.</p></div>
-    <div class="icard"><small>WebUntis</small>
+      <p class="ihint">Antippen zeigt eine Nachricht kurz (öffnet dabei nichts), am PC reicht die Maus drüber. Wechselst du die App oder den Tab, ist sofort alles wieder unscharf. Benachrichtigungen zeigen dann nur „Neue Nachricht von …“. Eingabefeld und Entwürfe bleiben lesbar. Einzelne Chats stellst du über den Namen oben im Chat → „Privat-Modus“ auf immer oder nie unscharf. Gilt auf allen deinen Geräten, in der App wie auf der Webseite.</p></div>`,
+    untis: `<div class="icard"><small>WebUntis</small>
       ${UNTIS.on ? row("school", `Verbunden als ${esc(UNTIS.user || "")}`, esc([UNTIS.school, UNTIS.error ? `Gerade nicht erreichbar: ${UNTIS.error}` : `${UNTIS.items.length} ${UNTIS.items.length === 1 ? "Chat" : "Chats"}, ${UNTIS.teachers.length} Lehrkräfte`].filter(Boolean).join(" · ")), 'data-s="untis"')
         + row("logout", "Abmelden", "Die Lehrer-Chats verschwinden aus der Liste", 'data-s="untisoff"')
         : row("login", "Mit WebUntis anmelden", "Nachrichten deiner Lehrkräfte als Chats – lesen, antworten, neu schreiben", 'data-s="untis"')}
-      <p class="ihint">Pro Lehrkraft ein Chat. Schreiben antwortet auf ihre letzte Nachricht, gibt es keine, geht eine neue an sie (Betreff = Anfang des Textes). Lehrkräfte ohne Nachrichten findest du über die Suche. Die Anmeldedaten bleiben auf deinem Server.</p></div>
-    <div class="icard"><small>Android-App</small>
+      <p class="ihint">Pro Lehrkraft ein Chat. Schreiben antwortet auf ihre letzte Nachricht, gibt es keine, geht eine neue an sie (Betreff = Anfang des Textes). Lehrkräfte ohne Nachrichten findest du über die Suche. Die Anmeldedaten bleiben auf deinem Server.</p></div>`,
+    fcm: `<div class="icard"><small>Android-App</small>
       ${row(FCM.client ? "check_circle" : "upload_file", "google-services.json", FCM.client ? `Hochgeladen – Projekt ${esc(FCM.project)}${FCM.package ? `, App ${esc(FCM.package)}` : ""}` : "Aus Firebase: App hinzufügen → Datei herunterladen", 'data-s="fcmfile" data-k="client"')}
       ${row(FCM.account ? "check_circle" : "key", "Schlüssel des Dienstkontos", FCM.account ? `Hochgeladen – Projekt ${esc(FCM.account_project)}` : "Aus Firebase: Projekteinstellungen → Dienstkonten → Neuen privaten Schlüssel generieren", 'data-s="fcmfile" data-k="account"')}
       ${FCM.client || FCM.account ? row("delete", "Firebase-Dateien entfernen", `${FCM.devices} ${FCM.devices === 1 ? "Gerät" : "Geräte"} angemeldet – werden mit abgemeldet`, 'data-s="fcmdel"') : ""}
-      <p class="ihint">${FCM.client && FCM.account && FCM.project !== FCM.account_project ? "Achtung: Die beiden Dateien gehören zu verschiedenen Firebase-Projekten. " : ""}Für Benachrichtigungen in der Android-App. Beide Dateien bleiben auf deinem Server – sie stehen weder im Repo noch in der APK, der Schlüssel wird nie wieder ausgegeben.</p></div>
-    <div class="icard"><small>Sprachnachrichten als Text</small>
+      <p class="ihint">${FCM.client && FCM.account && FCM.project !== FCM.account_project ? "Achtung: Die beiden Dateien gehören zu verschiedenen Firebase-Projekten. " : ""}Für Benachrichtigungen in der Android-App. Beide Dateien bleiben auf deinem Server – sie stehen weder im Repo noch in der APK, der Schlüssel wird nie wieder ausgegeben.</p></div>`,
+    stt: `<div class="icard"><small>Sprachnachrichten als Text</small>
       ${row("graphic_eq", "Umwandeln mit", PREFS.stt_cf ? `Cloudflare – ${esc(cfName(PREFS.stt_cf))}` : PREFS.stt_local ? `Lokal – ${esc(sttLocal())}` : "Beeper – die Umwandlung von Beeper Desktop", 'data-s="sttengine"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
       ${row("bolt", "Automatisch umwandeln", PREFS.stt_auto ? "An – neue Sprachnachrichten werden von selbst umgewandelt, auch wenn die App zu ist" : "Aus – erst, wenn du auf das Text-Symbol an der Sprachnachricht tippst", 'data-s="sttauto"', `<span class="sw${PREFS.stt_auto ? " on" : ""}" aria-hidden="true"></span>`)}
-      <p class="ihint">Jeder Text wird nur einmal umwandandelt und dann auf dem Server gespeichert${STT.saved ? ` (bisher ${STT.saved})` : ""} – er bleibt bei Updates erhalten und steht auf allen Geräten. Automatisch gilt für neue Sprachnachrichten anderer, die nach dem Einschalten kommen (bis 10 Minuten Länge); ältere wandelst du per Antippen um. Lokal läuft auf dem Prozessor und braucht für eine Nachricht einen Moment. Gilt auf allen Geräten.</p></div>
-    <div class="icard"><small>Bestätigungscodes</small>
+      <p class="ihint">Jeder Text wird nur einmal umwandandelt und dann auf dem Server gespeichert${STT.saved ? ` (bisher ${STT.saved})` : ""} – er bleibt bei Updates erhalten und steht auf allen Geräten. Automatisch gilt für neue Sprachnachrichten anderer, die nach dem Einschalten kommen (bis 10 Minuten Länge); ältere wandelst du per Antippen um. Lokal läuft auf dem Prozessor und braucht für eine Nachricht einen Moment. Gilt auf allen Geräten.</p></div>`,
+    codes: `<div class="icard"><small>Bestätigungscodes</small>
       ${row("mail", "Codes aus Mails", !PREFS.mail_ok ? "Nicht verfügbar – der Mail-Dienst ist nicht eingerichtet (MAIL_URL)" : PREFS.mail_codes ? "An – neue Mails werden nach Codes durchsucht und oben auf der Startseite gezeigt" : "Aus – nur Codes aus Chats erscheinen oben", 'data-s="mailcodes"', `<span class="sw${PREFS.mail_codes ? " on" : ""}" aria-hidden="true"></span>`)}
-      <p class="ihint">Kommt ein Code per Chat (auch SMS) oder Mail, steht er 3 Minuten oben auf der Startseite zum Kopieren – der Server prüft das auch, wenn die App zu ist. Der Server prüft jede neue Mail, auch wenn die App zu ist, mit derselben einfachen Regel wie im Chat (keine KI). Gilt auf allen Geräten.</p></div>
-    <div class="icard"><small>Snapchat</small>
+      <p class="ihint">Kommt ein Code per Chat (auch SMS) oder Mail, steht er 3 Minuten oben auf der Startseite zum Kopieren – der Server prüft das auch, wenn die App zu ist. Der Server prüft jede neue Mail, auch wenn die App zu ist, mit derselben einfachen Regel wie im Chat (keine KI). Gilt auf allen Geräten.</p></div>`,
+    snap: `<div class="icard"><small>Snapchat</small>
       ${row("photo_camera", "Snaps nicht als neue Nachricht", PREFS.snaps_quiet ? "An – nur Textnachrichten melden sich und schieben den Chat nach oben" : "Aus – jeder Snap zählt wie eine Nachricht", 'data-s="snaps"', `<span class="sw${PREFS.snaps_quiet ? " on" : ""}" aria-hidden="true"></span>`)}
       ${PREFS.snap_open ? row("visibility", "Snaps als gesehen markieren", PREFS.snap_seen === "button" ? "Nur per Knopf – du siehst das Bild, in Snapchat gilt er erst als geöffnet, wenn du am Snap auf „Als gesehen markieren“ tippst" : "Beim Öffnen des Chats – sobald du den Chat öffnest, gilt der Snap in Snapchat als geöffnet", 'data-s="snapseen"', '<span class="ms" aria-hidden="true">chevron_right</span>') : ""}
       ${row("movie", "Video-Stücke zusammenfügen", PREFS.snap_join ? "An – Snapchat teilt lange Videos in Stücke, hier werden sie ein Video" : "Aus – jedes Stück steht einzeln da", 'data-s="snapjoin"', `<span class="sw${PREFS.snap_join ? " on" : ""}" aria-hidden="true"></span>`)}
-      <p class="ihint">Gilt auf allen Geräten. Snaps siehst du weiter: im Chat und in der Liste als kleines gelbes Kamera-Zeichen, nur ohne Meldung und ohne Hochrutschen.</p></div>
-    <div class="icard"><small>Geplante Nachrichten</small>
+      <p class="ihint">Gilt auf allen Geräten. Snaps siehst du weiter: im Chat und in der Liste als kleines gelbes Kamera-Zeichen, nur ohne Meldung und ohne Hochrutschen.</p></div>`,
+    sched: `<div class="icard"><small>Geplante Nachrichten</small>
       ${SCHED.length ? SCHED.map((x) => person(chatOf(x.chat), `${x.status === "pending" ? "" : "Nicht gesendet · "}${whenText(x.at)}${x.silent && x.status === "pending" ? " · nur wenn du nichts schreibst" : ""} – ${x.text.replace(/\s+/g, " ").slice(0, 60)}`, `data-s="schedgo" data-id="${esc(x.chat)}"`)).join("") : '<p class="ihint">Nichts geplant. Zum Planen im Chat den Senden-Knopf gedrückt halten.</p>'}
-      <p class="ihint">Der Dienst schickt sie zur Zeit ab, auch wenn die App zu ist. Bei „nur wenn ich nichts schreibe“ bleibt sie liegen, sobald du bis dahin selbst in den Chat schreibst.</p></div>
-    <div class="icard"><small>Gleiche Nachrichten</small>
+      <p class="ihint">Der Dienst schickt sie zur Zeit ab, auch wenn die App zu ist. Bei „nur wenn ich nichts schreibe“ bleibt sie liegen, sobald du bis dahin selbst in den Chat schreibst.</p></div>`,
+    dedupe: `<div class="icard"><small>Gleiche Nachrichten</small>
       ${row("filter_none", "Gleiche hintereinander zusammenfassen", dedupeOn() ? "An – z. B. 3-mal derselbe Sticker steht einmal da, mit „3×“" : "Aus – jede Nachricht steht einzeln da", 'data-s="dedupe"', `<span class="sw${dedupeOn() ? " on" : ""}" aria-hidden="true"></span>`)}
-      <p class="ihint">Nur wenn dieselbe Person exakt dasselbe direkt hintereinander schickt: gleicher Text, gleiche Bilder, Sticker oder Dateien. Antippen von „3×“ zeigt alle einzeln. Gilt auf diesem Gerät.</p></div>
-    <div class="icard"><small>Filter im Chat</small>
+      <p class="ihint">Nur wenn dieselbe Person exakt dasselbe direkt hintereinander schickt: gleicher Text, gleiche Bilder, Sticker oder Dateien. Antippen von „3×“ zeigt alle einzeln. Gilt auf diesem Gerät.</p></div>`,
+    fkeep: `<div class="icard"><small>Filter im Chat</small>
       ${row("filter_list", "Filter merken", filterKeep() ? "An – der Filter bleibt pro Chat, bis du ihn änderst" : "Aus – der Filter springt auf „Alle Apps“ zurück, sobald du den Chat verlässt", 'data-s="fkeep"', `<span class="sw${filterKeep() ? " on" : ""}" aria-hidden="true"></span>`)}
-      <p class="ihint">Den Filter findest du oben rechts in zusammengeführten Chats: Er zeigt dort nur die Nachrichten einer App, zum Beispiel nur WhatsApp. Geschrieben wird dann auch darüber. Gilt auf diesem Gerät.</p></div>
-    <div class="icard"><small>Startseite</small>
+      <p class="ihint">Den Filter findest du oben rechts in zusammengeführten Chats: Er zeigt dort nur die Nachrichten einer App, zum Beispiel nur WhatsApp. Geschrieben wird dann auch darüber. Gilt auf diesem Gerät.</p></div>`,
+    home: `<div class="icard"><small>Startseite</small>
       ${nets().map((n) => row(ORG.nets[n] ? "visibility_off" : "visibility", `${esc(netName(n))}-Chats`, VIS_TEXT[ORG.nets[n] || ""], `data-s="netvis" data-net="${n}"`)).join("")}
-      <p class="ihint">Ausgeblendete Chats findest du über den Filter „Ausgeblendet“ und die Suche. Zusammengeführte Chats bleiben immer auf der Startseite – darin schreibst du weiter auch über ein ausgeblendetes Netzwerk. Benachrichtigungen ändert das nicht, dafür gibt es Stummschalten.</p></div>
-    ${ORG.chats.length ? `<div class="icard"><small>Eigene Einstellung pro Chat</small>${ORG.chats.map((x) => person(chatOf(x.id).title === "Chat" ? x : chatOf(x.id), VIS_TEXT[x.mode], `data-s="vis" data-id="${esc(x.id)}"`)).join("")}</div>` : ""}
-    <div class="icard"><small>Zusammenführen – Vorschläge</small>
+      <p class="ihint">Ausgeblendete Chats findest du über den Filter „Ausgeblendet“ und die Suche. Zusammengeführte Chats bleiben immer auf der Startseite – darin schreibst du weiter auch über ein ausgeblendetes Netzwerk. Benachrichtigungen ändert das nicht, dafür gibt es Stummschalten.</p></div>`,
+    perchat: `${ORG.chats.length ? `<div class="icard"><small>Eigene Einstellung pro Chat</small>${ORG.chats.map((x) => person(chatOf(x.id).title === "Chat" ? x : chatOf(x.id), VIS_TEXT[x.mode], `data-s="vis" data-id="${esc(x.id)}"`)).join("")}</div>` : ""}`,
+    sugg: `<div class="icard"><small>Zusammenführen – Vorschläge</small>
       ${SUGG === null ? '<p class="ihint">Suche …</p>' : SUGG.length ? SUGG.map((sg, i) => `<button class="irow iperson sugg" data-s="sugg" data-n="${i}"><span class="savs">${sg.chats.slice(0, 3).map((x) => netAv(x)).join("")}</span>
         <span class="it"><b>${esc(sg.chats.map((x) => clean(x.title)).filter((t, j, l) => l.indexOf(t) === j).join(" · "))}</b><small>${esc(`${sg.reason} · ${sg.chats.map((x) => netName(x.network)).join(", ")}`)}</small></span><span class="ms">chevron_right</span></button>`).join("")
         : '<p class="ihint">Gerade nichts – dieselbe Person in mehreren Apps findet sich hier, sobald es passt.</p>'}
       ${row("troubleshoot", "Tote Chats prüfen", "Findet nicht mehr erreichbare Konten in zusammengeführten Chats", 'data-s="deadcheck"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
-      <p class="ihint">Nach Namen über verschiedene Apps hinweg. Antippen zum Prüfen: abwählen, weitere dazunehmen, Namen geben und speichern.</p></div>
-    <div class="icard"><small>Listen</small>
+      <p class="ihint">Nach Namen über verschiedene Apps hinweg. Antippen zum Prüfen: abwählen, weitere dazunehmen, Namen geben und speichern.</p></div>`,
+    labels: `<div class="icard"><small>Listen</small>
       ${ORG.labels.map((l) => row("label", esc(l.name), `${l.chats.length} ${l.chats.length === 1 ? "Chat" : "Chats"}`, `data-s="label" data-l="${l.id}"`)).join("")}
-      ${row("new_label", "Neue Liste", "Zum Beispiel „Tagesmutter“ – erscheint im Filter unten links", 'data-s="labelnew"')}</div>
-    <div class="icard"><small>Stummgeschaltet</small>
-      ${muted.length ? muted.map((c) => person(c, muteText(c.id), `data-s="mute" data-id="${esc(c.id)}"`)).join("") : '<p class="ihint">Kein Chat stumm. Stummschalten: Chat öffnen, oben auf den Namen tippen.</p>'}</div>
-    <div class="icard"><small>Automatisch als gelesen</small>
+      ${row("new_label", "Neue Liste", "Zum Beispiel „Tagesmutter“ – erscheint im Filter unten links", 'data-s="labelnew"')}</div>`,
+    muted: `<div class="icard"><small>Stummgeschaltet</small>
+      ${muted.length ? muted.map((c) => person(c, muteText(c.id), `data-s="mute" data-id="${esc(c.id)}"`)).join("") : '<p class="ihint">Kein Chat stumm. Stummschalten: Chat öffnen, oben auf den Namen tippen.</p>'}</div>`,
+    auto: `<div class="icard"><small>Automatisch als gelesen</small>
       ${nets().filter((n) => n !== "ida" && n !== "untis").map((n) => row(ARNET[n] ? "mark_chat_read" : "block", `${esc(netName(n))}-Chats`, esc(AR_TEXT[ARNET[n] || ""]), `data-s="netauto" data-net="${n}"`)).join("")}
       ${auto.map((c) => person(c, `${AR_TEXT[AUTOREAD.get(c.id)]}${AUTOREAD.get(c.id) === "off" && arNet(c.id) ? ` (trotz „${netName(c.network)}-Chats“)` : ""}`, `data-s="auto" data-id="${esc(c.id)}"`)).join("")}
-      <p class="ihint">Pro App: alle Chats der App gelten beim Öffnen oder sofort als gelesen – in Beeper und beim Absender, soweit die App das kann. „Sofort“ meldet sich nicht aufs Handy. Einen einzelnen Chat nimmst du über Chat öffnen → oben auf den Namen → „Automatisch als gelesen“ aus oder stellst ihn anders. Zusammengeführte Chats folgen der App-Regel nicht. Gilt auf allen Geräten.</p></div>
-    <div class="icard"><small>Chats sichern</small>
+      <p class="ihint">Pro App: alle Chats der App gelten beim Öffnen oder sofort als gelesen – in Beeper und beim Absender, soweit die App das kann. „Sofort“ meldet sich nicht aufs Handy. Einen einzelnen Chat nimmst du über Chat öffnen → oben auf den Namen → „Automatisch als gelesen“ aus oder stellst ihn anders. Zusammengeführte Chats folgen der App-Regel nicht. Gilt auf allen Geräten.</p></div>`,
+    keep: `<div class="icard"><small>Chats sichern</small>
       ${row("save", "Chats automatisch sichern", PREFS.auto_keep ? "An – aktive Chats (samt Fotos & Dateien) werden automatisch auf dem Server gesichert und direkt für Statistiken genutzt" : "Aus – Chats werden nur manuell über die Chat-Info gesichert", 'data-s="autokeep"', `<span class="sw${PREFS.auto_keep ? " on" : ""}" aria-hidden="true"></span>`)}
-      <p class="ihint">Gesicherte Verläufe bleiben erhalten, auch wenn du ein Konto neu verbindest. Gilt auf allen Geräten.</p></div>
-    <div class="icard"><small>Export</small>
+      <p class="ihint">Gesicherte Verläufe bleiben erhalten, auch wenn du ein Konto neu verbindest. Gilt auf allen Geräten.</p></div>`,
+    export: `<div class="icard"><small>Export</small>
       ${row("ios_share", "Chats exportieren (anonym)", "Ganzer Verlauf als Datei – User 1, User 2 … statt Namen", 'data-s="export"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
       ${EXPORT?.state === "running" ? row("hourglass_top", "Export läuft …", `Chat ${EXPORT.chat || 1} von ${EXPORT.chats} · ${EXPORT.msgs.toLocaleString("de-DE")} Nachrichten geladen`, "disabled") : ""}
       ${EXPORT?.state === "error" ? row("error", "Export ging nicht", esc(EXPORT.error || ""), 'data-s="export"') : ""}
       ${EXPORT?.state === "done" ? row("download", "Herunterladen", `${esc(EXPORT.name)} · ${EXPORT.total.toLocaleString("de-DE")} Nachrichten · ${EXPORT.size > 1e6 ? (EXPORT.size / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(EXPORT.size / 1e3)) + " KB"}`, 'data-s="exdl"')
         + row("content_copy", "Als Text kopieren", "Zum Einfügen, zum Beispiel in eine KI", 'data-s="excopy"') + row("open_in_new", "Öffnen", "Im Browser ansehen", 'data-s="exopen"') : ""}
-      <p class="ihint">Du wählst die Chats und den Zeitraum. Personen heißen User 1, User 2 … – dieselbe Person hat in allen Chats dieselbe Nummer; Namen im Text, Telefonnummern, E-Mail-Adressen und Links (bis auf die Domain) werden ersetzt. Antworten zeigen, auf welche Nachricht sie sich beziehen (↩ #12), dazu Reaktionen und Sprachnachrichten als Text, soweit umgewandelt. Ein langer Verlauf braucht ein paar Minuten; die Datei bleibt eine Stunde abrufbar.</p></div>
+      <p class="ihint">Du wählst die Chats und den Zeitraum. Personen heißen User 1, User 2 … – dieselbe Person hat in allen Chats dieselbe Nummer; Namen im Text, Telefonnummern, E-Mail-Adressen und Links (bis auf die Domain) werden ersetzt. Antworten zeigen, auf welche Nachricht sie sich beziehen (↩ #12), dazu Reaktionen und Sprachnachrichten als Text, soweit umgewandelt. Ein langer Verlauf braucht ein paar Minuten; die Datei bleibt eine Stunde abrufbar.</p></div>`,
+  };
+  // Übersicht: Kategorien mit kurzer Zusammenfassung; jede öffnet eine eigene Unterseite (…/einstellungen/<seite>, Zurück-Taste führt zurück)
+  const pg = settPage(), P = SETT_PAGES.find((x) => x[0] === pg);
+  const sum = {
+    benach: [PUSH === "on" ? "An" : "Aus", muted.length && `${muted.length} stumm`, auto.length && `${auto.length} automatisch gelesen`].filter(Boolean).join(" · "),
+    look: [bgAllText(), PV.on ? "Privat-Modus an" : "", dedupeOn() ? "Gleiche zusammengefasst" : ""].filter(Boolean).join(" · "),
+    chats: [`${ORG.labels.length} ${ORG.labels.length === 1 ? "Liste" : "Listen"}`, SUGG?.length ? `${SUGG.length} Vorschläge zum Zusammenführen` : "", ORG.chats.length ? `${ORG.chats.length} mit eigener Einstellung` : ""].filter(Boolean).join(" · "),
+    msgs: [SCHED.length ? `${SCHED.length} geplant` : "Nichts geplant", PREFS.stt_auto ? "Sprachnachrichten automatisch als Text" : "", PREFS.mail_codes ? "Codes aus Mails" : ""].filter(Boolean).join(" · "),
+    snap: [PREFS.snaps_quiet ? "Snaps still" : "Snaps wie Nachrichten", PREFS.snap_join ? "Videos zusammengefügt" : ""].filter(Boolean).join(" · "),
+    konten: [UNTIS.on ? "WebUntis verbunden" : "WebUntis aus", FCM.client && FCM.account ? "Android-Push eingerichtet" : "Android-Push nicht eingerichtet"].join(" · "),
+    daten: [STATS_OVERVIEW?.chats ? `${STATS_OVERVIEW.chats} Chats in den Statistiken` : "Statistiken", PREFS.auto_keep ? "Automatisch sichern an" : "", EXPORT?.state === "running" ? "Export läuft …" : "Export"].filter(Boolean).join(" · "),
+  };
+  const view = P ? P[3].map((k) => C[k]).join("\n") : `<div class="icard">${SETT_PAGES.map(([k, ic, t]) => row(ic, t, esc(sum[k] || ""), `data-s="page" data-p="${k}"`, '<span class="ms" aria-hidden="true">chevron_right</span>')).join("")}</div>`;
+  morphHtml(el, `<div class="ihead"><button class="icon-btn" data-s="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>${P ? esc(P[2]) : "Einstellungen"}</b></div>
+  <div class="ibody">
+    ${view}
   </div>`);
+  pageTop(el, pg);
 }
 document.addEventListener("click", (e) => {
   const t = e.target.closest("#sett [data-s]"); if (!t) return;
   const a = t.dataset.s, c = t.dataset.id && chatOf(t.dataset.id);
-  if (a === "close") return closeSett();
+  if (a === "close") return settPage() ? settBack() : closeSett();
+  if (a === "page") return settOpen(t.dataset.p);
   if (a === "push") return PUSH === "on" ? pushOff() : pushOn();
   if (a === "test") return pushTest();
   if (a === "statsref") return loadStatsOverview(true);
@@ -5167,7 +5231,7 @@ function muteText(id) {
 async function loadMutes() {
   try { const r = await api("/mutes"); MUTES = new Map(r.items.map((x) => [x.id, x.until * 1000])); drawList(); redrawSett(); } catch { /* bleibt */ }
 }
-function redrawInfo() { const el = $("#info"), c = cur(); if (el && c) { morphHtml(el, infoHtml(c, ABOUT.get(c.id)?.d)); bgInfoApply(); } redrawSett(); }
+function redrawInfo() { const el = $("#info"), c = cur(); if (el && c) { morphHtml(el, infoHtml(c, ABOUT.get(c.id)?.d)); pageTop(el, infoPage()); bgInfoApply(); } redrawSett(); }
 async function setMute(c, hours) {
   const was = MUTES.get(c.id);
   if (hours === null) MUTES.delete(c.id); else MUTES.set(c.id, hours ? Date.now() + hours * 36e5 : 0);

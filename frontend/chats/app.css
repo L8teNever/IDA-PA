@@ -1595,3 +1595,8 @@ html.vt-run .conv .float, html.vt-run .conv .composer .attach, html.vt-run .conv
 .b .lp.igcard.igstory.over img, .b .lp.igcard.igstory.over video { filter: saturate(.55); }
 .icard .igs-warn { display: flex; align-items: center; gap: 6px; color: #e5a000; }
 .icard .igs-warn .ms { font-size: 16px; }
+
+/* Unterseiten (Chat-Info und Einstellungen): eine Spalte, Kategorien mit Pfeil */
+.isub { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 640px; margin: 0 auto; }
+.isub .iitem { display: block; }
+.irow .ichev { margin-left: auto; width: auto; flex: none; }
