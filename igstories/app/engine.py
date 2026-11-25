@@ -310,8 +310,17 @@ class Engine:
         try:
             if self.cl is None and not self._login():
                 raise RuntimeError(self.error or "Instagram nicht angemeldet")
+            # Nicht cl.story_like(): das schlägt die Story vorher über die öffentliche Web-Schnittstelle nach (media_user → graphql),
+            # und die antwortet mit 401. Mit der vollen ID <story>_<person> braucht es keine Nachfrage.
+            cl, mid = self.cl, f"{pk}_{user_pk}"
             self.human_delay(0.4, 1.2)
-            ok = self.cl.story_like(f"{pk}_{user_pk}", revert=not on, mark_seen=on)
+            if on:
+                cl.media_seen([mid])
+                self.human_delay(0.3, 0.9)
+            res = cl.private_request(f"story_interactions/{'send' if on else 'unsend'}_story_like", cl.with_action_data({
+                "media_id": mid, "_uid": str(cl.user_id), "source_of_like": "button", "tray_session_id": cl.tray_session_id,
+                "viewer_session_id": cl.client_session_id, "container_module": "reel_feed_timeline"}))
+            ok = isinstance(res, dict) and res.get("status") == "ok"
         finally:
             self._lock.release()
         if not ok:

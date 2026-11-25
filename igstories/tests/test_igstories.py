@@ -168,18 +168,26 @@ def test_reply_sends_reel_share(monkeypatch):
         e.reply("201", "77", "x", "image")
 
 
-def test_like_uses_story_like(monkeypatch):
-    """Like: story_like mit <story>_<person>; beim Liken als gesehen (sonst zeigt Instagram das Herz nicht), beim Zurücknehmen nicht."""
+def test_like_sends_story_like_without_lookup(monkeypatch):
+    """Like: send_story_like mit <story>_<person>, vorher media_seen (sonst zeigt Instagram das Herz nicht); zurücknehmen ohne seen.
+    Nie story_like()/media_user – die fragen die öffentliche Web-Schnittstelle (401)."""
     monkeypatch.setattr(eng.Engine, "human_delay", staticmethod(lambda *a, **k: None))
     calls = []
 
     class FakeCl:
-        def story_like(self, story_id, revert=False, mark_seen=True):
-            calls.append((story_id, revert, mark_seen))
-            return True
+        user_id, tray_session_id, client_session_id = 1, "t", "c"
+        def media_seen(self, ids):
+            calls.append(("seen", ids))
+        def with_action_data(self, d):
+            return d
+        def private_request(self, path, data=None):
+            calls.append((path, data["media_id"]))
+            return {"status": "ok"}
+        def __getattr__(self, name):
+            raise AssertionError(f"unerwartet: {name}")
 
     e = eng.Engine()
     e.cl = FakeCl()
     assert e.like("401", "77", True) == {"ok": True, "liked": True}
     assert e.like("401", "77", False)["liked"] is False
-    assert calls == [("401_77", False, True), ("401_77", True, False)]
+    assert calls == [("seen", ["401_77"]), ("story_interactions/send_story_like", "401_77"), ("story_interactions/unsend_story_like", "401_77")]

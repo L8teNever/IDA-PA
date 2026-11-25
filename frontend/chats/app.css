@@ -1602,19 +1602,38 @@ html.vt-run .conv .float, html.vt-run .conv .composer .attach, html.vt-run .conv
 .irow .ichev { margin-left: auto; width: auto; flex: none; }
 
 /* Instagram-Storys: Ring ums Profilbild in der Chatliste (antippen = Story ansehen) und Betrachter wie in der App */
-.igring { display: inline-grid; flex: none; border-radius: 50%; padding: 2.5px; cursor: pointer;
+.igring { display: inline-grid; flex: none; border-radius: 50%; padding: 3px; cursor: pointer;
   background: linear-gradient(45deg, #feda75, #fa7e1e 30%, #d62976 60%, #962fbf 80%, #4f5bd5); }
 .igring.close { background: #1fd160; }
-.igring.seen { background: var(--outline-variant, #555); }
+.igring.seen { background: color-mix(in srgb, var(--on-surface) 45%, transparent); padding: 2px; }
 .igring > .avw { border-radius: 50%; }
-.igring > .avw > .av { width: 39px; height: 39px; box-shadow: 0 0 0 2px var(--surface, #000); }
-.row.sel .igring > .avw > .av, .row:hover .igring > .avw > .av { box-shadow: 0 0 0 2px var(--surface-high); }
+.igring > .avw > .av, .igring > .av { width: 38px; height: 38px; box-shadow: 0 0 0 2.5px var(--surface, #000); }
+.igring.seen > .avw > .av, .igring.seen > .av { width: 40px; height: 40px; }
+.row.sel .igring > .avw > .av, .row:hover .igring > .avw > .av { box-shadow: 0 0 0 2.5px var(--surface-high); }
+.chead .igring > .av { width: 34px; height: 34px; box-shadow: 0 0 0 2.5px var(--surface-high); }
+.chead .igring.seen > .av { width: 36px; height: 36px; }
 .ptile .pav .igring { width: 100%; height: 100%; padding: 3px; }
 .ptile .pav .igring > .avw { width: 100%; height: 100%; }
 .ptile .pav .igring > .avw > .av { width: 100%; height: 100%; box-shadow: 0 0 0 3px var(--surface, #000); }
-.sview { position: fixed; inset: 0; z-index: 95; background: #000; color: #fff; display: grid; grid-template-rows: auto 1fr auto; animation: fade .18s ease-out;
-  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); touch-action: none; user-select: none; -webkit-user-select: none; }
+.sview { position: fixed; inset: 0; z-index: 95; background: #000; color: #fff; display: grid; place-items: center; animation: fade .18s ease-out;
+  touch-action: none; user-select: none; -webkit-user-select: none; }
 .sview.out { animation: infoout .18s ease-in forwards; }
+/* Rahmen der Story: am Handy der ganze Bildschirm, am PC hochkant in der Mitte (wie instagram.com) */
+.sv-frame { position: relative; width: 100%; height: 100%; display: grid; grid-template-rows: minmax(0, 1fr) auto; overflow: hidden; background: #000;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); box-sizing: border-box; }
+.sv-nav { display: none; }
+@media (min-width: 700px) and (min-height: 480px) {
+  .sview { background: rgba(14,14,14,.97); grid-template-columns: 1fr auto 1fr; }
+  .sv-frame { grid-column: 2; width: auto; height: calc(100dvh - 32px); aspect-ratio: 9 / 16; max-width: calc(100vw - 140px); border-radius: 14px; padding: 0;
+    box-shadow: 0 10px 40px rgba(0,0,0,.6); }
+  .sv-nav { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; border: 0; cursor: pointer; background: rgba(255,255,255,.88); color: #111; }
+  .sv-nav .ms { font-size: 28px; }
+  .sv-nav.l { grid-column: 1; justify-self: end; margin-right: 18px; }
+  .sv-nav.r { grid-column: 3; justify-self: start; margin-left: 18px; }
+  .sv-nav:hover { background: #fff; }
+  .sv-bars { top: 10px !important; } .sv-top { top: 18px !important; }
+  .sv-cap { bottom: 76px !important; }
+}
 .sv-bars { position: absolute; top: calc(env(safe-area-inset-top) + 8px); left: 8px; right: 8px; display: flex; gap: 3px; z-index: 3; }
 .sv-bars i { flex: 1; height: 2.5px; border-radius: 2px; background: rgba(255,255,255,.35); overflow: hidden; }
 .sv-bars b { display: block; height: 100%; width: 0; background: #fff; }
@@ -1625,13 +1644,13 @@ html.vt-run .conv .float, html.vt-run .conv .composer .attach, html.vt-run .conv
 .sv-who b, .sv-who small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sv-who small { opacity: .8; font-size: 12px; }
 .sv-cf { background: #1fd160; color: #00210c; font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; text-shadow: none; }
-.sv-media { grid-row: 1 / 3; display: grid; place-items: center; overflow: hidden; }
-.sv-media img, .sv-media video { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; }
+.sv-media { grid-row: 1; position: relative; min-height: 0; overflow: hidden; }
+.sv-media img, .sv-media video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .sv-cap { position: absolute; left: 16px; right: 16px; bottom: calc(env(safe-area-inset-bottom) + 76px); margin: 0; text-align: center; z-index: 2;
   background: rgba(0,0,0,.45); padding: 6px 10px; border-radius: 12px; }
 .sv-tap { position: absolute; top: 80px; bottom: 80px; width: 35%; background: none; border: 0; z-index: 1; -webkit-tap-highlight-color: transparent; }
 .sv-tap.l { left: 0; } .sv-tap.r { right: 0; width: 65%; }
-.sv-reply { grid-row: 3; display: flex; gap: 8px; align-items: center; padding: 10px 12px; z-index: 3; }
+.sv-reply { grid-row: 2; display: flex; gap: 8px; align-items: center; padding: 10px 12px; z-index: 3; }
 .sv-reply[hidden] { display: none; }
 .sv-reply input { flex: 1; min-width: 0; background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.55); border-radius: 22px; padding: 11px 16px; font: inherit; outline: none; }
 .sv-reply input::placeholder { color: rgba(255,255,255,.75); }

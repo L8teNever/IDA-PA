@@ -1896,7 +1896,7 @@ async function jumpPin() {
 function head() {
   const c = cur(), title = clean(c?.title || "Chat");
   const sub = [c?.ida ? "Deine Assistentin" : c?.untis ? "WebUntis" : "", c?.type === "group" ? "Gruppe" : ""].filter(Boolean).join(" · ");   // kein App-Name unter dem Namen (WhatsApp, Snapchat …)
-  return `<div class="chead"><button class="icon-btn back float" data-a="back" aria-label="Zurück"><span class="ms">arrow_back</span></button><div class="cinfo float" data-a="info" role="button" title="Info anzeigen">${avatar(title, c?.av || S.id)}
+  return `<div class="chead"><button class="icon-btn back float" data-a="back" aria-label="Zurück"><span class="ms">arrow_back</span></button><div class="cinfo float" data-a="info" role="button" title="Info anzeigen">${c ? igRing(c, avatar(title, c?.av || S.id)) : avatar(title, S.id)}
     <div class="t"><b>${esc(title)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</div></div>${c?.merged ? filterBtn() : ""}${callBtn()}</div>`;
 }
 // ---------------- Anrufen (Knopf ganz rechts im Kopf): bei Einzelchats, deren Gegenüber eine Telefonnummer hat ----------------
@@ -2533,6 +2533,7 @@ $("#conv").addEventListener("click", (e) => {
   if (!a) return;
   if (a.dataset.a === "back") return back();
   if (a.dataset.a === "gset") return groupSettings(cur());
+  if (a.dataset.a === "igsview") return storyView(S.id);
   if (a.dataset.a === "info") return openInfo();
   if (a.dataset.a === "filter") return filterMenu();
   if (a.dataset.a === "call") return callSheet();
@@ -2846,7 +2847,7 @@ function gallery(src) {   // alle Bilder des geladenen Chats, beim angetippten a
 }
 // ---------------- Instagram-Storys: Ring ums Profilbild + Betrachter wie in der App (igstories.py) ----------------
 // Bunter Ring = noch nicht angeschaut (merkt sich dieses Gerät), grau = alle gesehen, grün = Enge Freunde dabei.
-// Die Person sieht nichts davon – Instagram erfährt nur von Antworten.
+// Die Person sieht nichts davon – Instagram erfährt nur von Antworten und Likes.
 const IGS_SEEN_KEY = "chats-igs-seen";
 const IGS_SEEN = (() => { try { return new Set(JSON.parse(localStorage.getItem(IGS_SEEN_KEY) || "[]")); } catch { return new Set(); } })();
 function igsSeenAdd(pk) {
@@ -2857,7 +2858,15 @@ function igsSeenAdd(pk) {
 function igRing(c, av) {
   const g = c.ig; if (!g?.pks?.length) return av;
   const seen = g.pks.every((pk) => IGS_SEEN.has(pk));
-  return `<span class="igring ${seen ? "seen" : ""} ${g.close ? "close" : ""}" role="button" aria-label="Story ansehen" title="Story ansehen">${av}</span>`;
+  return `<span class="igring ${seen ? "seen" : ""} ${g.close ? "close" : ""}" data-a="igsview" role="button" aria-label="Story ansehen" title="Story ansehen">${av}</span>`;
+}
+// Bilder und Videos der Storys liegen auf dem Server (chats.db, vom Dienst igstories einmal bei Instagram geholt) und kommen immer
+// von dort (/api/v1/media?src=igstory:…), nie direkt von Instagram. Die Liste der laufenden Storys merkt sich der Betrachter pro Chat.
+const IGS_LIVE = new Map();
+async function igsLive(id) {
+  const items = (await api(`/chats/${encodeURIComponent(id)}/igstories/live`)).items || [];
+  IGS_LIVE.set(id, items);
+  return items;
 }
 // Story liken: echtes Story-Herz bei Instagram (wie in der App). Gilt dabei als gesehen – sonst zeigt Instagram das Herz nicht.
 const likeBtn = (id, pk, on) => `<button type="button" class="ig-like ${on ? "on" : ""}" data-a="igslike" data-id="${esc(id)}" data-pk="${esc(pk)}" aria-pressed="${on}" aria-label="Gefällt mir" title="Gefällt mir"><span class="ms">favorite</span></button>`;
@@ -2875,19 +2884,22 @@ async function storyLike(m, listId = S.id) {
   finally { st.likeBusy = false; }
 }
 async function storyView(id) {
-  let items;
-  try { items = (await api(`/chats/${encodeURIComponent(id)}/igstories/live`)).items || []; } catch (e) { return toast(`Storys: ${e.message}`); }
+  let items = IGS_LIVE.get(id);
+  if (items?.some((m) => m.story.expires && new Date(m.story.expires) <= new Date())) items = null;
+  if (items?.length) igsLive(id).catch(() => {});   // schon vorgeladen: sofort zeigen, im Hintergrund auffrischen
+  else try { items = await igsLive(id); } catch (e) { return toast(`Storys: ${e.message}`); }
   if (!items.length) { toast("Gerade keine Story online"); loadChats({ quiet: true }); return; }
   let i = Math.max(0, items.findIndex((m) => !IGS_SEEN.has(m.story.pk)));
   const IMG_MS = 5000;
   const d = document.createElement("div");
   d.className = "sview";
-  d.innerHTML = `<div class="sv-bars">${items.map(() => "<i><b></b></i>").join("")}</div>
+  d.innerHTML = `<button class="sv-nav l" data-sv="prev" aria-label="Vorherige Story"><span class="ms">chevron_left</span></button><div class="sv-frame"><div class="sv-bars">${items.map(() => "<i><b></b></i>").join("")}</div>
     <div class="sv-top"><span class="sv-who"><b></b><small></small></span><span class="sv-cf" hidden>Enge Freunde</span>
       <button class="icon-btn" data-sv="mute" aria-label="Ton"><span class="ms">volume_up</span></button><button class="icon-btn" data-sv="close" aria-label="Schließen"><span class="ms">close</span></button></div>
     <div class="sv-media"></div><p class="sv-cap" hidden></p>
     <button class="sv-tap l" data-sv="prev" aria-label="Zurück"></button><button class="sv-tap r" data-sv="next" aria-label="Weiter"></button>
-    <form class="sv-reply"><input maxlength="2000" enterkeyhint="send" autocomplete="off" placeholder="Antworten …"><button type="button" class="sv-like" data-sv="like" aria-label="Gefällt mir" title="Gefällt mir"><span class="ms">favorite</span></button><button type="submit" aria-label="Senden"><span class="ms">send</span></button></form>`;
+    <form class="sv-reply"><input maxlength="2000" enterkeyhint="send" autocomplete="off" placeholder="Antworten …"><button type="button" class="sv-like" data-sv="like" aria-label="Gefällt mir" title="Gefällt mir"><span class="ms">favorite</span></button><button type="submit" aria-label="Senden"><span class="ms">send</span></button></form></div>
+    <button class="sv-nav r" data-sv="next" aria-label="Nächste Story"><span class="ms">chevron_right</span></button>`;
   const bars = [...d.querySelectorAll(".sv-bars b")], media = d.querySelector(".sv-media"), inp = d.querySelector(".sv-reply input");
   let t0 = 0, done = 0, paused = false, raf = 0, vid = null, muted = false;
   const setBars = (p) => bars.forEach((b, n) => { b.style.width = `${n < i ? 100 : n > i ? 0 : Math.min(100, p * 100)}%`; });
@@ -2911,12 +2923,13 @@ async function storyView(id) {
     const cap = d.querySelector(".sv-cap"); cap.hidden = !st.caption; cap.textContent = st.caption || "";
     d.querySelector("[data-sv=mute]").hidden = f.kind !== "video";
     vid = null;
+    const got = (x) => mediaUrl(x);   // vom eigenen Server
     if (f.kind === "video") {
-      media.innerHTML = `<video playsinline autoplay ${f.poster ? `poster="${mediaUrl({ src: f.poster })}"` : ""} src="${mediaUrl(f)}"></video>`;
+      media.innerHTML = `<video playsinline autoplay preload="auto" ${f.poster ? `poster="${got({ src: f.poster, mime: "image/jpeg" })}"` : ""} src="${got(f)}"></video>`;
       vid = media.querySelector("video"); vid.muted = muted;
       vid.onended = () => next();
       vid.play().catch(() => { vid.muted = muted = true; syncMute(); vid.play().catch(() => {}); });
-    } else media.innerHTML = `<img alt="" src="${mediaUrl(f)}">`;
+    } else media.innerHTML = `<img alt="" src="${got(f)}">`;
     t0 = performance.now(); done = 0; paused = false;
     d.querySelector(".sv-reply").hidden = st.state !== "live";
     const lk = d.querySelector(".sv-like"); lk.dataset.pk = st.pk; lk.classList.toggle("on", !!st.liked); lk.setAttribute("aria-pressed", !!st.liked);
@@ -2937,6 +2950,7 @@ async function storyView(id) {
     if (fromHistory !== true) ovClosed();
     d.classList.add("out"); setTimeout(() => d.remove(), 180);
     drawList();
+    const hr = $(".chead .igring"), hc = cur(); if (hr && hc?.ig?.pks) hr.classList.toggle("seen", hc.ig.pks.every((pk) => IGS_SEEN.has(pk)));
   };
   let held = 0, hT = 0;
   d.addEventListener("pointerdown", (e) => { if (!e.target.closest(".sv-tap")) return; held = 0; hT = setTimeout(() => { held = 1; pause(true); }, 220); });
@@ -2945,6 +2959,7 @@ async function storyView(id) {
     const a = e.target.closest("[data-sv]")?.dataset.sv;
     if ((a === "next" || a === "prev") && held) { held = 0; return; }
     if (document.activeElement === inp && (a === "next" || a === "prev")) { inp.blur(); return; }
+    if (!a && e.target === d) return close();   // PC: Klick neben die Story schließt
     if (a === "close") close();
     else if (a === "next") next();
     else if (a === "prev") prev();
