@@ -3535,7 +3535,7 @@ function sendMode() {   // leeres Feld: Mikrofon (wie in Beeper), sonst Senden
   b.classList.toggle("mic", !txt); b.querySelector(".ms").textContent = txt ? "send" : "mic";
   b.setAttribute("aria-label", txt ? "Senden" : "Sprachnachricht aufnehmen");
   b.title = txt && !ownChat(S.id) ? "Senden – gedrückt halten für „Später senden“" : "";
-  const ai = $("#aiBtn"); if (ai) { ai.hidden = ownChat(S.id) || isKept(S.id); ai.title = ta.value.trim() ? "KI: umschreiben oder Antwort vorschlagen" : "KI: Antwort vorschlagen"; }
+  const ai = $("#aiBtn"); if (ai) { ai.hidden = isIda(S.id) || isKept(S.id); ai.title = ta.value.trim() ? "KI: umschreiben oder Antwort vorschlagen" : "KI: Antwort vorschlagen"; }
 }
 
 // ---------------- KI-Knopf: Nachricht umschreiben ----------------
