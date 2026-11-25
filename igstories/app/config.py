@@ -9,6 +9,7 @@ class Settings(BaseSettings):
 
     ig_username: str = ""          # Instagram-Login (Benutzername oder E-Mail) – nur in der .env des Stacks
     ig_password: str = ""
+    ig_sessionid: str = ""         # Ausweg, wenn der Passwort-Login scheitert: Cookie „sessionid“ aus dem Browser (instagram.com)
     ig_data: str = "/data"         # session.json (Sitzung + Gerät), igstories.db, media/
     ig_poll_min_s: int = 900       # Story-Leiste abrufen: zufällig zwischen min und max (wie jemand, der ab und zu die App öffnet)
     ig_poll_max_s: int = 1500

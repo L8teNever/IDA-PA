@@ -65,6 +65,22 @@ neue Storys nicht mehr als ungelesen.
 3. Verlangt Instagram beim ersten Login vom Server aus einen Bestätigungscode (Mail/SMS), zeigt die Chat-Info
    „Instagram will einen Bestätigungscode“ mit **Code eingeben**. Der Dienst wartet darauf 15 Minuten.
 
+### Wenn der Login scheitert („App veraltet“)
+
+Instagram lehnt den Passwort-Login über die inoffizielle Schnittstelle immer wieder ab, meist mit „Deine Version von Instagram
+ist veraltet“ (instagrapi, Fehler #2971). Oft steckt dahinter eigentlich ein falsches Passwort oder eine Kontobestätigung.
+Der Dienst versucht es dann **nicht** wieder, bis er neu gestartet wird, damit das Konto nicht durch viele Fehlversuche auffällt.
+
+Ausweg ohne Passwort-Login: die Sitzung aus dem Browser übernehmen.
+
+1. Am PC auf instagram.com anmelden.
+2. Entwicklertools öffnen (F12) → **Anwendung/Application** (Firefox: **Web-Speicher**) → **Cookies** → `https://www.instagram.com`.
+3. Den Wert von `sessionid` kopieren (beginnt mit Ziffern, enthält `%3A`).
+4. In die `.env`: `IG_SESSIONID=…` (Passwort darf stehen bleiben), dann `docker compose up -d igstories`.
+
+Die Sitzung merkt sich der Dienst in `/data/session.json`. Im Browser danach **nicht** auf „Abmelden“ klicken, das macht die
+Sitzung ungültig; den Tab einfach schließen.
+
 ## Grenzen
 
 - Ein Instagram-Konto, das inoffizielle Schnittstellen nutzt, kann Instagram jederzeit sperren oder zur Bestätigung zwingen.

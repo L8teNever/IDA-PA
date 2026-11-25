@@ -107,3 +107,35 @@ def test_api(monkeypatch, tmp_path):
         (tmp_path / "media" / "123.jpg").write_bytes(b"JPG")
         assert c.get("/api/v1/media/123/image").content == b"JPG"
         assert c.post("/api/v1/challenge", json={"code": "123456"}).status_code == 409
+
+
+def test_login_with_sessionid_and_halt_on_final_error(monkeypatch, tmp_path):
+    """IG_SESSIONID: kein Passwort-Login. „App veraltet“/falsches Passwort: keine weiteren Versuche bis zum Neustart."""
+    pytest.importorskip("instagrapi")
+    import instagrapi
+    from instagrapi.exceptions import BadPassword, ClientNeedsUpgradeError
+    from app.config import get_settings
+
+    calls = []
+
+    class FakeIG:
+        def __init__(self):
+            self.delay_range = None
+        def __getattr__(self, name):
+            return lambda *a, **k: calls.append(name)
+
+    monkeypatch.setattr(instagrapi, "Client", FakeIG)
+    monkeypatch.setattr(eng.Engine, "human_delay", staticmethod(lambda *a, **k: None))
+    monkeypatch.setenv("IG_USERNAME", "ich")
+    monkeypatch.setenv("IG_PASSWORD", "pw")
+    monkeypatch.setenv("IG_SESSIONID", "123%3Aabc")
+    get_settings.cache_clear()
+    e = eng.Engine()
+    assert e._login() and e.status == "ok"
+    assert "login_by_sessionid" in calls and "login" not in calls and "dump_settings" in calls
+
+    assert "IG_SESSIONID" in eng.Engine._final_login_error(ClientNeedsUpgradeError("veraltet"))
+    assert "Passwort falsch" in eng.Engine._final_login_error(BadPassword("nein"))
+    assert eng.Engine._final_login_error(RuntimeError("Netz weg")) == ""
+    e.halted = True
+    assert not e.poll_soon()

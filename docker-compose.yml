@@ -206,6 +206,7 @@ services:
     environment:
       IG_USERNAME: ${IG_USERNAME:-}
       IG_PASSWORD: ${IG_PASSWORD:-}
+      IG_SESSIONID: ${IG_SESSIONID:-}          # Ausweg, wenn der Passwort-Login scheitert: Cookie „sessionid“ aus dem Browser
       IG_POLL_MIN_S: ${IG_POLL_MIN_S:-900}     # Story-Leiste zufällig alle 15–25 Min. abrufen, nachts seltener
       IG_POLL_MAX_S: ${IG_POLL_MAX_S:-1500}
     volumes:

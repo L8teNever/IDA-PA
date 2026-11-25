@@ -32,6 +32,7 @@ class Engine:
         self.last_poll = 0.0
         self.next_poll = 0.0
         self.pause_until = 0.0
+        self.halted = False          # Login endgültig abgelehnt: keine Versuche mehr bis zum Neustart (neue Zugangsdaten)
         self._wake = threading.Event()
         self._code = threading.Event()
         self._code_val = ""
@@ -61,10 +62,12 @@ class Engine:
 
     def view(self) -> dict:
         s = get_settings()
-        return {"status": self.status, "error": self.error, "configured": bool(s.ig_username and s.ig_password),
+        return {"status": self.status, "error": self.error, "configured": bool((s.ig_username and s.ig_password) or s.ig_sessionid),
                 "last_poll": self.last_poll, "next_poll": self.next_poll, "pause_until": self.pause_until, "watch": len(self.watch())}
 
     def poll_soon(self) -> bool:
+        if self.halted:
+            return False
         if time.time() - self.last_poll < 120:   # nicht öfter als alle 2 Minuten von Hand
             return False
         self.next_poll = time.time() + random.uniform(3, 10)
@@ -117,8 +120,10 @@ class Engine:
         from instagrapi import Client
         from instagrapi.exceptions import LoginRequired
         s = get_settings()
-        if not (s.ig_username and s.ig_password):
-            self.status, self.error = "aus", "IG_USERNAME/IG_PASSWORD fehlen"
+        sid = s.ig_sessionid.strip()
+        has_pw = bool(s.ig_username and s.ig_password)
+        if not (has_pw or sid):
+            self.status, self.error = "aus", "IG_USERNAME/IG_PASSWORD (oder IG_SESSIONID) fehlen"
             return False
         self.status = "anmelden"
         sess = self.data / "session.json"
@@ -132,28 +137,49 @@ class Engine:
             cl.set_timezone_offset(int(datetime.now(ZoneInfo(s.ig_tz)).utcoffset().total_seconds()))
         except Exception:  # noqa: BLE001 – ältere instagrapi-Fassungen
             pass
+
+        def fresh() -> None:
+            # Mit Sitzungs-Cookie aus dem Browser kein Passwort-Login (der scheitert gerade oft mit „App veraltet“)
+            self.human_delay(2.5, 4.5)
+            if sid:
+                cl.login_by_sessionid(sid)
+            else:
+                cl.login(s.ig_username, s.ig_password)
+
         if sess.is_file():
             # Gemerkte Sitzung samt Gerät: kein neues Gerät für Instagram, meist gar kein Login-Aufruf
             cl.load_settings(sess)
-            cl.login(s.ig_username, s.ig_password)
             try:
+                if has_pw and not sid:
+                    cl.login(s.ig_username, s.ig_password)
                 self.human_delay(1.2, 2.5)
                 cl.get_timeline_feed()
             except LoginRequired:
                 old = cl.get_settings()
                 cl.set_settings({})
                 cl.set_uuids(old.get("uuids") or {})
-                self.human_delay(2.5, 4.5)
-                cl.login(s.ig_username, s.ig_password)
+                fresh()
         else:
-            self.human_delay(2.5, 4.5)
-            cl.login(s.ig_username, s.ig_password)
+            fresh()
         self.data.mkdir(parents=True, exist_ok=True)
         cl.dump_settings(sess)
         self.cl = cl
         self.status, self.error = "ok", ""
         log.info("Instagram angemeldet")
         return True
+
+    @staticmethod
+    def _final_login_error(e: Exception) -> str:
+        """Fehler, bei denen ein neuer Versuch mit denselben Zugangsdaten nichts bringt (und das Konto nur verdächtig macht)."""
+        from instagrapi import exceptions as ex
+        if isinstance(e, getattr(ex, "ClientNeedsUpgradeError", ())):
+            return ("Instagram lehnt den Passwort-Login ab („App veraltet“) – oft eigentlich falsches Passwort oder "
+                    "Kontobestätigung nötig. Ausweg: IG_SESSIONID aus dem Browser in die .env, dann igstories neu starten.")
+        if isinstance(e, (ex.BadPassword, ex.BadCredentials)):
+            return "Instagram: Benutzername oder Passwort falsch – in der .env korrigieren, dann igstories neu starten."
+        if isinstance(e, AssertionError) and "sessionid" in str(e).lower():
+            return "IG_SESSIONID ist ungültig (ganzen Wert des Cookies „sessionid“ kopieren), dann igstories neu starten."
+        return ""
 
     # ---------------- Eine Runde ----------------
     def _download(self, url: str, dest: Path) -> bool:
@@ -257,7 +283,7 @@ class Engine:
             self._wake.clear()
             if self._stop:
                 return
-            if time.time() < self.next_poll:
+            if self.halted or time.time() < self.next_poll:
                 continue
             if not self.watch():
                 db.expire_old()
@@ -283,6 +309,12 @@ class Engine:
                 self.next_poll = time.time() + random.uniform(3600, 5400)
                 log.warning("Instagram-Anmeldung: %s", e)
             except Exception as e:  # noqa: BLE001 – die Schleife darf nie sterben
+                if self.cl is None and (msg := self._final_login_error(e)):
+                    self.halted = True
+                    self.next_poll = time.time() + 365 * 86400   # nicht inf: /status liefert JSON
+                    self.status, self.error = "fehler", msg[:300]
+                    log.warning("Instagram-Login abgelehnt, keine weiteren Versuche bis zum Neustart: %s", e)
+                    continue
                 self.status, self.error = "fehler", str(e)[:300]
                 self.next_poll = time.time() + random.uniform(1200, 2400)
                 log.warning("Runde fehlgeschlagen: %s", e)
