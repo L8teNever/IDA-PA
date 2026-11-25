@@ -27,6 +27,7 @@ MAX_REPLY_S = 48 * 3600   # Obergrenze für sehr langsame Antworten / explizite 
 SYNC_STALE_S = 60         # Schutzfrist beim Hintergrund-Abgleich ohne neue Aktivität
 OVERVIEW_SYNC_TTL_S = 30  # Gesamt-Statistik während des Erstabgleichs höchstens so oft neu rechnen
 DISCOVER_TTL_S = 300      # Beeper-/v1/chats-Entdeckung für alle Chats höchstens alle 5 Min.
+STATS_SCHEMA_V = "3"      # Erhöhen = alle Statistik-Daten beim nächsten Start einmal komplett neu aufbauen
 
 _sync_sem = asyncio.Semaphore(2)
 _bg_sem = asyncio.Semaphore(1)
@@ -97,10 +98,14 @@ def _db():
         migrated = True
 
     ver = d.execute("SELECT v FROM chat_stats_meta WHERE k='schema_v'").fetchone()
-    if not ver or ver[0] != "2":
+    if not ver or ver[0] != STATS_SCHEMA_V:
         if not migrated:
+            # Einmaliger Komplett-Neuaufbau: alte Rohdaten, Abgleich-Stand und Ergebnisse verwerfen,
+            # damit nichts aus früheren Rechenständen falsche Werte liefert (kept_msgs bleibt unberührt).
+            d.execute("DELETE FROM chat_msgs")
+            d.execute("DELETE FROM chat_stats_sync")
             d.execute("DELETE FROM chat_stats_cache")
-        d.execute("INSERT OR REPLACE INTO chat_stats_meta (k, v) VALUES ('schema_v', '2')")
+        d.execute("INSERT OR REPLACE INTO chat_stats_meta (k, v) VALUES ('schema_v', ?)", (STATS_SCHEMA_V,))
     d.commit()
     _schema_db_id = id(d)
     return d
