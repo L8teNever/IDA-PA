@@ -1643,3 +1643,10 @@ html.vt-run .conv .float, html.vt-run .conv .composer .attach, html.vt-run .conv
 .ig-like.on, .sv-like.on { color: #ff3040; opacity: 1; }
 .ig-like.on .ms, .sv-like.on .ms { font-variation-settings: "FILL" 1; animation: pop .25s ease-out; }
 .sv-reply .sv-like .ms { font-size: 26px; }
+/* Antwort quer über den Chat auf die Nachricht direkt darüber: Bogen hoch und hinüber bis unter die zitierte Blase (linkReplies) */
+.rqrow.adj.x .rqline { bottom: 2px; border: 0; }
+.rqrow.adj.x { --rqc: color-mix(in srgb, var(--on-surface) 28%, transparent); }
+.rqrow.adj.x.them .rqline { left: 14px; right: auto; border-left: 2px solid var(--rqc); border-top: 2px solid var(--rqc); border-radius: 12px 0 0 0; }
+.rqrow.adj.x.them.grp .rqline { left: 48px; }
+.rqrow.adj.x.me .rqline { right: 14px; left: auto; border-right: 2px solid var(--rqc); border-top: 2px solid var(--rqc); border-radius: 0 12px 0 0; }
+.rqrow.adj.x.lost .rqline { display: none; }

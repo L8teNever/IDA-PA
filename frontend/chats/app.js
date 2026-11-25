@@ -2148,7 +2148,7 @@ function replyHead(m, net = null, adj = false) {   // net: im gemeinsamen Verlau
   const dn = net !== null ? ` data-net="${net}"` : "";
   const q = S.msgs.find((x) => x.id === m.reply_to);
   // Zitierte Nachricht steht direkt darüber: kein zweites Zitat, nur ein kurzer Bogen von ihr nach unten (wie in Beeper)
-  if (adj && q) return `<div class="rqrow adj ${q.mine ? "r" : "l"} ${m.mine ? "me" : "them"} ${cur()?.type === "group" && !q.mine ? "grp" : ""}"${dn} data-a="jump" data-id="${esc(m.reply_to)}" aria-label="Antwort auf die Nachricht darüber"><span class="rqline"></span></div>`;
+  if (adj && q) return `<div class="rqrow adj ${adj === "adjx" ? "x" : ""} ${q.mine ? "r" : "l"} ${m.mine ? "me" : "them"} ${cur()?.type === "group" && !q.mine ? "grp" : ""}"${dn} data-a="jump" data-id="${esc(m.reply_to)}" aria-label="Antwort auf die Nachricht darüber"><span class="rqline"></span></div>`;
   const f = q && !q.deleted && q.files[0];
   const th = !q?.text && f && !f.sticker && f.src && (f.kind === "image" || f.kind === "video")
     ? (f.kind === "image" || f.poster ? `<img class="rq-th" loading="lazy" alt="" src="${mediaUrl(f.kind === "image" ? f : { src: f.poster })}">`
@@ -2160,6 +2160,25 @@ function replyHead(m, net = null, adj = false) {   // net: im gemeinsamen Verlau
   const grp = cur()?.type === "group" && !m.mine;
   return `<div class="rqrow ${side} ${m.mine ? "me" : "them"} ${grp ? "grp" : ""}"${dn} data-a="jump" data-id="${esc(m.reply_to)}"><span class="rqline"></span><span class="rq-b">${what}</span></div>`;
 }
+// Antwort auf die Nachricht direkt darüber, aber von der anderen Seite: ein Bogen von der Antwort hoch und quer hinüber bis unter die
+// zitierte Blase (statt das Zitat nochmal als Pille zu zeigen, was wie eine doppelte Nachricht aussah). Breite und Höhe hängen
+// von der Blase ab und werden darum hier gemessen – mit offsetLeft/offsetTop, damit Auftritts-Animationen nicht stören.
+function linkReplies(box = $("#msgs")) {
+  if (!box) return;
+  const o = (el) => { let x = 0, y = 0; for (let e = el; e; e = e.offsetParent) { x += e.offsetLeft; y += e.offsetTop; } return { x, y }; };
+  for (const row of box.querySelectorAll(".rqrow.adj.x")) {
+    const line = row.querySelector(".rqline"), bs = document.getElementById(`m-${row.dataset.id}`)?.querySelectorAll(".bcol > .b");
+    const b = bs?.[bs.length - 1];
+    if (!line || !b) { row.classList.add("lost"); continue; }
+    row.classList.remove("lost");
+    const pb = o(b), pr = o(row), pl = o(line);
+    line.style.top = `${pb.y + b.offsetHeight + 3 - pr.y}px`;
+    line.style.width = `${Math.max(16, row.classList.contains("them") ? pb.x + 24 - pl.x : pl.x + line.offsetWidth - (pb.x + b.offsetWidth - 24))}px`;
+  }
+}
+let linkRaf = 0;
+const linkSoon = () => { cancelAnimationFrame(linkRaf); linkRaf = requestAnimationFrame(() => linkReplies()); };
+addEventListener("resize", linkSoon);
 function tmLine(m) {   // klein in der Blase: "bearbeitet", Häkchen – das Netzwerk zeigt die Farbe, die Uhrzeit kommt beim Wischen nach links
   const bits = m.edit_failed && !m.deleted ? '<span class="efl">nicht bearbeitet</span>' : m.edited && !m.deleted ? (m.prev?.length ? `<button class="edtog" data-a="edits" data-id="${esc(m.id)}">bearbeitet${S.openEdits?.has(m.id) ? " ▴" : " ▾"}</button>` : "bearbeitet") : "";
   const t = ticks(m), bk = isBm(m) ? `<span class="ms bmk" title="${esc(BM.get(bmKey(m))?.note || "Gemerkt")}">bookmark</span>` : "";
@@ -2403,7 +2422,7 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   const prog = m.pendingFile ? `<div class="prog"><i style="width:${Math.round((m.progress || 0) * 100)}%"></i></div>` : "";
   const mc = cur()?.merged, net = mc ? netKey((mc.find((x) => x.id === (m.chat || target())) || {}).network) : null;
   const rh = m.reply_to && !m.deleted && rmode !== "cont";
-  return `${name}${rh ? replyHead(m, net, rmode === "adj") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}${dupBadge(m)}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""} ${holdB(m, true)}"${m.abort ? ` style="--hd:-${holdT(m)}ms"` : ""}>${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, (visual && !split) || stkOnly(m))}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${editFail(m)}${seenBtn(m)}${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? fmtTime.format(new Date(m.at)) : ""}</span></div>`;
+  return `${name}${rh ? replyHead(m, net, rmode === "adj" || rmode === "adjx" ? rmode : "") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}${dupBadge(m)}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""} ${holdB(m, true)}"${m.abort ? ` style="--hd:-${holdT(m)}ms"` : ""}>${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, (visual && !split) || stkOnly(m))}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${editFail(m)}${seenBtn(m)}${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? fmtTime.format(new Date(m.at)) : ""}</span></div>`;
 }
 const NETS = [["ida", "ida"], ["untis", "untis"], ["snapchat", "snapchat"], ["instagram", "instagram"], ["whatsapp", "whatsapp"], ["signal", "signal"], ["telegram", "telegram"], ["discord", "discord"],
   ["messenger", "messenger"], ["facebook", "messenger"], ["gmessages", "gmessages"], ["google messages", "gmessages"], ["googlechat", "googlechat"], ["google chat", "googlechat"],
@@ -2461,7 +2480,7 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
     const p = L[i - 1];   // Name nur an der ersten Nachricht einer Folge vom selben Absender
     const lm = L.slice(i, j + 1).some((x) => x.id === lastMine);
     // Antworten: mehrere hintereinander auf dieselbe Nachricht zeigen das Zitat nur einmal; steht die zitierte direkt darüber, gar nicht
-    const rmode = !m.reply_to || m.deleted || !p || isSys(p) ? "" : p.reply_to === m.reply_to && !p.deleted && p.mine === m.mine && p.sender_id === m.sender_id ? "cont" : p.id === m.reply_to && p.mine === m.mine ? "adj" : "";   // Bogen nur auf derselben Seite – quer über den Chat sähe er wie ein verirrter Strich aus, dann lieber das Zitat
+    const rmode = !m.reply_to || m.deleted || !p || isSys(p) ? "" : p.reply_to === m.reply_to && !p.deleted && p.mine === m.mine && p.sender_id === m.sender_id ? "cont" : p.id === m.reply_to ? (p.mine === m.mine ? "adj" : "adjx") : "";   // adjx: Zitierte steht direkt darüber, aber auf der anderen Seite – Bogen quer hinüber (linkReplies)
     html += bubble(show, !n || isSys(n) || n.mine || n.sender_id !== m.sender_id || (n.at && dayKey(n.at) !== k), files, !p || isSys(p) || p.mine || p.sender_id !== m.sender_id || (p.at && dayKey(p.at) !== k), rmode);
     if (lm) html += seenRow(L.find((x) => x.id === lastMine));
     i = j;
@@ -2481,13 +2500,14 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
   if (cascade) { const c0 = cascade; setTimeout(() => { if (cascade === c0) { cascade = null; const o = $("#older"); if (o && olderObs) { olderObs.unobserve(o); olderObs.observe(o); } } }, CAS_N * CAS_STEP + 320); }
   $("#conv").dataset.net = cur()?.merged ? "" : netKey(cur()?.network);   // eigene Nachrichten in Netzwerkfarbe, eingehende mit Akzenten in Netzwerkfarbe
   paint();
+  linkReplies(box);
   if (keepTop) box.scrollTop = box.scrollHeight - prevH + prevTop;
   else if (stick) { atBottom = true; box.scrollTop = box.scrollHeight; requestAnimationFrame(pinEnd); }
   else box.scrollTop = prevTop;
   growth.disconnect(); growth.observe(box); for (const c of box.children) growth.observe(c);
   olderObs?.disconnect(); olderObs = null;
   if ($("#older")) { olderObs = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting) && !keepBusy()) loadMsgs({ older: true }); }, { root: box, rootMargin: "400px 0px 0px 0px" }); olderObs.observe($("#older")); }
-  if (!box.dataset.pin) { box.dataset.pin = 1; for (const ev of ["load", "loadedmetadata", "error"]) box.addEventListener(ev, pinEnd, true); }
+  if (!box.dataset.pin) { box.dataset.pin = 1; for (const ev of ["load", "loadedmetadata", "error"]) { box.addEventListener(ev, pinEnd, true); box.addEventListener(ev, linkSoon, true); } }
   ogFetch();
   codeBar();
 }
