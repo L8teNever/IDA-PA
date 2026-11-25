@@ -541,10 +541,10 @@ def test_snaps_still(client, monkeypatch):
         return msgs
     monkeypatch.setattr(api, "fetch_messages", fake_fetch)
     api._snap_cache.clear()
-    assert client.get(f"{API}/prefs").json() == {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_seen": "open", "snap_open": True, "mail_ok": False}
+    assert client.get(f"{API}/prefs").json() == {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_seen": "open", "snap_open": True, "mail_ok": False, "auto_keep": False}
     assert [c["id"] for c in client.get(f"{API}/chats").json()["items"]] == ["1", "2"] and not calls   # aus: wie Beeper
-    assert client.put(f"{API}/prefs", json={"snaps_quiet": True}).json() == {"snaps_quiet": True, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_seen": "open"}
-    assert client.put(f"{API}/prefs", json={"snap_join": False}).json() == {"snaps_quiet": True, "snap_join": False, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_seen": "open"}
+    assert client.put(f"{API}/prefs", json={"snaps_quiet": True}).json() == {"snaps_quiet": True, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_seen": "open", "auto_keep": False}
+    assert client.put(f"{API}/prefs", json={"snap_join": False}).json() == {"snaps_quiet": True, "snap_join": False, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_seen": "open", "auto_keep": False}
     client.put(f"{API}/prefs", json={"snap_join": True})
     items = client.get(f"{API}/chats").json()["items"]
     assert [c["id"] for c in items] == ["2", "1"]   # der Snap schiebt den Chat nicht mehr nach oben
@@ -960,14 +960,19 @@ def test_snap_wird_gesichert_und_bleibt(client, monkeypatch):
 def test_sticker_favorites(client, fake):
     # Sticker aus einer Nachricht merken: Datei wird geholt und gesichert, doppelt gibt es ihn nicht
     r = client.post(f"{API}/stickers", json={"src": "mxc://x/img", "mime": "image/png"})
-    assert r.status_code == 200
+    assert r.status_code == 200 and r.json()["already"] is False
     sid = r.json()["id"]
-    assert client.post(f"{API}/stickers", json={"src": "mxc://x/img", "mime": "image/png"}).json()["id"] == sid
+    dup = client.post(f"{API}/stickers", json={"src": "mxc://x/img", "mime": "image/png"})
+    assert dup.json()["id"] == sid and dup.json()["already"] is True
+    # Gleicher Sticker unter anderer Quelle wird per SHA-256 als bereits favorisiert erkannt
+    chk = client.get(f"{API}/stickers/check", params={"src": "mxc://x/other", "mime": "image/png"})
+    assert chk.status_code == 200 and chk.json() == {"id": sid, "favorite": True}
     items = client.get(f"{API}/stickers").json()["items"]
     assert [x["id"] for x in items] == [sid] and items[0]["src"] == "mxc://x/img"
     f = client.get(f"{API}/stickers/{sid}")
     assert f.status_code == 200 and f.headers["content-type"].startswith("image/") and f.content
     assert client.post(f"{API}/stickers", json={"src": "javascript:alert(1)"}).status_code == 400
+    assert client.get(f"{API}/stickers/check", params={"src": "javascript:alert(1)"}).status_code == 400
     assert client.get(f"{API}/stickers/../../etc").status_code == 404
     # als Sticker senden (nicht als Foto)
     fake.rest.clear()
@@ -977,6 +982,7 @@ def test_sticker_favorites(client, fake):
     assert send[2]["attachment"]["type"] == "sticker"
     # entfernen
     assert client.delete(f"{API}/stickers/{sid}").status_code == 200
+    assert client.get(f"{API}/stickers/check", params={"src": "mxc://x/other", "mime": "image/png"}).json() == {"id": sid, "favorite": False}
     assert client.get(f"{API}/stickers").json()["items"] == []
     assert client.get(f"{API}/stickers/{sid}").status_code == 404
 
@@ -1255,4 +1261,80 @@ def test_tote_zusammenfuehrungen_pruefen_und_ersetzen(client, monkeypatch):
     client.put(f"{API}/chats/g3_surv/vis", json={"mode": ""})
     push.set_autoread("g1_new", "")
     push.unmute("g1_new")
+
+
+def test_eigene_namen_und_zusammenfuehrung(client):
+    from app import bus, stats, store
+
+    assert client.get(f"{API}/names").json() == {"names": {}}
+    assert client.put(f"{API}/chats/bad id/name", json={"name": "Test"}).status_code == 400
+
+    q = bus.subscribe()
+    try:
+        r = client.put(f"{API}/chats/c1/name", json={"name": "  Yoda   Privat  "})
+        assert r.status_code == 200
+        assert r.json() == {"ok": True, "id": "c1", "name": "Yoda Privat", "merged": False, "names": {"c1": "Yoda Privat"}}
+        assert client.get(f"{API}/names").json() == {"names": {"c1": "Yoda Privat"}}
+        assert client.get(f"{API}/org").json() == {"chats": [], "nets": {}, "labels": []}
+        assert q.get_nowait() == {"type": "names"}
+        assert stats._meta_map()["c1"]["title"] == "Yoda Privat"
+
+        # Zusammenführen erbt den eigenen Namen des Mitglieds in merge_meta.name
+        store.merge([{"id": "c1", "title": "yoda8470", "network": "discord"}, {"id": "c2", "title": "yoda8470", "network": "whatsapp"}])
+        assert store.metas()["c1"]["name"] == "Yoda Privat"
+
+        # Umbenennen auf der Gruppe aktualisiert merge_meta.name und sendet type="merges"
+        r2 = client.put(f"{API}/chats/c1/name", json={"name": "Leon"})
+        assert r2.status_code == 200 and r2.json() == {"ok": True, "id": "c1", "name": "Leon", "merged": True}
+        assert store.metas()["c1"]["name"] == "Leon"
+        assert q.get_nowait() == {"type": "merges"}
+
+        # Zurücksetzen auf Originalname
+        r3 = client.put(f"{API}/chats/c1/name", json={"name": ""})
+        assert r3.status_code == 200 and r3.json()["name"] == ""
+        assert store.metas()["c1"]["name"] == ""
+        assert q.get_nowait() == {"type": "merges"}
+    finally:
+        bus.unsubscribe(q)
+        store.split("c1")
+        client.put(f"{API}/chats/c1/name", json={"name": ""})
+        assert client.get(f"{API}/names").json() == {"names": {}}
+
+
+def test_gelesen_abgleich_ueber_geraete(client, fake, monkeypatch):
+    from app import api, bus
+
+    monkeypatch.setattr(api, "_read_hold", {})
+    q = bus.subscribe()
+    try:
+        # Beeper meldet Chat "2" mit 4 ungelesenen Nachrichten (letzte Aktivität aus fake)
+        items_before = client.get(f"{API}/chats").json()["items"]
+        c2 = next(c for c in items_before if c["id"] == "2")
+        assert c2["unread"] == 4
+
+        # Handy markiert Chat "2" als gelesen -> Event sofort auf bus, _read_hold hält /chats auf 0, auch wenn Beeper noch 4 liefert
+        r = client.post(f"{API}/chats/2/read", json={"at": c2["at"]})
+        assert r.status_code == 200
+        ev = q.get_nowait()
+        assert ev["type"] == "read" and ev["id"] == "2" and "2" in ev["ids"] and ev["at"] == c2["at"]
+
+        items_after = client.get(f"{API}/chats").json()["items"]
+        assert next(c for c in items_after if c["id"] == "2")["unread"] == 0
+        # Auch apply_read_hold auf /pins hält ungelesen auf 0
+        assert api.apply_read_hold([{"id": "2", "at": c2["at"], "unread": 4}])[0]["unread"] == 0
+
+        # Neuere Nachricht (at > hold_at) löst den Read-Hold automatisch wieder
+        assert api.apply_read_hold([{"id": "2", "at": "2099-01-01T00:00:00Z", "unread": 1}])[0]["unread"] == 1
+
+        # Als ungelesen markieren räumt den Hold wieder weg und sendet type="unread"
+        api._read_hold["2"] = (c2["at"], 1e18, False)
+        r_un = client.post(f"{API}/chats/2/unread", json={})
+        assert r_un.status_code == 200
+        ev_un = q.get_nowait()
+        assert ev_un["type"] == "unread" and ev_un["id"] == "2" and "2" not in api._read_hold
+    finally:
+        bus.unsubscribe(q)
+        api._read_hold.clear()
+        api._pins = api._chats_cache = None
+
 

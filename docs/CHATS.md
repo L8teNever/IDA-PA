@@ -346,10 +346,10 @@ beim Scrollen stehen. Ohne View Transitions im Browser oder bei „Bewegung redu
 ## Sticker und Sticker-Favoriten
 
 - Beeper markiert Sticker (`isSticker`, meist WebP). Die App zeigt sie ohne Blase, höchstens 160 px groß, wie WhatsApp.
-- Sticker lange drücken (am PC Rechtsklick) → **Zu Sticker-Favoriten**. Der Dienst holt die Datei einmal und sichert sie in `chats.db` (Tabelle `stickers`, Volume `chats-data`). Gleiche Datei = gleiche ID (SHA-256), doppelt gibt es also nichts. Bei einem Favoriten steht dort **Aus Sticker-Favoriten**.
+- Sticker lange drücken (am PC Rechtsklick) → **Zu Sticker-Favoriten**. Der Dienst holt die Datei einmal und sichert sie in `chats.db` (Tabelle `stickers`, Volume `chats-data`). Gleiche Datei = gleiche ID (SHA-256), doppelt gibt es also nichts. Bei einem Favoriten steht dort **Aus Sticker-Favoriten** mit Hinweis **Favorit** (auch wenn derselbe Sticker aus einer anderen Nachricht/Quelle kommt, erkannt per SHA-256).
 - In der Vollbild-Ansicht (Sticker oder Foto antippen) gibt es unten ein Herz: **Zu Sticker-Favoriten** bzw. **Aus Sticker-Favoriten**. So lassen sich auch normale Fotos als Sticker merken (bis 2 MB).
 - Plus-Menü → **Sticker** zeigt alle Favoriten. Antippen sendet den Sticker mit 3 Sekunden Rückgängig (Upload mit `sticker=true` → Beeper-Typ `sticker`). Über **Bearbeiten**, langes Drücken oder Rechtsklick lassen sich Favoriten entfernen.
-- API: `GET/POST /stickers`, `GET/DELETE /stickers/{id}`. Bei Ida und WebUntis gibt es das nicht.
+- API: `GET/POST /stickers`, `GET /stickers/check`, `GET/DELETE /stickers/{id}`. Bei Ida und WebUntis gibt es das nicht.
 
 ## Chat „Ida“
 
@@ -417,12 +417,15 @@ Beeper bleibt unberührt – außer beim Archivieren. Benachrichtigungen ändert
 - **Suchergebnisse** merkt sich die Seite für die Sitzung, der Dienst 30 s (nur Suchen, die normale Liste ist immer frisch).
 - Nachrichten pro Chat, Profilbilder und die nächste ältere Seite waren schon zwischengespeichert bzw. vorab geladen.
 
+## Eigene Namen
+
+Jeder Chat (einzeln, Gruppe, gesichert oder zusammengeführt – außer IDA) kann einen eigenen Namen bekommen: in Kontakt-/Gruppeninfo über das Stift-Symbol neben dem Namen oder im Menü (lange drücken / Rechtsklick) über „Namen ändern“ (`renameSheet()`). Leer lassen stellt den Originalnamen von Beeper wieder her; die Suche findet immer sowohl den eigenen als auch den Originalnamen.
+
+- **Schnittstellen & Speicherung:** `GET /api/v1/names` → `{names}`, `PUT /api/v1/chats/{id}/name` `{name}` (max. 100 Zeichen). Bei Einzel-/Gruppenchats in `chats.db` (Tabelle `chat_names`, Live-Signal `type: "names"`), bei zusammengeführten Chats in `merge_meta.name` (Live-Signal `type: "merges"`). Beim Zusammenführen übernimmt die Gruppe einen vorhandenen eigenen Namen des ersten Mitglieds.
+
 ## Gelesen markieren
 
-„Als gelesen markieren“ merkt sich die Zeit der letzten Nachricht und zeigt den Chat sofort gelesen. Das bleibt so, bis Beeper
-selbst 0 meldet (dauert ein paar Sekunden, bei Snapchat länger) oder eine neue Nachricht kommt. Früher wurde der Merker nach der
-Antwort des Dienstes gelöscht; lieferte Beeper kurz danach noch die alte Zahl, sprang der Chat zurück auf ungelesen. Leiste und
-Trennlinie „… ungelesen“ blenden sanft aus.
+„Als gelesen markieren“ merkt sich die Zeit der letzten Nachricht und zeigt den Chat sofort gelesen. Gleichzeitig schickt der Server ein Live-Signal (`type: "read"`, bei „Als ungelesen markieren“ `type: "unread"`) an alle offenen Geräte und hält den Chat serverseitig bis zu 120 s auf `0` ungelesen (`_read_hold`), bis Beeper Desktop nachgezogen hat oder eine neuere Nachricht ankommt (auch für angepinnte Chats unter `/pins`). Wird in Beeper oder einer Messenger-App auf dem Handy gelesen, erkennt der Live-Abgleich auch angepinnte Chats außerhalb der ersten 40 Chats sowie gelesene Snaps und synchronisiert offene Fenster sofort. Leiste und Trennlinie „… ungelesen“ blenden sanft aus.
 
 ### Automatisch als gelesen
 
@@ -447,6 +450,13 @@ etwas Neues kommt).
   (ohne Anmeldung, eigene Adresse `…/video/<Nachricht>`, Zurück schließt). Oben rechts öffnet es in deren App.
 - Links öffnen immer in einem neuen Tab bzw. in der Android-App außerhalb (siehe `docs/CHATS-ANDROID.md`).
 
+## Instagram-Storys im Chat
+
+Chat-Info eines Instagram-Chats → **Instagram-Storys**: Neue Storys der Person erscheinen im Chat, als hätte sie das Bild oder Video geschickt.
+Darüber steht „📖 Story von …“, bei Enge Freunden in Grün. Gelöschte und abgelaufene Storys bleiben mit Hinweis stehen. Der Modus ist pro
+Person einstellbar, auch für jeden Instagram-Chat in einer Zusammenführung: Aus (Standard), Still, Als neu oder Neu mit Push.
+Den Kontakt zu Instagram hält der Dienst `igstories` (`IGSTORIES_URL`), Details in [IGSTORIES.md](IGSTORIES.md).
+
 ## Ältere Nachrichten
 
 Oben im Chat steht statt „Ältere laden“ ein sich drehendes Zeichen; kommt man oben an, lädt die nächste Seite von selbst (meist
@@ -467,19 +477,19 @@ für den Fortschritt → `GET /api/v1/export/{id}/file`, eine Stunde abrufbar, n
 
 ## Chat-Statistiken und Antwortzeit
 
-- **Pro Nachricht (Halte-Menü → Info):** `msgTiming()` zeigt in der Nachrichteninfo zusätzlich die Antwortzeit direkt an der Nachricht –
-  wie lange du bzw. die andere Person auf die vorige Nachricht geantwortet hat und wie schnell danach eine Antwort kam (bei zusammengeführten
-  Chats auch app-übergreifend, inkl. App-Hinweis).
+- **Automatisch für alle Chats (in Rust, `chats/rust/` + `chats/app/stats_rs.py`):** Statistiken laufen automatisch für alle Chats – einschließlich Snapchat-Chats und gesicherter Chats (`kept:`), ausgenommen nur `ida` und WebUntis (`untis:*`).
+- **Keine Snaps in der Statistik:** Snaps (ungeöffnete/abgelaufene `IMAGE`/`VIDEO` ohne Text, `SNAP-…`-Dateien, `NOTICE`-Hinweise sowie View-Once-Snaps aus `snapdb`) werden komplett herausgefiltert – sie zählen weder als Nachrichten noch lösen sie eine Neuberechnung aus; echte Snapchat-Textnachrichten und Sprachnachrichten zählen dagegen ganz normal mit.
+- **Pro Nachricht (Halte-Menü → Info):** `msgTiming()` zeigt in der Nachrichteninfo zusätzlich die Antwortzeit direkt an der Nachricht (für Snaps ausgeblendet) – wie lange du bzw. die andere Person auf die vorige echte Nachricht geantwortet hat und wie schnell danach eine Antwort kam (bei zusammengeführten Chats auch app-übergreifend, inkl. App-Hinweis).
 - **Profil-/Info-Seite (Karte „Statistiken“, `chats/app/stats.py`):**
-  - **Nachrichtenanteil:** prozentualer Anteil und Anzahl aller Nachrichten (Du vs. Kontakt/Andere) mit Balken.
-  - **Durchschnittliche Antwortzeit:** Durchschnitt (`Ø`), Median und Anzahl erfasster Antworten für beide Seiten. Gezählt wird pro
-    Gesprächszug (Wechsel der schreibenden Person innerhalb eines laufenden Gesprächs bis 6 Stunden Pause, alternativ explizite Zitate bis
-    48 Stunden; bei sehr langsamen Chats Fallback bis 48 Stunden).
+  - **Nachrichtenanteil:** prozentualer Anteil und Anzahl aller echten Nachrichten (Du vs. Kontakt/Andere) mit Balken.
+  - **Durchschnittliche Antwortzeit:** Durchschnitt (`Ø`), Median und Anzahl erfasster Antworten für beide Seiten. Gezählt wird pro Gesprächszug (Wechsel der schreibenden Person innerhalb eines laufenden Gesprächs bis 6 Stunden Pause, alternativ explizite Zitate bis 48 Stunden; bei sehr langsamen Chats Fallback bis 48 Stunden).
   - **Gesprächsanfänge:** wie oft du bzw. die Gegenseite nach mindestens 6 Stunden Funkstille ein Gespräch neu begonnen hat (plus erste Nachricht).
-  - **Zusammengeführte Chats:** kombiniert alle Teil-Chats zeitlich in einem gemeinsamen Verlauf und zeigt zusätzlich eine Aufteilung pro App (`by_chat`).
-- **Auf dem Server gespeichert (`chats.db`, Tabellen `chat_msgs`, `chat_stats_sync`):** Jedes normale Laden von Nachrichten schreibt
-  leichtgewichtige Metadaten (Zeit, Absender, Antwort-Bezug) pro einzelnem Teil-Chat mit (`stats.record_messages`). Beim Öffnen der
-  Info-Seite liefert `GET /api/v1/chats/{id}/stats?sync=1` sofort den gespeicherten Stand und lädt fehlende ältere Seiten bei Bedarf
-  im Hintergrund nach (`POST /api/v1/chats/{id}/stats/sync` stößt einen kompletten Abgleich manuell an). Gesicherte Chats (`kept:`)
-  werten ihre gespeicherten Nachrichten aus; Ida und WebUntis zeigen keine Statistiken.
+  - **Zusammengeführte Chats:** kombiniert alle Teil-Chats zeitlich in einem gemeinsamen Verlauf und zeigt zusätzlich eine Aufteilung pro App (`by_chat`) inklusive durchschnittlicher Antwortzeit pro App (`reply_mine`, `reply_other`).
+- **Gesamt-Statistiken in den Einstellungen (`GET /api/v1/stats/overview`):** Aggregiert die vorberechneten Chat-Blobs in Rust über alle Chats (Nachrichtenanteil, Antwortzeiten, Gesprächsstarts, Netzwerk-Verteilung) und zeigt die Liste aller erfassten Chats.
+- **Einmalig erfasst, Cache & Aktualisierung nur bei echter Aktivität (`chats.db`):**
+  - Jeder Chat wird einmalig vollständig erfasst (inkl. sanftem Hintergrund-Abgleich nach Serverstart über `stats.startup_loop()` / `auto_schedule`) und sein Ergebnis samt komprimiertem Roh-Blob (`raw`) in `chat_stats_cache` gespeichert. Erneutes Öffnen der Info-Seite oder der Einstellungen liest direkt aus dem Cache, ohne Beeper erneut abzufragen oder neu zu rechnen.
+  - Erst wenn eine echte Nachricht gesendet oder empfangen wird (oder manuell auf `↻` getippt wird), wird der Chat wieder aktualisiert – und zwar erst beim nächsten Öffnen (Info-Seite oder Gesamt-Statistik), nicht sofort im Hintergrund.
+  - **Gemeinsames Nachladen (`chats/app/history.py`):** Sicherung und Statistik nutzen dieselbe Seiten-Logik (`sync_pages`: erst Neues bis zur Überlappung, dann ab gemerktem Cursor zurück; ist der Cursor ungültig, geht es dort weiter, wo der erste Schritt aufhörte) sowie dieselbe Snap-Erkennung (`is_shaped_snap`) und Zeitumrechnung (`ts`).
+  - **Server bleibt flüssig:** Laden aus `chats.db` und Rechnen in Rust laufen in einem eigenen Thread (`asyncio.to_thread`). Während des Erstabgleichs gilt die Gesamt-Statistik 30 s (`OVERVIEW_SYNC_TTL_S`), die Oberfläche fragt dann alle 10 s nach (Info-Seite alle 4 s). Der Live-Abgleich plant die ganze Startseite nur alle 60 s ein (`SCHEDULE_ALL_S`) und holt angepinnte Chats ohne Änderung höchstens alle 20 s frisch (`PIN_RECHECK_S`).
+  - Sind Chats bereits gesichert (`kept_msgs`, manuell oder über `auto_keep`), lesen die Statistiken direkt daraus statt Verläufe doppelt zu speichern oder doppelt abzurufen. Andernfalls nutzt der Dienst `chat_msgs` / `chat_stats_sync`. `POST /api/v1/chats/{id}/stats/sync` stößt einen Abgleich manuell an.
 

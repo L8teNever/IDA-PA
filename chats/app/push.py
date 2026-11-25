@@ -156,7 +156,8 @@ def set_net_autoread(net: str, mode: str) -> None:
 # snap_join: Snapchat-Videostücke desselben Absenders zeigt die Oberfläche als ein Video
 # mail_codes: neue Mails nach Bestätigungscodes durchsuchen und sie auf der Startseite zeigen (mailcodes.py)
 # stt_local: Sprachnachrichten lokal mit Whisper in Text umwandeln (aus = Beeper), stt_auto: neue Sprachnachrichten von selbst umwandeln (aus = erst beim Antippen)
-PREFS = {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False}
+# auto_keep: aktive Chats automatisch sichern (keep.py) – Statistiken nutzen diese Sicherung direkt ohne doppeltes Speichern
+PREFS = {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "auto_keep": False}
 # snap_seen: wann ein Snap in Snapchat als geöffnet gilt – "open" beim Öffnen des Chats, "button" nur über den Knopf am Snap
 # stt_cf: Cloudflare-Modell fürs Umwandeln (z. B. @cf/openai/whisper-large-v3-turbo); leer = nicht Cloudflare. Gesetzt geht es vor stt_local.
 STR_PREFS = {"stt_cf": "", "snap_seen": "open"}
@@ -444,6 +445,7 @@ class Prefs(BaseModel):
     stt_local: bool | None = None
     stt_auto: bool | None = None
     mail_codes: bool | None = None
+    auto_keep: bool | None = None
     stt_cf: str | None = Field(default=None, max_length=80, pattern=r"^(@cf/[\w./-]+)?$")
     snap_seen: str | None = Field(default=None, pattern=r"^(open|button)$")
 

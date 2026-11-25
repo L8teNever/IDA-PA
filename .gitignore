@@ -19,3 +19,7 @@ legacy/node-app/.gitignore.old
 # old prototype (stays local, not part of the repo)
 legacy/
 skills/
+# rust build artifacts (chats/rust)
+chats/rust/target/
+chats/rust/libida_stats.so
+chats/rust/ida_stats_worker

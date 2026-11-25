@@ -183,9 +183,18 @@ def sticker(sid: str) -> tuple[bytes, str] | None:
     return (bytes(r[0]), r[1]) if r else None
 
 
-def add_sticker(data: bytes, ct: str, src: str = "") -> str:
+def sticker_id(data: bytes) -> str:
     import hashlib
-    sid = hashlib.sha256(data).hexdigest()[:32]
+    return hashlib.sha256(data).hexdigest()[:32]
+
+
+def has_sticker(sid: str) -> bool:
+    with _lock:
+        return bool(_stickers().execute("SELECT 1 FROM stickers WHERE id=?", (sid,)).fetchone())
+
+
+def add_sticker(data: bytes, ct: str, src: str = "") -> str:
+    sid = sticker_id(data)
     with _lock:
         _stickers().execute("INSERT INTO stickers (id, data, ct, src, at) VALUES (?,?,?,?,?) ON CONFLICT (id) DO UPDATE SET at=excluded.at",
                             (sid, data, ct, src, time.time()))
@@ -197,6 +206,36 @@ def del_sticker(sid: str) -> None:
     with _lock:
         _stickers().execute("DELETE FROM stickers WHERE id=?", (sid,))
         db().commit()
+
+
+# ---------------- Eigene Namen pro Chat (nur in IDA Chats; Beeper bleibt unberührt) ----------------
+def _names() -> sqlite3.Connection:
+    d = db()
+    d.execute("CREATE TABLE IF NOT EXISTS chat_names (chat TEXT PRIMARY KEY, name TEXT NOT NULL)")
+    return d
+
+
+def chat_names() -> dict[str, str]:
+    with _lock:
+        return {c: n for c, n in _names().execute("SELECT chat, name FROM chat_names") if n}
+
+
+def chat_name(chat: str) -> str:
+    with _lock:
+        r = _names().execute("SELECT name FROM chat_names WHERE chat=?", (chat,)).fetchone()
+    return r[0] if r and r[0] else ""
+
+
+def set_chat_name(chat: str, name: str) -> str:
+    val = re.sub(r"\s+", " ", name or "").strip()[:100]
+    with _lock:
+        d = _names()
+        if val:
+            d.execute("INSERT OR REPLACE INTO chat_names (chat, name) VALUES (?, ?)", (chat, val))
+        else:
+            d.execute("DELETE FROM chat_names WHERE chat=?", (chat,))
+        d.commit()
+    return val
 
 
 # ---------------- Zusammengeführte Chats (nur in IDA Chats; Beeper bleibt unberührt) ----------------
@@ -245,6 +284,7 @@ def merge(chats: list[dict]) -> str:
     """Chats (und ihre bisherigen Gruppen) zu einer Gruppe zusammenlegen. Die Gruppe heißt nach dem ersten Chat."""
     with _lock:
         d = _merges()
+        _names()
         members: list[dict] = []
         for c in chats:
             g = d.execute("SELECT grp FROM merges WHERE chat=?", (c["id"],)).fetchone()
@@ -260,6 +300,12 @@ def merge(chats: list[dict]) -> str:
         if grp not in olds and olds:   # Einstellungen einer bisherigen Gruppe mitnehmen
             old = sorted(olds)[0]
             d.execute("INSERT OR REPLACE INTO merge_meta (grp, name, avatar, send) SELECT ?, name, avatar, send FROM merge_meta WHERE grp=?", (grp, old))
+        cur_name = d.execute("SELECT name FROM merge_meta WHERE grp=?", (grp,)).fetchone()
+        if not (cur_name and cur_name[0]):
+            cnames = dict(d.execute(f"SELECT chat, name FROM chat_names WHERE chat IN ({','.join('?' * len(members))})", [m["id"] for m in members]).fetchall())
+            inherited = next((cnames[m["id"]] for m in members if cnames.get(m["id"])), "")
+            if inherited:
+                d.execute("INSERT INTO merge_meta (grp, name) VALUES (?, ?) ON CONFLICT (grp) DO UPDATE SET name=excluded.name WHERE merge_meta.name=''", (grp, inherited))
         d.executemany("INSERT INTO merges (chat, grp, title, network, pos) VALUES (?,?,?,?,?) ON CONFLICT (chat) DO UPDATE SET "
                       "grp=excluded.grp, title=excluded.title, network=excluded.network, pos=excluded.pos",
                       [(m["id"], grp, m.get("title") or "", m.get("network") or "", i) for i, m in enumerate(members)])
@@ -322,11 +368,11 @@ def split(grp: str, chat: str | None = None) -> str | None:
 
 
 def _migrate_chat(d: sqlite3.Connection, old: str, new: str) -> None:
-    """Einstellungen eines Chats (Startseite, Auto-Read, Stumm, Listen) auf seinen Nachfolger übertragen."""
+    """Einstellungen eines Chats (Startseite, Auto-Read, Stumm, Eigener Name, Listen) auf seinen Nachfolger übertragen."""
     if not old or not new or old == new:
         return
     tables = {r[0] for r in d.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    for tbl, cols in (("chat_vis", ("mode",)), ("autoread", ("mode",)), ("mutes", ("until",))):
+    for tbl, cols in (("chat_vis", ("mode",)), ("autoread", ("mode",)), ("mutes", ("until",)), ("chat_names", ("name",))):
         if tbl in tables:
             row = d.execute(f"SELECT {', '.join(cols)} FROM {tbl} WHERE chat=?", (old,)).fetchone()
             if row:

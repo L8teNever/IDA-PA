@@ -1,5 +1,5 @@
 # Tests (IDA: SQLite + PostgreSQL, Kalender/Wiki: SQLite, Code), dann Images bauen und nach GHCR pushen
-# (ghcr.io/<owner>/<repo>:latest, ida-kalender:latest, ida-wiki:latest, ida-code:latest, ida-dashboard:latest, ida-tasks:latest, ida-html:latest, ida-docs:latest, ida-launcher:latest, ida-google-stack:latest, ida-mail:latest, ida-chats:latest, ida-korrektur:latest, ida-whisper:latest, ida-piper:latest, ida-health:latest).
+# (ghcr.io/<owner>/<repo>:latest, ida-kalender:latest, ida-wiki:latest, ida-code:latest, ida-dashboard:latest, ida-tasks:latest, ida-html:latest, ida-docs:latest, ida-launcher:latest, ida-google-stack:latest, ida-mail:latest, ida-chats:latest, ida-korrektur:latest, ida-whisper:latest, ida-igstories:latest, ida-piper:latest, ida-health:latest).
 name: Test & Docker-Image
 
 on:
@@ -200,6 +200,10 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12", cache: pip, cache-dependency-path: chats/requirements*.txt }
       - run: pip install -r requirements-dev.txt
+      - name: Rust-Engine testen & bauen
+        run: |
+          cargo test --manifest-path rust/Cargo.toml
+          cargo build --release --lib --manifest-path rust/Cargo.toml
       - name: pytest
         run: python -m pytest
 
@@ -225,6 +229,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12", cache: pip, cache-dependency-path: whisper/requirements*.txt }
+      - run: pip install -r requirements-dev.txt
+      - name: pytest
+        run: python -m pytest
+
+  igstories-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: igstories
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: igstories/requirements*.txt }
       - run: pip install -r requirements-dev.txt
       - name: pytest
         run: python -m pytest
@@ -256,7 +273,7 @@ jobs:
         run: python -m pytest
 
   image:
-    needs: [test, kalender-test, kalender-frontend-test, wiki-test, code-test, dashboard-test, tasks-test, docs-test, google-test, launcher-test, mail-test, chats-test, korrektur-test, whisper-test, piper-test, health-test]
+    needs: [test, kalender-test, kalender-frontend-test, wiki-test, code-test, dashboard-test, tasks-test, docs-test, google-test, launcher-test, mail-test, chats-test, korrektur-test, whisper-test, igstories-test, piper-test, health-test]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     strategy:
@@ -276,6 +293,7 @@ jobs:
           - { name: chats, dockerfile: chats/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-chats" }
           - { name: korrektur, dockerfile: korrektur/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-korrektur" }
           - { name: whisper, dockerfile: whisper/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-whisper" }
+          - { name: igstories, dockerfile: igstories/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-igstories" }
           - { name: piper, dockerfile: piper/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-piper" }
           - { name: health, dockerfile: health/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-health" }
     steps:

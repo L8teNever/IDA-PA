@@ -13,8 +13,8 @@ def test_sichern_lesen_loeschen(client, monkeypatch):
                 "attachments": [{"type": "img", "srcURL": "mxc://x/bild", "mimeType": "image/jpeg", "fileName": "b.jpg"}]})
     async def meta(cid):
         return {"title": "Anna", "accountID": "signal", "type": "single"}
-    async def all_msgs(cid, since, job):
-        return list(reversed(raw))
+    async def fetch(cid, cursor, direction, with_snaps=True):
+        return {"items": list(reversed(raw)), "hasMore": False, "oldestCursor": ""}
     async def about(cid):
         return {"chats": [{"id": cid, "title": "Anna", "people": []}]}
     async def media(src, mime):
@@ -22,7 +22,7 @@ def test_sichern_lesen_loeschen(client, monkeypatch):
     async def info(cid):
         return {"img": ""}
     monkeypatch.setattr(export, "chat_meta", meta)
-    monkeypatch.setattr(export, "all_messages", all_msgs)
+    monkeypatch.setattr(api, "fetch_messages", fetch)
     monkeypatch.setattr(api, "about", about)
     monkeypatch.setattr(api, "fetch_media", media)
     monkeypatch.setattr(api, "chat_info", info)

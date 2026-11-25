@@ -1,0 +1,14 @@
+[package]
+name = "ida_stats"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "ida_stats"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

@@ -6,11 +6,13 @@ import asyncio
 import logging
 import re
 
-from . import api, bus, mailcodes, push, store
+from . import api, bus, keep, mailcodes, push, stats, store
 from .api import archive
 from .config import get_settings
 
 log = logging.getLogger("chats.live")
+SCHEDULE_ALL_S = 60.0   # so oft plant der Abgleich die ganze Startseite für Statistik/Sicherung ein
+PIN_RECHECK_S = 20.0    # so oft holt er angepinnte Chats ohne sonstige Änderung frisch (gelesen auf einem anderen Gerät)
 
 
 async def remember(ids: list[str]) -> None:
@@ -22,6 +24,14 @@ async def remember(ids: list[str]) -> None:
             log.debug("Merken %s: %s", i, e)
 
 
+def _real(c: dict) -> int:
+    return max(0, int(c.get("unread") or 0) - int(c.get("stories") or 0))
+
+
+def _rb(before: tuple) -> int:
+    return before[3] if len(before) > 3 else before[1]
+
+
 async def check(state: dict) -> None:
     # Dieselbe erste Seite, die die App bekommt (Beeper-Sammelchats aufgeteilt, Snaps still) – gebaut und gleich für die App gemerkt
     items = (await api.build_first_page())["items"]
@@ -29,37 +39,93 @@ async def check(state: dict) -> None:
         mailcodes.from_chats(items)   # Bestätigungscodes aus Chats merken, auch wenn die App zu ist
     except Exception as e:  # noqa: BLE001
         log.warning("Codes aus Chats: %s", e)
-    sig = {c["id"]: (c["at"], c["unread"]) for c in items}
+    # 4. Wert: ungelesen ohne Instagram-Storys – Storys melden sich selbst (igstories.announce), je nach Modus mit oder ohne Push
+    sig = {c["id"]: (c["at"], c["unread"], c.get("snaps", 0), _real(c)) for c in items}
     old = state.get("sig")
     state["sig"] = sig
-    if get_settings().archive_poll_s > 0 and not (state.get("job") and not state["job"].done()):
-        changed = [c["id"] for c in items if old is None or old.get(c["id"], ("",))[0] != c["at"]]
-        if changed:
-            state["job"] = asyncio.create_task(remember(changed))
+    changed_items = [c for c in items if old is None or old.get(c["id"], ("",))[0] != c["at"]]
+    changed = [c["id"] for c in changed_items]
+    if old is not None:
+        quiet_sc = push.snaps_quiet()
+        for c in changed_items:
+            cid = c["id"]
+            if "snapchat" not in (c.get("network") or "").lower() or quiet_sc:
+                stats.on_chat_activity(cid, c.get("at") or "")
+    to_remember = changed if get_settings().archive_poll_s > 0 else []
+    if to_remember and not (state.get("job") and not state["job"].done()):
+        state["job"] = asyncio.create_task(remember(to_remember))
+    if get_settings().archive_poll_s > 0:
+        # Die ganze Startseite nur alle SCHEDULE_ALL_S einplanen, sonst nur Geänderte (spart Tabellen-Scans alle paar Sekunden)
+        now = asyncio.get_running_loop().time()
+        if old is None or now - state.get("sched_at", 0.0) >= SCHEDULE_ALL_S:
+            state["sched_at"] = now
+            top = [c["id"] for c in items]
+        else:
+            top = []
+        if top or changed:
+            keep.auto_schedule(changed if old is not None else [], top)
+            stats.auto_schedule(top or changed)
     if old is None:
+        state.pop("pin_sig", None)
         return
     fresh: list[dict] = []
     gone: list[str] = []
+    any_changed = False
     ar, ar_nets = push.autoreads(), push.net_autoreads()
+    metas = store.metas()
+    names = store.chat_names()
     for c in items:
         before = old.get(c["id"])
         if before != sig[c["id"]]:
-            more_unread = c["unread"] > (before[1] if before else 0)
+            any_changed = True
+            more_unread = _real(c) > (_rb(before) if before else 0)
+            grp = store.group_of(c["id"])
+            title = (metas.get(grp, {}).get("name") if grp else "") or names.get(c["id"]) or c["title"]
             if more_unread and push.autoread_of(c["id"], ar, c.get("network", ""), ar_nets) == "always":   # sofort gelesen: keine Meldung, in Beeper gelesen
                 try:
                     await api.beeper_read(c['id'])
                     api.list_dirty()
                     c["unread"] = 0
-                    sig[c["id"]] = (c["at"], 0)
-                    bus.publish({"type": "chat", "id": c["id"], "title": c["title"], "new": False, "unread": 0, "at": c["at"]})
+                    sig[c["id"]] = (c["at"], 0, c.get("snaps", 0), 0)
+                    bus.publish({"type": "chat", "id": c["id"], "title": title, "new": False, "unread": 0, "at": c["at"], "snaps": c.get("snaps", 0)})
                     continue
                 except Exception as e:  # noqa: BLE001
                     log.warning("Automatisch gelesen %s: %s", c["id"], e)
-            bus.publish({"type": "chat", "id": c["id"], "title": c["title"], "new": more_unread, "unread": c["unread"], "at": c["at"]})
+            bus.publish({"type": "chat", "id": c["id"], "title": title, "new": more_unread, "unread": c["unread"], "at": c["at"], "snaps": c.get("snaps", 0)})
             if more_unread:
                 fresh.append(c)
             elif before and before[1] > 0 and c["unread"] == 0:
                 gone.append(c["id"])
+    if any_changed:
+        api._pins = None
+    if bus.count():
+        # Angepinnte Chats außerhalb der Top 40: bei Änderungen sofort, sonst höchstens alle PIN_RECHECK_S frisch von Beeper
+        now = asyncio.get_running_loop().time()
+        if any_changed or now - state.get("pin_at", 0.0) >= PIN_RECHECK_S:
+            state["pin_at"] = now
+            api._pins = None
+        try:
+            pin_items = await api.pinned()
+        except Exception:  # noqa: BLE001
+            pin_items = []
+        pin_sig = {c["id"]: (c["at"], c["unread"], c.get("snaps", 0), _real(c)) for c in pin_items if c.get("id") and c["id"] not in sig}
+        old_pin = state.get("pin_sig")
+        state["pin_sig"] = pin_sig
+        if old_pin is not None:
+            for c in pin_items:
+                cid = c.get("id")
+                if not cid or cid in sig:
+                    continue
+                before = old_pin.get(cid)
+                if before != pin_sig.get(cid):
+                    more_unread = _real(c) > (_rb(before) if before else 0)
+                    grp = store.group_of(cid)
+                    title = (metas.get(grp, {}).get("name") if grp else "") or names.get(cid) or c["title"]
+                    bus.publish({"type": "chat", "id": cid, "title": title, "new": more_unread, "unread": c["unread"], "at": c["at"], "snaps": c.get("snaps", 0)})
+                    if before and before[1] > 0 and c["unread"] == 0:
+                        gone.append(cid)
+    else:
+        state.pop("pin_sig", None)
     # Gelesen (hier, in Beeper oder auf einem anderen Gerät): Meldung am Handy wegnehmen – bei zusammengeführten Chats erst,
     # wenn keiner der Gruppe mehr Ungelesenes hat
     for i in gone:
@@ -103,6 +169,7 @@ async def notify(chats: list[dict]) -> None:
     except Exception:  # noqa: BLE001 – ohne Vorschau trotzdem melden
         prev = {}
     metas = store.metas()
+    names = store.chat_names()
     for c in chats:
         p = prev.get(c["id"]) if isinstance(prev.get(c["id"]), dict) else {}
         if not p and c.get("beeper_merged"):   # Chat hinter einem Beeper-Sammelchat: steht nicht in der REST-Liste
@@ -112,7 +179,7 @@ async def notify(chats: list[dict]) -> None:
         if p.get("isSender"):
             continue
         grp = store.group_of(c["id"])
-        title = (metas.get(grp, {}).get("name") if grp else "") or c["title"]
+        title = (metas.get(grp, {}).get("name") if grp else "") or names.get(c["id"]) or c["title"]
         who = (p.get("senderName") or "").strip() if c.get("type") == "group" else ""
         body = _what(p) if p else ("Neue Nachricht" if c["unread"] <= 1 else f"{c['unread']} neue Nachrichten")
         push.new_note(grp or c["id"])

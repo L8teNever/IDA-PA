@@ -8,7 +8,7 @@ const COLORS = ["rot", "orange", "gelb", "salbei", "gruen", "tuerkis", "blau", "
 let AUTOREAD = new Map();   // automatisch gelesen: ID → "open" (beim Öffnen), "always" (sofort, ohne Öffnen) oder "off" (trotz App-Regel aus)
 let ARNET = {};             // dasselbe pro App (z. B. gmessages = SMS): Netzwerk → "open" oder "always"
 let NEXT_ONLY = null;   // openDm: Filter, der beim nächsten Öffnen dieses Chats gilt
-let PREFS = { snaps_quiet: false, snap_join: true, stt_local: false, stt_auto: false, stt_cf: "", snap_seen: "open", snap_open: false, mail_codes: false, mail_ok: false };   // Einstellungen für alle Geräte (im Dienst gespeichert)
+let PREFS = { snaps_quiet: false, snap_join: true, stt_local: false, stt_auto: false, stt_cf: "", snap_seen: "open", snap_open: false, mail_codes: false, mail_ok: false, auto_keep: false };   // Einstellungen für alle Geräte (im Dienst gespeichert)
 let MUTES = new Map();   // stummgeschaltete Chats: ID → bis (ms, 0 = bis du es aufhebst)
 // Privat-Modus (Einstellungen pro Gerät, siehe pvApply weiter unten) – früh, weil Liste und Verlauf schon beim Start pvReapply() rufen
 const PV_KEY = "chats-privacy";
@@ -326,7 +326,7 @@ async function markRead(c, snaps = false) {   // snaps: Knopf „Als gesehen mar
   mem.forEach(markSeen); markSeen(c); saveSeen(); refreshReadBar(); drawList();
   c.marking = true;
   try {
-    await api(`/chats/${encodeURIComponent(id)}/read`, { method: "POST", body: JSON.stringify(snaps ? { snaps: true } : {}) });
+    await api(`/chats/${encodeURIComponent(id)}/read`, { method: "POST", body: JSON.stringify({ snaps: !!snaps, at: c.at || "" }) });
     if (isUntis(id)) loadUntis(); if (isIda(id)) loadIda();
   } catch (e) {
     unSeen(c); refreshReadBar(); drawList(); toast(`Als gelesen markieren ging nicht: ${e.message}`);
@@ -459,13 +459,32 @@ function suggSheet(sg, picked = null, nameVal = "") {
   });
   document.body.append(d);
 }
+let NAMES = (() => { try { return JSON.parse(localStorage.getItem("chats-names") || "{}"); } catch { return {}; } })();
+const nameOf = (id) => NAMES[id] || "";
+const withName = (c) => {
+  if (!c) return c;
+  const orig = c.orig_title ?? c.title ?? "";
+  const custom = !c.merged ? nameOf(c.id) || (isKept(c.id) ? nameOf(c.id.slice(5)) : "") : "";
+  return custom ? { ...c, orig_title: orig, title: custom } : c.orig_title !== undefined ? c : { ...c, orig_title: orig };
+};
+function refreshTitles() {
+  drawList(); redrawInfo();
+  if (S.id && $(".chead")) { $(".chead").outerHTML = head(); toChip(); }
+}
+async function loadNames() {
+  try {
+    NAMES = (await api("/names")).names || {};
+    try { localStorage.setItem("chats-names", JSON.stringify(NAMES)); } catch {}
+    refreshTitles();
+  } catch { /* letzter Stand bleibt */ }
+}
 async function loadMerges() {
   try {
     MERGES = (await api("/merges")).items;
     DEAD = null;
     STATS.clear();
     try { localStorage.setItem("chats-merges", JSON.stringify(MERGES)); } catch {}
-    drawList();
+    refreshTitles();
   } catch { /* letzter Stand bleibt */ }
 }
 let DEAD = null;   // null = noch nicht geprüft, sonst [{grp, group_name, old, best, candidates, already}]
@@ -683,7 +702,7 @@ const keptOf = (id) => KEPT.find((k) => k.id === id || k.orig === id);
 const keptRows = () => KEPT.filter((k) => k.gone);
 const ownChat = (id) => isIda(id) || isUntis(id) || isKept(id);   // nicht aus Beeper: nur Text, keine Reaktionen/Anhänge/Bearbeiten
 const extraRows = () => [...(IDA ? [IDA] : []), ...UNTIS.items, ...keptRows()];   // eigene Chats neben denen aus Beeper
-const known = (id) => isIda(id) ? IDA : isUntis(id) ? untisChat(id) : isKept(id) ? keptOf(id) || { id, title: "Gesicherter Chat", network: "", type: "single", kept: true, unread: 0, av: id } : S.chats.find((x) => x.id === id) || PINS.find((x) => x.id === id) || DIR.get(id) || orgStub(id);
+const known = (id) => withName(isIda(id) ? IDA : isUntis(id) ? untisChat(id) : isKept(id) ? keptOf(id) || { id, title: "Gesicherter Chat", network: "", type: "single", kept: true, unread: 0, av: id } : S.chats.find((x) => x.id === id) || PINS.find((x) => x.id === id) || DIR.get(id) || orgStub(id));
 
 // ---------------- Verzeichnis: jeder Chat, der einmal geladen war (Name, Netzwerk), im Browser gemerkt ----------------
 // Damit findet die Suche Leute sofort beim Tippen (Beepers Antwort kommt danach dazu), und Chats, die nicht mehr in der
@@ -716,11 +735,11 @@ function localFind(q) {
   const words = norm(q).split(/\s+/).filter(Boolean); if (!words.length) return [];
   const hit = (t) => { const h = norm(t); return words.every((w) => h.includes(w)); };
   const ids = new Set();
-  for (const g of MERGES) if (hit(`${g.name || ""} ${g.chats.map((c) => c.title).join(" ")}`)) g.chats.forEach((c) => ids.add(c.id));
-  for (const c of [...DIR.values(), ...S.chats]) if (hit(`${c.title} ${netName(c.network)}`)) ids.add(c.id);
-  return [...ids].map((id) => S.chats.find((x) => x.id === id) || DIR.get(id)).filter(Boolean).sort((a, b) => (b.at || "").localeCompare(a.at || "")).slice(0, 60);
+  for (const g of MERGES) if (hit(`${g.name || ""} ${g.chats.map((c) => `${c.title} ${nameOf(c.id)}`).join(" ")}`)) g.chats.forEach((c) => ids.add(c.id));
+  for (const c of [...DIR.values(), ...S.chats]) if (hit(`${c.title} ${nameOf(c.id)} ${netName(c.network)}`)) ids.add(c.id);
+  return [...ids].map((id) => S.chats.find((x) => x.id === id) || DIR.get(id)).filter(Boolean).map(withName).sort((a, b) => (b.at || "").localeCompare(a.at || "")).slice(0, 60);
 }
-const dupKey = (c) => `${norm(c.title || "").replace(/[\u2066-\u2069\s]/g, "")}|${String(c.network || "").toLowerCase().split("|")[0].split(".")[0]}`;
+const dupKey = (c) => `${norm(c.orig_title || c.title || "").replace(/[\u2066-\u2069\s]/g, "")}|${String(c.network || "").toLowerCase().split("|")[0].split(".")[0]}`;
 // Tote Chats: Was das Gerät sich gemerkt hat, Beeper aber nicht mehr kennt (gelöscht, Konto neu verbunden), fliegt aus dem
 // Verzeichnis – sonst steht es bei der Suche doppelt da und lässt sich nicht öffnen. Pro Chat höchstens einmal je Sitzung gefragt.
 const ALIVE = new Set();
@@ -778,22 +797,23 @@ function shown(c) {
 }
 function grpRow(g) {   // Gruppe als eine Zeile: Titel vom ersten Chat, neueste Zeit, Ungelesene zusammengezählt
   const live = g.chats.map((m) => ({ ...m, ...(known(m.id) || {}) })), head = live[0];
+  const orig = head.orig_title || head.title || g.chats[0].title;
   const av = g.avatar && g.chats.some((x) => x.id === g.avatar) ? g.avatar : g.id;
-  return { ...head, id: g.id, av, title: g.name || head.title || g.chats[0].title, at: live.map((c) => c.at || "").sort().at(-1), unread: live.reduce((a, c) => a + (left(c) ? c.unread : 0), 0),
+  return { ...head, id: g.id, av, orig_title: orig, title: g.name || orig, at: live.map((c) => c.at || "").sort().at(-1), unread: live.reduce((a, c) => a + (left(c) ? c.unread : 0), 0),
     network: [...new Set(live.map((c) => c.network).filter(Boolean))].join(" + "), last: live.map((c) => c.last).filter(Boolean).sort((a, b) => (a.at || "").localeCompare(b.at || "")).at(-1) || null, type: live.length && live.every((c) => c.type === "group") ? "group" : "single", merged: live };
 }
 function collapse(list) {   // Mitglieder einer Gruppe verschwinden hinter der Gruppenzeile (an der Stelle des neuesten Mitglieds)
   const done = new Set(), out = [];
   for (const c of list) {
     const g = grpOf(c.id);
-    if (!g) { out.push(c); continue; }
+    if (!g) { out.push(withName(c)); continue; }
     if (done.has(g.id)) continue;
     done.add(g.id); out.push(grpRow(g));
   }
   return out;
 }
 async function doMerge(a, list) {
-  const one = (c) => (c.merged ? c.merged : [c]).map((x) => ({ id: x.id, title: clean(x.title || ""), network: x.network || "" }));
+  const one = (c) => (c.merged ? c.merged : [c]).map((x) => ({ id: x.id, title: clean(x.orig_title || x.title || ""), network: x.network || "" }));
   const all = [...one(a), ...list.flatMap(one)].filter((x, i, l) => l.findIndex((y) => y.id === x.id) === i);
   if (all.length > 10) return toast("Höchstens 10 Chats zusammenführen");
   try {
@@ -827,16 +847,59 @@ function unMergeOne(c) {
   const g = grpOf(c.id); if (!g) return;
   sheetPick(g.chats.map((x) => [x.id, "link_off", `${netName(x.network)} herausnehmen`, clean(x.title || "")]), null, (id) => unMerge(g, id));
 }
+// Eigenen Namen vergeben (für jeden Chat – einzeln, Gruppe, gesichert oder zusammengeführt; leer = Originalname)
+function renameSheet(c) {
+  if (!c || isIda(c.id)) return;
+  closeMenu();
+  const g = grpOf(c.id);
+  const id = g ? g.id : c.id;
+  const orig = clean(c.orig_title || (g ? g.chats[0]?.title : "") || c.title || "Chat");
+  const curName = g ? (g.name || "") : (nameOf(id) || (isKept(id) ? nameOf(id.slice(5)) : ""));
+  const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
+  d.innerHTML = `<div class="ctx-back"></div><div class="sheet fwd gset"><div class="fwd-top"><b>Namen ändern</b><button class="icon-btn" data-x="close" aria-label="Schließen"><span class="ms">close</span></button></div>
+    <div class="fwd-list">
+      <div class="gset-h">Eigener Name</div>
+      <label class="search"><span class="ms">edit</span><input id="cname" maxlength="100" placeholder="${esc(orig)}" value="${esc(curName)}" autocomplete="off"></label>
+      <p class="ihint">Originalname: ${esc(orig)} · Leer lassen für Originalname.</p>
+    </div>
+    <button class="btn fwd-go">Speichern</button></div>`;
+  const inp = d.querySelector("#cname");
+  const save = async () => {
+    const name = inp.value.trim();
+    closeMenu();
+    try {
+      const r = await api(`/chats/${encodeURIComponent(id)}/name`, { method: "PUT", body: JSON.stringify({ name }) });
+      STATS.delete(id); STATS.delete(c.id); STATS_OVERVIEW = null;
+      if (r.merged) {
+        await loadMerges();
+      } else {
+        if (r.names) NAMES = r.names;
+        else if (name) NAMES[id] = name;
+        else delete NAMES[id];
+        try { localStorage.setItem("chats-names", JSON.stringify(NAMES)); } catch {}
+        refreshTitles();
+      }
+      toast(name ? "Name gespeichert" : "Originalname wiederhergestellt");
+    } catch (err) { toast(`Speichern ging nicht: ${err.message}`); }
+  };
+  d.addEventListener("click", (e) => {
+    if (e.target.closest("[data-x=close]") || e.target.classList.contains("ctx-back")) return closeMenu();
+    if (e.target.closest(".fwd-go")) return save();
+  });
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } });
+  document.body.append(d);
+  requestAnimationFrame(() => { inp.focus(); inp.select(); });
+}
 // Einstellungen einer Gruppe: eigener Name, von welchem Chat das Profilbild kommt, über welchen standardmäßig gesendet wird
 function groupSettings(c) {
   const g = grpOf(c.id); if (!g) return;
   closeMenu();
   const d = document.createElement("div"), mem = grpRow(g).merged, av = g.avatar || g.id;
-  const label = (x) => `${esc(clean(x.title))}<small>${esc(netName(x.network))}</small>`;
+  const label = (x) => `${esc(clean(x.orig_title || x.title))}<small>${esc(netName(x.network))}</small>`;
   d.className = "ctx"; d.id = "ctx";
   d.innerHTML = `<div class="ctx-back"></div><div class="sheet fwd gset"><div class="fwd-top"><b>Zusammengeführter Chat</b><button class="icon-btn" data-x="close" aria-label="Schließen"><span class="ms">close</span></button></div>
     <div class="fwd-list">
-      <div class="gset-h">Name</div><label class="search"><span class="ms">edit</span><input id="gname" maxlength="100" placeholder="${esc(clean(mem[0].title))}" value="${esc(g.name || "")}" autocomplete="off"></label>
+      <div class="gset-h">Name</div><label class="search"><span class="ms">edit</span><input id="gname" maxlength="100" placeholder="${esc(clean(mem[0].orig_title || mem[0].title))}" value="${esc(g.name || "")}" autocomplete="off"></label>
       <div class="gset-h">Profilbild</div>${mem.map((x) => `<button class="fwd-row ${x.id === av ? "on" : ""}" data-av="${esc(x.id)}">${netAv(x)}<span class="fwd-t">${label(x)}</span>${tick(x.id === av)}</button>`).join("")}
       <div class="gset-h">Standardmäßig senden über</div>
       <button class="fwd-row ${g.send ? "" : "on"}" data-send=""><span class="av"><span class="ms">auto_mode</span></span><span class="fwd-t">Automatisch<small>Chat der letzten Nachricht</small></span>${tick(!g.send)}</button>
@@ -863,17 +926,72 @@ function groupSettings(c) {
 }
 // ---------------- Info-Seite: Tipp auf den Chat-Kopf (wie "Kontaktinfo" bei WhatsApp) ----------------
 const ABOUT = new Map();   // pro Chat kurz gemerkt, damit die Seite beim zweiten Öffnen sofort da ist
+const IGS = new Map();   // Chat-Info: Instagram-Chats hinter dem Chat mit ihrem Story-Modus (igstories.py)
+const IGS_MODES = [["off", "block", "Aus", "Keine Storys im Chat"], ["still", "do_not_disturb_on", "Still", "Storys erscheinen im Chat, ohne als neu zu zählen"],
+  ["neu", "mark_chat_unread", "Als neu", "Chat wird ungelesen, ohne Benachrichtigung aufs Handy"], ["push", "notifications_active", "Neu mit Push", "Ungelesen und Benachrichtigung aufs Handy"]];
+const IGS_TEXT = Object.fromEntries(IGS_MODES.map(([k, , t]) => [k, t]));
+const igsMaybe = (c) => !!c && !ownChat(c.id) && c.type !== "group" && (c.merged ? c.merged.some((x) => netKey(x.network) === "instagram") : netKey(c.network) === "instagram");
+async function loadIgs(c) {
+  if (!igsMaybe(c)) return;
+  try { IGS.set(c.id, await api(`/chats/${encodeURIComponent(c.id)}/igstories`)); } catch (e) { IGS.set(c.id, { items: [], error: e.message }); }
+  redrawInfo();
+}
+const IGS_STATUS = { ok: "", aus: "Nicht eingerichtet (IG_USERNAME/IG_PASSWORD im Stack)", anmelden: "Meldet sich bei Instagram an …", pause: "Instagram bremst gerade – Pause",
+  fehler: "Fehler", "bestätigung nötig": "Instagram will einen Bestätigungscode", "nicht erreichbar": "Dienst igstories nicht erreichbar" };
+function igsCard(c) {
+  const d = IGS.get(c.id);
+  if (!d?.items?.length) return "";
+  const st = d.status || {}, warn = st.status && st.status !== "ok" && d.items.some((x) => x.mode !== "off");
+  const row = (x) => `<button class="irow" data-i="igs" data-chat="${esc(x.chat)}"><span class="ms">auto_stories</span><span class="it"><b>${d.items.length > 1 ? `@${esc(x.username)}` : "Storys im Chat"}</b><small>${esc(IGS_TEXT[x.mode] || "Aus")}${d.items.length > 1 ? "" : ` · @${esc(x.username)}`}</small></span></button>`;
+  return `<div class="icard"><small>Instagram-Storys</small>${d.items.map(row).join("")}
+    ${warn ? `<p class="ihint igs-warn"><span class="ms">warning</span>${esc(IGS_STATUS[st.status] || st.status)}${st.error && st.status !== "aus" ? ` – ${esc(st.error)}` : ""}</p>` : ""}
+    ${st.status === "bestätigung nötig" ? `<button class="irow" data-i="igs-code"><span class="ms">pin</span><span class="it"><b>Code eingeben</b><small>Kam per Mail oder SMS von Instagram</small></span></button>` : ""}
+    <p class="ihint">Neue Storys erscheinen hier im Chat, als hätte die Person sie geschickt – nur in IDA Chats. Die Person sieht nicht, dass du sie angeschaut hast.</p></div>`;
+}
+async function setIgs(c, sub, mode) {
+  const d = IGS.get(c.id), x = d?.items?.find((y) => y.chat === sub), was = x?.mode;
+  if (x) x.mode = mode;
+  redrawInfo();
+  try {
+    await api(`/chats/${encodeURIComponent(c.id)}/igstories`, { method: "PUT", body: JSON.stringify({ chat: sub, mode }) });
+    toast(mode === "off" ? "Storys aus" : `Storys: ${IGS_TEXT[mode]}`);
+    loadMsgs({ quiet: true });
+  } catch (e) { if (x) x.mode = was; redrawInfo(); toast(`Ging nicht: ${e.message}`); }
+}
+async function igsCode() {
+  const code = (prompt("Bestätigungscode von Instagram (Mail/SMS):") || "").replace(/\D/g, "");
+  if (!code) return;
+  try { await api("/igstories/challenge", { method: "POST", body: JSON.stringify({ code }) }); toast("Code gesendet"); setTimeout(() => loadIgs(cur()), 4000); }
+  catch (e) { toast(`Ging nicht: ${e.message}`); }
+}
 const STATS = new Map();   // Chat-Statistiken vom Server (Antwortzeiten, Anteil, Gesprächsanfänge)
+let STATS_OVERVIEW = null;   // Gesamt-Statistiken über alle Chats (für Einstellungen)
 let statsTimer = 0;
+const statsSupported = (c) => !!c && !isIda(c.id) && !isUntis(c.id);
+let statsOvTimer = 0;
+async function loadStatsOverview(force = false) {
+  clearTimeout(statsOvTimer);
+  if (force) { STATS_OVERVIEW = null; redrawSett(); }
+  try {
+    STATS_OVERVIEW = await api(force ? "/stats/overview?sync=1" : "/stats/overview");
+    redrawSett();
+    if (STATS_OVERVIEW.syncing && $("#sett")) statsOvTimer = setTimeout(() => { if ($("#sett")) loadStatsOverview(); }, 10000);
+  } catch (e) {
+    if (!STATS_OVERVIEW) { STATS_OVERVIEW = { error: e.message }; redrawSett(); }
+    else if (force) toast(`Statistiken gingen nicht: ${e.message}`);
+  }
+}
 async function loadStats(c, force = false) {
-  if (!c || ownChat(c.id)) return;
+  if (!statsSupported(c)) return;
   const hit = STATS.get(c.id);
-  if (!force && hit && hit.at === (c.at || "") && hit.d?.sync?.complete && Date.now() - hit.t < 60000) return;
+  if (!force && hit && hit.at === (c.at || "") && hit.d?.sync?.complete) return;
   if (force && hit?.d) { hit.d = { ...hit.d, sync: { ...(hit.d.sync || {}), syncing: true, error: "" } }; redrawInfo(); }
   try {
-    const d = await api(force ? `/chats/${encodeURIComponent(c.id)}/stats/sync` : `/chats/${encodeURIComponent(c.id)}/stats?sync=1`, force ? { method: "POST" } : {});
+    const atQ = c.at ? `&at=${encodeURIComponent(c.at)}` : "";
+    const d = await api(force ? `/chats/${encodeURIComponent(c.id)}/stats/sync` : `/chats/${encodeURIComponent(c.id)}/stats?sync=1${atQ}`, force ? { method: "POST" } : {});
     STATS.set(c.id, { t: Date.now(), at: c.at || "", d });
     redrawInfo();
+    if (!d?.sync?.syncing && d?.total && !isKept(c.id) && !keptOf(c.id) && PREFS.auto_keep) loadKept();
     scheduleStatsPoll(c.id, d);
   } catch (e) {
     if (!hit) { STATS.set(c.id, { t: Date.now(), at: c.at || "", d: { error: e.message } }); redrawInfo(); }
@@ -890,9 +1008,10 @@ function scheduleStatsPoll(id, d) {
       const prev = STATS.get(id);
       STATS.set(id, { t: Date.now(), at: prev?.at ?? (cur()?.at || ""), d: next });
       redrawInfo();
+      if (!next?.sync?.syncing && PREFS.auto_keep) loadKept();
       scheduleStatsPoll(id, next);
     } catch { /* beim nächsten Öffnen erneut */ }
-  }, 1500);
+  }, 4000);   // während des Abgleichs rechnet jede Abfrage den Verlauf neu – nicht zu oft
 }
 // Die Info-Seite hat eine eigene Adresse (…/chat/<id>/info): die Zurück-Taste am Handy schließt sie.
 // Gruppeninfo → Mitglied antippen: den Einzelchat mit ihm öffnen (gleiche App wie die Gruppe). Steckt er in einem zusammengeführten
@@ -929,31 +1048,34 @@ async function openInfo() {
   draw(hit?.d || null);
   loadBmFull(c);
   loadStats(c);
+  loadIgs(c);
   if (hit && Date.now() - hit.t < 60000) return;
   try { const d = await api(`/chats/${encodeURIComponent(c.id)}/about`); ABOUT.set(c.id, { t: Date.now(), d }); draw(d); }
   catch (e) { if (!hit) draw({ error: e.message }); }
 }
 function statsCard(c, st) {
-  if (ownChat(c.id)) return "";
+  if (!statsSupported(c)) return "";
+  if (st?.supported === false) return "";
   if (!st) return `<div class="icard istat"><div class="ich"><small>Statistiken</small><small class="ist-sync"><span class="ms spin">progress_activity</span>Lädt …</small></div></div>`;
-  if (st.supported === false) return "";
-  if (st.error) return `<div class="icard istat"><div class="ich"><small>Statistiken</small><button class="icon-btn ist-ref" data-i="stats-sync" title="Erneut laden" aria-label="Aktualisieren"><span class="ms">refresh</span></button></div><p class="ihint">${esc(st.error)}</p></div>`;
+  if (st.error) return `<div class="icard istat"><div class="ich"><small>Statistiken</small><span class="ist-head-r"><button class="icon-btn ist-ref" data-i="stats-sync" title="Erneut laden" aria-label="Aktualisieren"><span class="ms">refresh</span></button></span></div><p class="ihint">${esc(st.error)}</p></div>`;
   const partner = c.type === "group" ? "Andere" : (clean(c.title || "").split(/\s+/)[0] || "Kontakt");
   const total = st.total || 0, syncing = !!st.sync?.syncing, complete = !!st.sync?.complete;
   const headR = syncing
-    ? `<small class="ist-sync"><span class="ms spin">progress_activity</span>${fmtNum(total)} erfasst …</small>`
+    ? `<span class="ist-head-r"><small class="ist-sync"><span class="ms spin">progress_activity</span>${fmtNum(total)} erfasst …</small></span>`
     : `<span class="ist-head-r"><small>${fmtNum(total)} Nachrichten${complete ? "" : " · Teilstand"}</small><button class="icon-btn ist-ref" data-i="stats-sync" title="${complete ? "Aktualisieren" : "Ganzen Verlauf laden"}" aria-label="Statistiken aktualisieren"><span class="ms">refresh</span></button></span>`;
-  if (!total) return `<div class="icard istat"><div class="ich"><small>Statistiken</small>${headR}</div><p class="ihint">${syncing ? "Verlauf wird vom Server geladen …" : "Noch keine Nachrichten gespeichert."}</p></div>`;
+  if (!total) return `<div class="icard istat"><div class="ich"><small>Statistiken</small>${headR}</div><p class="ihint">${syncing ? "Verlauf wird vom Server geladen …" : "Noch keine echten Nachrichten gespeichert."}</p></div>`;
   const rMe = st.reply_mine, rOt = st.reply_other, sg = st.starters || {};
   const replySub = (r) => r ? `Median ${fmtDur(r.median_s)} · ${fmtNum(r.n)}×${r.slow ? " (> 6 Std.)" : ""}` : "Noch keine Daten";
+  const appRep = (label, r) => `<span class="ist-ar"${r ? ` title="Median ${esc(fmtDur(r.median_s))}${r.slow ? " (> 6 Std.)" : ""}"` : ""}><small>${esc(label)}</small> <b>${r ? `Ø ${fmtDur(r.avg_s)}` : "—"}</b>${r ? ` <small>(${fmtNum(r.n)}×)</small>` : ""}</span>`;
   const apps = c.merged && (st.by_chat || []).length > 1 ? `<div class="ist-apps">${st.by_chat.map((b) => {
     const m = c.merged.find((x) => x.id === b.chat);
     const nk = netKey(m?.network), nn = netName(m?.network) || "Chat";
-    return `<div class="ist-app" data-net="${esc(nk)}"><span class="ist-dot"></span><b>${esc(nn)}</b><span class="ist-app-m">${fmtNum(b.total)} (${fmtPct(b.share_pct)})</span><small>Du ${fmtPct(b.mine_pct)}</small></div>`;
+    const hasRep = b.reply_mine || b.reply_other;
+    return `<div class="ist-app" data-net="${esc(nk)}"><div class="ist-app-top"><span class="ist-dot"></span><b>${esc(nn)}</b><span class="ist-app-m">${fmtNum(b.total)} (${fmtPct(b.share_pct)})</span><small>Du ${fmtPct(b.mine_pct)}</small></div>${hasRep ? `<div class="ist-app-rep">${appRep("Du", b.reply_mine)}${appRep(partner, b.reply_other)}</div>` : ""}</div>`;
   }).join("")}</div>` : "";
   const foot = !complete && !syncing
     ? "Teilstand – Tipp auf ↻ lädt den ganzen Verlauf auf den Server"
-    : st.first_at ? `Auf dem Server gespeichert · Seit ${fmtShort.format(new Date(st.first_at))}${new Date(st.first_at).getFullYear()}` : "Auf dem Server gespeichert";
+    : st.first_at ? `Einmalig gespeichert · Erweitert bei neuen Nachrichten · Seit ${fmtShort.format(new Date(st.first_at))}${new Date(st.first_at).getFullYear()}` : "Einmalig gespeichert · Erweitert bei neuen Nachrichten";
   return `<div class="icard istat"><div class="ich"><small>Statistiken</small>${headR}</div>
     <div class="ist-sec">
       <div class="ist-split-h"><span><b>Du</b> ${fmtPct(st.mine_pct)} <small>(${fmtNum(st.mine)})</small></span><span><b>${esc(partner)}</b> ${fmtPct(st.other_pct)} <small>(${fmtNum(st.other)})</small></span></div>
@@ -990,7 +1112,7 @@ function infoHtml(c, d) {
   const per = (sec) => sec >= 86400 ? `${Math.round(sec / 86400)} Tag${sec >= 172800 ? "e" : ""}` : sec >= 3600 ? `${Math.round(sec / 3600)} Std.` : `${Math.round(sec / 60)} Min.`;
   return `<div class="ihead"><button class="icon-btn" data-i="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>${isGroup ? "Gruppeninfo" : "Kontaktinfo"}</b></div>
   <div class="ibody"><div class="icols"><div class="icol l">
-    <div class="iitem" style="--o:1"><div class="ihero">${avatar(title, c.av || c.id)}<h2>${esc(title)}</h2><p>${esc(sub)}</p>
+    <div class="iitem" style="--o:1"><div class="ihero">${avatar(title, c.av || c.id)}<div class="iname-row"><h2>${esc(title)}</h2>${!ida ? '<button type="button" class="icon-btn iname-btn" data-i="rename" aria-label="Namen ändern" title="Namen ändern"><span class="ms">edit</span></button>' : ""}</div><p>${esc(sub)}</p>
       <div class="iacts">
         <button data-i="chat"><span class="ms">chat</span>Chat</button>
         <button data-i="pin"><span class="ms">push_pin</span>${pinned ? "Gelöst" : "Anpinnen"}</button>
@@ -1022,9 +1144,10 @@ function infoHtml(c, d) {
       ${media.length ? `<div class="igrid">${media.slice(0, 9).map((f) => `<button class="ithumb" data-i="media" data-src="${esc(f.src || "")}" data-kind="${f.kind}">${f.kind === "image" ? `<img loading="lazy" alt="" src="${mediaUrl(f)}">` : f.poster ? `<img loading="lazy" alt="" src="${mediaUrl({ src: f.poster })}">` : ""}${f.kind === "video" ? '<span class="ms">play_circle</span>' : ""}</button>`).join("")}</div>` : ""}
       <p class="ihint">Aus den geladenen Nachrichten</p></div>` : ""}</div>
     <div class="iitem" style="--o:7">${statsCard(c, STATS.get(c.id)?.d)}</div>
+    <div class="iitem" style="--o:7">${igsCard(c)}</div>
     <div class="iitem" style="--o:8">${bmCard(c)}</div>
     ${c.merged ? `<div class="iitem" style="--o:9"><div class="icard"><small>Zusammengeführte Chats</small>${c.merged.map((x) => { const a = chats.find((y) => y.id === x.id), p = other(a);
-        return `<div class="iperson">${netAv(x, true)}<span class="it"><b>${esc(clean(x.title))}</b><small>${esc([netName(x.network), a?.untis && (a.subjects || []).join(", "), p?.phone, p?.username && "@" + p.username].filter(Boolean).join(" · "))}</small></span><button class="icon-btn iout" data-i="unone" data-chat="${esc(x.id)}" aria-label="${esc(netName(x.network))} herausnehmen" title="Herausnehmen"><span class="ms">link_off</span></button></div>`; }).join("")}
+        return `<div class="iperson">${netAv(x, true)}<span class="it"><b>${esc(clean(x.orig_title || x.title))}</b><small>${esc([netName(x.network), a?.untis && (a.subjects || []).join(", "), p?.phone, p?.username && "@" + p.username].filter(Boolean).join(" · "))}</small></span><button class="icon-btn iout" data-i="unone" data-chat="${esc(x.id)}" aria-label="${esc(netName(x.network))} herausnehmen" title="Herausnehmen"><span class="ms">link_off</span></button></div>`; }).join("")}
       ${row("tune", "Name, Profilbild, Standard", "", 'data-i="gset"')}</div></div>` : ""}
     ${!isGroup && !c.merged && other(one) && (other(one).username || other(one).email) ? `<div class="iitem" style="--o:11"><div class="icard">${other(one).username ? row("alternate_email", esc(other(one).username), "Benutzername") : ""}${other(one).email ? row("mail", esc(other(one).email), "E-Mail") : ""}</div></div>` : ""}
     <div class="iitem" style="--o:12"><div class="icard">
@@ -1089,6 +1212,7 @@ document.addEventListener("click", (e) => {
   const a = e.target.closest("#info [data-i]")?.dataset.i; if (!a) return;
   const c = cur(); if (!c) return;
   if (a === "close" || a === "chat") return closeInfo();
+  if (a === "rename") return renameSheet(c);
   if (a === "stats-sync") return loadStats(c, true);
   if (a === "dm") { const t = e.target.closest("[data-i=dm]"); return openDm(t.dataset.from, t.dataset.user, t.dataset.name); }
   if (a === "pin") { togglePin(c); setTimeout(() => { const el = $("#info"); if (el) morphHtml(el, infoHtml(cur(), ABOUT.get(c.id)?.d)); }, 50); return; }
@@ -1103,6 +1227,8 @@ document.addEventListener("click", (e) => {
   if (a === "gset") return groupSettings(c);
   if (a === "mute") return muteMenu(c);
   if (a === "autoread") return autoReadMenu(c);
+  if (a === "igs") { const sub = e.target.closest("[data-chat]")?.dataset.chat, x = IGS.get(c.id)?.items?.find((y) => y.chat === sub); return x && sheetPick(IGS_MODES, x.mode, (mode) => setIgs(c, sub, mode)); }
+  if (a === "igs-code") return igsCode();
   if (a === "vis") return visMenu(c);
   if (a === "pv") return pvChatMenu(c);
   if (a === "bg") return bgMenu(c.id);
@@ -1250,6 +1376,7 @@ function rowMenu(c) {
   d.innerHTML = `<div class="ctx-back"></div><div class="sheet">
     <button data-p="pin"><span class="ms">push_pin</span>${on ? "Nicht mehr anpinnen" : "Anpinnen"}</button>
     <button data-p="mute"><span class="ms">${isMuted(c.id) ? "notifications" : "notifications_off"}</span>${isMuted(c.id) ? "Stummschaltung ändern" : "Stummschalten"}</button>
+    ${!ida ? '<button data-p="rename"><span class="ms">edit</span>Namen ändern</button>' : ""}
     ${!ida && !isKept(c.id) ? '<button data-p="merge"><span class="ms">call_merge</span>Mit anderem Chat zusammenführen</button>' : ""}
     ${c.merged ? '<button data-p="gset"><span class="ms">tune</span>Name, Profilbild, Standard</button>' : ""}
     ${c.merged ? '<button data-p="unone"><span class="ms">link_off</span>Einen Chat herausnehmen</button>' : ""}
@@ -1273,6 +1400,7 @@ function rowMenu(c) {
     if (p === "pin") togglePin(c);
     if (p === "read") markRead(c);
     if (p === "unread") markUnread(c);
+    if (p === "rename") renameSheet(c);
     if (p === "merge") chatPick({ title: "Zusammenführen mit …", verb: "Zusammenführen", multi: true, from: c, skip: new Set(["ida", ...(c.merged || [c]).map((x) => x.id)]) }, (to) => doMerge(c, to));
     if (p === "split") unMerge(grpOf(c.id));
     if (p === "unone") unMergeOne(c);
@@ -1315,7 +1443,7 @@ function drawList() {
   const pinIds = new Set(PINS.map((p) => p.id)), showPins = S.f === "all" && !S.q;
   const pinned = showPins ? collapse(PINS.map((p) => { const c = known(p.id); return c ? { ...c, pinned: true } : p; })) : [];
   const pinGrp = new Set(pinned.map((c) => c.id));
-  const raw = S.q ? [...S.chats, ...(IDA ? [IDA] : []), ...UNTIS.items, ...UNTIS.teachers.filter((t) => !UNTIS.items.some((x) => x.id === t.id)).filter((c) => norm(c.title).includes(norm(S.q))), ...keptRows().filter((c) => norm(c.title).includes(norm(S.q)))]
+  const raw = S.q ? [...S.chats, ...(IDA ? [IDA] : []), ...UNTIS.items, ...UNTIS.teachers.filter((t) => !UNTIS.items.some((x) => x.id === t.id)).filter((c) => norm(`${c.title} ${nameOf(c.id)}`).includes(norm(S.q))), ...keptRows().filter((c) => norm(`${c.title} ${nameOf(c.id)} ${nameOf(c.orig || "")}`).includes(norm(S.q)))]
     : S.f === "archive" ? S.chats : [...S.chats, ...extraRows().filter((x) => !S.chats.some((c) => c.id === x.id))];
   const all = collapse(showPins ? raw.filter((c) => !pinIds.has(c.id)) : raw).filter((c) => !pinGrp.has(c.id));
   const rest = (S.f === "unread" && !S.q ? all.filter(left) : all.filter(shown)).sort((a, b) => S.q ? 0 : (b.at || "").localeCompare(a.at || ""));
@@ -1324,7 +1452,7 @@ function drawList() {
   if (!S.q && (lb || S.f === "hidden")) {
     const have = new Set(all.flatMap((c) => [c.id, ...(c.merged || []).map((m) => m.id)]));
     const want = lb ? lb.chats : ORG.chats.filter((x) => x.mode === "new" || x.mode === "hidden");
-    for (const x of want) if (!have.has(x.id)) { const c = rowChat(grpOf(x.id)?.id || x.id) || { id: x.id, title: x.title, network: x.network, unread: 0 }; if (!rest.some((r) => r.id === c.id)) rest.push(c); }
+    for (const x of want) if (!have.has(x.id)) { const c = rowChat(grpOf(x.id)?.id || x.id) || withName({ id: x.id, title: x.title, network: x.network, unread: 0 }); if (!rest.some((r) => r.id === c.id)) rest.push(c); }
   }
   // Zähler (Titel, App-Symbol): ausgeblendete Chats zählen nicht mit
   const n = [...pinned, ...collapse([...S.chats, ...extraRows()].filter((c) => !pinIds.has(c.id))).filter((c) => visOf(c) !== "hidden")].reduce((a, c) => a + left(c), 0);
@@ -2042,6 +2170,8 @@ const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } 
 // Daraus wird eine Karte wie bei geteilten Beiträgen: Story-Bild hochkant, darunter wer was gemacht hat – ohne den rohen Link.
 const IG_STORY = /(https?:\/\/(?:www\.)?instagram\.com\/stories\/([a-z0-9._]{1,30})\/(\d+)[^\s)]*)/i;
 function igStory(m) {
+  if (m?.story) return { feed: true, url: `https://www.instagram.com/stories/${m.story.user}/${m.story.pk}/`, user: m.story.user, what: "feed", note: m.story.caption || "",
+    name: m.story.name || m.story.user, close: !!m.story.close, state: m.story.state || "live", expires: m.story.expires || "" };
   if (!m || m.deleted || m.pending || !m.text) return null;
   const x = IG_STORY.exec(m.text); if (!x) return null;
   let rest = m.text.replace(x[1], "").trim(), what = "story";
@@ -2054,11 +2184,18 @@ function storyHtml(m, st) {
   const title = clean(cur()?.title || "");
   const label = st.what === "mention" ? (m.mine ? `Du hast ${title ? esc(title) : "jemanden"} in deiner Story erwähnt` : "Hat dich in der Story erwähnt")
     : st.what === "reply" ? (m.mine ? "Du hast auf die Story geantwortet" : "Hat auf deine Story geantwortet")
-    : st.what === "react" ? (m.mine ? "Du hast auf die Story reagiert" : "Hat auf deine Story reagiert") : "Story";
+    : st.what === "react" ? (m.mine ? "Du hast auf die Story reagiert" : "Hat auf deine Story reagiert")
+    : st.feed ? `📖 Story von ${esc(clean(st.name))}` : "Story";
   const r = f?.w && f?.h ? ` style="aspect-ratio:${f.w}/${f.h}"` : ' style="aspect-ratio:9/16"';
   const pic = !f ? "" : f.kind === "video" ? fileHtml(f)
     : `<button type="button" class="lp-pic" data-a="zoom" data-src="${esc(f.src)}"><img loading="lazy" alt=""${r} src="${mediaUrl(f)}"></button>`;
-  return `<div class="lp share igcard igstory">${pic}<div class="ig-txt"><a class="ig-head" href="${esc(st.url)}" target="_blank" rel="noopener noreferrer"><span class="ig-ic" aria-hidden="true">${netMark("instagram")}</span><span class="st-t"><b>${label}</b><small>@${esc(st.user)} · Story</small></span><span class="ms">open_in_new</span></a>${st.note ? `<p class="ig-cap">${autolink(esc(st.note))}</p>` : ""}</div></div>`;
+  // Eigene Storys (Chat-Info → Instagram-Storys): grün bei Enge Freunde, gelöscht/abgelaufen bleibt sichtbar mit Hinweis
+  const stTag = !st.feed ? "" : st.state === "deleted" ? '<span class="ig-state del"><span class="ms">delete</span>Story gelöscht</span>'
+    : st.state === "expired" ? '<span class="ig-state"><span class="ms">history</span>Abgelaufen</span>'
+    : st.expires ? `<span class="ig-state live"><span class="ms">schedule</span>Noch bis ${fmtTime.format(new Date(st.expires))}</span>` : "";
+  const cf = st.feed && st.close ? '<span class="ig-close"><span class="ms">star</span>Enge Freunde</span>' : "";
+  const small = st.feed ? `@${esc(st.user)}${cf ? "" : " · Story"}` : `@${esc(st.user)} · Story`;
+  return `<div class="lp share igcard igstory${st.feed ? " feed" : ""}${st.close ? " close" : ""}${st.feed && st.state !== "live" ? " over" : ""}">${pic}<div class="ig-txt"><a class="ig-head" href="${esc(st.url)}" target="_blank" rel="noopener noreferrer"><span class="ig-ic" aria-hidden="true">${netMark("instagram")}</span><span class="st-t"><b>${label}</b><small>${small}</small></span><span class="ms">open_in_new</span></a>${cf || stTag ? `<div class="ig-tags">${cf}${stTag}</div>` : ""}${st.note ? `<p class="ig-cap">${autolink(esc(st.note))}</p>` : ""}</div></div>`;
 }
 // Geteiltes Instagram-Profil: „Shared Kati's profile: @justkati2024 (https://www.instagram.com/justkati2024)“ + Link-Vorschau der Seite.
 // Daraus eine Profil-Karte: rundes Bild, Name, @Name, Follower/gefolgt/Beiträge und „Profil ansehen“.
@@ -2086,7 +2223,7 @@ function igShare(m) {
   return { url: x[2].replace(/\/?$/, "/"), kind: x[3].toLowerCase(), author: who ? who[1] : "", caption: (who ? who[2] || "" : pre).trim() };
 }
 // Text einer Nachricht für Zitate und die Antwortleiste: bei einem geteilten Beitrag „Name · Beschreibung“ statt zwei roher Links
-const quoteText = (m) => { if (igStory(m)) return "📷 Instagram-Story"; const pf = igProfile(m); if (pf) return `👤 ${pf.name} (@${pf.user})`; const g = igShare(m); return g ? [g.author, g.caption].filter(Boolean).join(" · ") || "Instagram-Beitrag" : m.text || ""; };
+const quoteText = (m) => { if (m?.story) return `📖 Story von ${clean(m.story.name || m.story.user)}`; if (igStory(m)) return "📷 Instagram-Story"; const pf = igProfile(m); if (pf) return `👤 ${pf.name} (@${pf.user})`; const g = igShare(m); return g ? [g.author, g.caption].filter(Boolean).join(" · ") || "Instagram-Beitrag" : m.text || ""; };
 const igPic = (m) => igShare(m) && m.files.length === 1 && m.files[0].kind === "image" && !m.files[0].sticker && m.files[0].src ? m.files[0] : null;   // das echte Bild des Beitrags
 const IGOPEN = new Set();   // Beschreibungen, die aufgeklappt sind (Nachrichten-IDs)
 function igHtml(m, ig, pic) {   // eine Karte: Bild in echtem Seitenverhältnis, darunter Name und Beschreibung (nicht das zugeschnittene Vorschaubild der Seite und nicht die Link-Zeilen)
@@ -2180,7 +2317,7 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   const quote = "";
   const more = opts;
   const rx = m.reactions?.length ? `<div class="rx">${m.reactions.map((r) => `<span class="${r.mine ? "mine" : ""}" data-a="rx" data-id="${esc(m.id)}" data-k="${esc(r.key)}">${esc(r.key)}${r.n > 1 ? ` ${r.n}` : ""}</span>`).join("")}</div>` : "";
-  const tools = m.pending || m.deleted ? "" : `<button class="rep" data-a="reply" data-id="${esc(m.id)}" aria-label="Antworten" title="Antworten"><span class="ms">reply</span></button>`;
+  const tools = m.pending || m.deleted || m.story ? "" : `<button class="rep" data-a="reply" data-id="${esc(m.id)}" aria-label="Antworten" title="Antworten"><span class="ms">reply</span></button>`;
   const face = cur()?.type === "group" && !m.mine ? (tail ? avatar(clean(m.sender), cid(m), m.sender_id) : '<span class="av gap"></span>') : "";
   const prog = m.pendingFile ? `<div class="prog"><i style="width:${Math.round((m.progress || 0) * 100)}%"></i></div>` : "";
   const mc = cur()?.merged, net = mc ? netKey((mc.find((x) => x.id === (m.chat || target())) || {}).network) : null;
@@ -2570,7 +2707,8 @@ function lightbox(src, items = null, start = 0) {
     stk.querySelector(".ms").textContent = on ? "heart_minus" : "favorite"; stk.title = on ? "Aus Sticker-Favoriten" : "Zu Sticker-Favoriten"; stk.setAttribute("aria-label", stk.title); };
   let cur_ = start;
   const show = () => { const x = list[cur_] || {}; ovSet(x.sub || "bild"); info.innerHTML = `<b>${esc(x.who || "")}</b><small>${x.at ? `${fmtDay.format(new Date(x.at))}, ${fmtTime.format(new Date(x.at))}` : ""}${list.length > 1 ? ` · ${cur_ + 1} von ${list.length}` : ""}</small>`; dl.href = x.url; dl.download = x.name || "bild.jpg";
-    for (const b of d.querySelectorAll("[data-lb=emo], [data-lb=reply], [data-lb=fwd]")) b.hidden = !x.m; rx.hidden = true; stkBtn(); };
+    for (const b of d.querySelectorAll("[data-lb=emo], [data-lb=reply], [data-lb=fwd]")) b.hidden = !x.m; rx.hidden = true; stkBtn();
+    if (x.src && !x.av && !stkKnows(x)) Promise.all([stkLoad(), stkCheck(x)]).then(() => { if (d.isConnected && list[cur_] === x) stkBtn(); }); };
   track.addEventListener("scroll", () => { const i = Math.round(track.scrollLeft / track.clientWidth); if (i !== cur_) { cur_ = i; show(); } }, { passive: true });
   const close = (fromHistory) => { if (fromHistory !== true) ovClosed(); d.classList.add("out"); setTimeout(() => d.remove(), 180); };
   d.addEventListener("click", (e) => {
@@ -2581,8 +2719,7 @@ function lightbox(src, items = null, start = 0) {
     if (a === "reply" && m) { close(); return setReply(m); }
     if (a === "fwd" && m) { close(); return forwardPick(m); }
     if (a === "stk") { const x = list[cur_]; if (!x?.src || stk.disabled) return; stk.disabled = true;
-      const fav = STK.items?.find((y) => y.src === x.src);
-      return (fav ? stkRemove(fav.id) : stkAdd(x)).finally(() => { stk.disabled = false; if (d.isConnected) stkBtn(); }); }
+      return Promise.all([stkLoad(), stkCheck(x)]).then(() => { const fid = stkFavId(x); return fid ? stkRemove(fid) : stkAdd(x); }).finally(() => { stk.disabled = false; if (d.isConnected) stkBtn(); }); }
     if (a === "close" || e.target.classList.contains("lb-slide")) close();
   });
   let y0 = null, dy = 0;   // nach unten wischen schließt
@@ -2594,15 +2731,14 @@ function lightbox(src, items = null, start = 0) {
   document.body.append(d);
   ovOpen(list[start]?.sub || "bild", () => close(true));
   track.scrollLeft = start * track.clientWidth; show();
-  if (!STK.items) stkLoad().then(() => d.isConnected && stkBtn());
 }
 function gallery(src) {   // alle Bilder des geladenen Chats, beim angetippten anfangen
   const who = (m) => m.mine ? "Du" : clean(m.sender) || clean(cur()?.title || "");
-  const pics = S.msgs.flatMap((m) => m.deleted ? [] : m.files.filter((f) => f.kind === "image" && !f.sticker && f.src).map((f, n) => ({ src: f.src, mime: f.mime, url: mediaUrl(f), at: m.at, sub: `foto/${encodeURIComponent(m.id)}${n ? `/${n + 1}` : ""}`, m, name: f.name, who: who(m) })));
+  const pics = S.msgs.flatMap((m) => m.deleted ? [] : m.files.filter((f) => f.kind === "image" && !f.sticker && f.src).map((f, n) => ({ src: f.src, mime: f.mime, hash: f.hash, url: mediaUrl(f), at: m.at, sub: `foto/${encodeURIComponent(m.id)}${n ? `/${n + 1}` : ""}`, m, name: f.name, who: who(m) })));
   const i = pics.findIndex((p) => p.src === src);
   if (i < 0) {   // z. B. ein Sticker: einzeln zeigen, aber mit Absender, Reaktion und „Zu Sticker-Favoriten“
     const m = S.msgs.find((x) => !x.deleted && x.files.some((f) => f.src === src)), f = m?.files.find((y) => y.src === src);
-    return lightbox(null, [{ src, mime: f?.mime, url: mediaUrl(f || { src }), at: m?.at, m, name: f?.name, who: m ? who(m) : "" }], 0);
+    return lightbox(null, [{ src, mime: f?.mime, hash: f?.hash, url: mediaUrl(f || { src }), at: m?.at, m, name: f?.name, who: m ? who(m) : "" }], 0);
   }
   lightbox(null, pics, i);
 }
@@ -2631,7 +2767,10 @@ function inset(side) {
 }
 function menu(m) {
   closeMenu();
-  if (stkFile(m) && !STK.items) stkLoad().then(() => { if ($("#ctx")) { closeMenu(); menu(m); } });   // Favoriten noch nicht geladen: Menü gleich danach mit dem richtigen Knopf
+  const sf = stkFile(m), sfKnown = !sf || stkKnows(sf);
+  const stkBtnHtml = (f) => stkHas(f)
+    ? '<button data-c="stkdel" class="stk-on"><span class="ms">heart_minus</span>Aus Sticker-Favoriten<span class="stk-tag">Favorit</span></button>'
+    : '<button data-c="stkfav"><span class="ms">favorite</span>Zu Sticker-Favoriten</button>';
   if (matchMedia("(pointer: coarse)").matches) getSelection()?.removeAllRanges();   // langes Drücken: keine Markierung stehen lassen
   const src = document.getElementById(`m-${m.id}`)?.querySelector(".b");
   if (!src) return;
@@ -2640,8 +2779,8 @@ function menu(m) {
   d.className = "ctx"; d.id = "ctx";
   const emo = (k) => `<button class="emo ${mine.has(k) ? "on" : ""}" data-r="${esc(k)}" aria-label="${esc(k)}">${esc(k)}</button>`;
   if (m.typing) return;
-  if (ownChat(S.id)) {   // Ida / WebUntis: keine Reaktionen, kein Bearbeiten oder Löschen; bei Untis Antworten (auf genau diese Nachricht), Weiterleiten und An Ida schicken
-    const un = isUntis(S.id) && !m.pending;
+  if (ownChat(S.id) || m.story) {   // Ida / WebUntis / Instagram-Story: keine Reaktionen, kein Bearbeiten oder Löschen; bei Untis Antworten (auf genau diese Nachricht), Weiterleiten und An Ida schicken
+    const un = isUntis(S.id) && !m.pending && !m.story;
     d.innerHTML = `<div class="ctx-back"></div><div class="ctx-stack ${m.mine ? "me" : ""}"><div class="ctx-msg"></div><div class="ctx-box">
       ${un && !m.mine && m.can_reply !== false ? '<button data-c="reply"><span class="ms">reply</span>Antworten</button>' : ""}
       ${!m.pending && (m.text || m.files.length) ? '<button data-c="fwd"><span class="ms">forward</span>Weiterleiten</button>' : ""}
@@ -2661,7 +2800,7 @@ function menu(m) {
       ${m.mine && m.text && !m.files.length && !m.pending && !m.deleted && CANEDIT.get(cid(m)) !== false && CANEDIT.get(S.id) !== false ? '<button data-c="edit"><span class="ms">edit</span>Bearbeiten</button>' : ""}
       ${!m.pending && !m.typing ? (isBm(m) ? '<button data-c="bmnote"><span class="ms">edit_note</span>' + (BM.get(bmKey(m))?.note ? "Notiz bearbeiten" : "Notiz hinzufügen") + '</button><button data-c="bm"><span class="ms">bookmark_remove</span>Nicht mehr merken</button>' : '<button data-c="bm"><span class="ms">bookmark_add</span>Merken</button>') : ""}
       ${IDA && !m.pending && (m.text || m.files.length || m.was) ? '<button data-c="ida"><span class="ms">auto_awesome</span>An Ida schicken</button>' : ""}
-      ${stkFile(m) ? (stkHas(stkFile(m)) ? '<button data-c="stkdel"><span class="ms">heart_minus</span>Aus Sticker-Favoriten</button>' : '<button data-c="stkfav"><span class="ms">favorite</span>Zu Sticker-Favoriten</button>') : ""}
+      ${sf ? (sfKnown ? stkBtnHtml(sf) : '<button data-c="stkwait" disabled><span class="ms spin">progress_activity</span>Sticker-Favoriten …</button>') : ""}
       ${m.files[0] ? '<button data-c="open"><span class="ms">open_in_new</span>Datei öffnen</button>' : ""}
       ${m.mine || m.pending ? "" : '<button data-c="unread"><span class="ms">mark_chat_unread</span>Ab hier ungelesen</button>'}
       ${m.deleted && m.was?.text ? '<button data-c="copywas"><span class="ms">content_copy</span>Text kopieren</button>' : ""}
@@ -2672,10 +2811,15 @@ function menu(m) {
   clone.style.width = `${r.width}px`;
   d.querySelector(".ctx-msg").append(clone);
   d.querySelector(".ctx-msg").dataset.net = document.getElementById(`m-${m.id}`)?.dataset.net ?? netKey(cur()?.network);
+  if (sf && !sfKnown) Promise.all([stkLoad(), stkCheck(sf)]).then(() => {
+    const b = d.querySelector('[data-c="stkwait"]');
+    if (d.isConnected && b) b.outerHTML = stkBtnHtml(sf);
+  });
   d.addEventListener("click", (e) => {
     const rb = e.target.closest("[data-r]");
     if (rb) { closeMenu(); return toggleReaction(m, rb.dataset.r); }
     const c = e.target.closest("[data-c]")?.dataset.c;
+    if (c === "stkwait") return;
     if (c === "more") { d.querySelector(".ctx-more").hidden = false; e.target.closest(".plus").remove(); return place(); }
     if (e.target.closest(".ctx-msg")) return;
     closeMenu();
@@ -2691,8 +2835,8 @@ function menu(m) {
     if (c === "copywas") navigator.clipboard?.writeText(m.was.text).then(() => toast("Kopiert"), () => toast("Kopieren nicht möglich"));
     if (c === "del") delSheet(m);
     if (c === "open") window.open(mediaUrl(m.files[0]), "_blank", "noopener");
-    if (c === "stkfav") stkAdd(stkFile(m));
-    if (c === "stkdel") stkRemove(STK.items.find((x) => x.src === stkFile(m).src)?.id);
+    if (c === "stkfav") stkAdd(sf);
+    if (c === "stkdel") stkRemove(stkFavId(sf));
   });
   // „Text kopieren“ gedrückt halten (am PC Rechtsklick) → Smart Copy. Das Blatt ignoriert Klicks, solange der Finger noch unten ist und kurz danach – sonst schließt das Loslassen es gleich wieder.
   const copyBtn = d.querySelector('[data-c="copy"]');
@@ -2800,14 +2944,15 @@ async function toIda(m) {
   }
 }
 // Nachrichten-Info: wann gesendet, über welches Netzwerk, Antwortzeit (auch über zusammengeführte Chats hinweg) und wer sie wann gelesen hat
+const isSnapMsg = (m) => !!m && (!!m.snap || !!m.story || m.type === "NOTICE" || ((m.type === "IMAGE" || m.type === "VIDEO") && !(m.text || "").trim() && (m.files || []).every((f) => String(f?.name || "").toUpperCase().startsWith("SNAP-"))));
 function msgTiming(m, at) {
   const tM = m.at ? Date.parse(m.at) : NaN;
-  if (!Number.isFinite(tM) || m.sys) return "";
+  if (!Number.isFinite(tM) || m.sys || isSnapMsg(m)) return "";
   const mc = cur()?.merged;
   const viaOf = (x) => { const v = mc ? mc.find((k) => k.id === x.chat)?.network : cur()?.network; return v ? netName(v) : ""; };
   const whoOf = (x) => x.mine ? "Du" : (clean(x.sender) || (cur()?.type === "group" ? "Jemand" : (clean(cur()?.title || "").split(/\s+/)[0] || "Kontakt")));
   const row = (icon, t, sub) => `<div class="fwd-row inf"><span class="av"><span class="ms">${icon}</span></span><span class="fwd-t">${t}<small>${sub}</small></span></div>`;
-  const list = S.msgs.filter((x) => !x.pending && !x.typing && !x.sys && !x.deleted && x.at)
+  const list = S.msgs.filter((x) => !x.pending && !x.typing && !x.sys && !x.deleted && !isSnapMsg(x) && x.at)
     .map((x) => ({ x, ts: Date.parse(x.at) }))
     .filter((o) => Number.isFinite(o.ts))
     .sort((a, b) => a.ts - b.ts);
@@ -2868,7 +3013,7 @@ function msgInfo(m) {
     <div class="fwd-list">
       ${row('<span class="av"><span class="ms">' + (m.mine ? "send" : "call_received") + "</span></span>", m.mine ? "Gesendet" : `Von ${esc(clean(m.sender) || "Unbekannt")}`, `${m.at ? esc(at(m.at)) : ""}${via ? ` · ${esc(netName(via))}` : ""}`)}
       ${m.edited ? row('<span class="av"><span class="ms">edit</span></span>', "Bearbeitet", "") : ""}
-      ${msgTiming(m, at)}
+      ${statsSupported(cur()) ? msgTiming(m, at) : ""}
       ${m.mine ? `<div class="gset-h">Gelesen von${seen.length ? ` (${seen.length})` : ""}</div>
       ${seen.length ? seen.map((r) => row(avatar(clean(r.name) || "?", cid(m), r.id), esc(clean(r.name) || "Jemand"), r.at ? esc(at(r.at)) : "Zeit unbekannt", '<span class="ms inf-ok">done_all</span>')).join("")
         : `<div class="inf-none">${cur()?.type === "group" ? "Noch hat niemand die Nachricht gelesen." : "Noch nicht gelesen."}</div>`}` : ""}
@@ -2991,6 +3136,11 @@ function gestEnd() {
   gest.w = null;
 }
 const msgsEl = () => document.getElementById("msgs");
+document.addEventListener("pointerdown", (e) => {
+  const w = e.target.closest?.("#msgs .bw");
+  const sf = w && stkFile(bubbleMsg(w));
+  if (sf && !stkKnows(sf)) { stkLoad(); stkCheck(sf); }
+}, { passive: true });
 document.addEventListener("touchstart", (e) => {
   const w = e.target.closest?.("#msgs .bw");
   if (!w || e.touches.length !== 1 || e.target.closest(".voice,video,.vid,a")) return;
@@ -3141,13 +3291,14 @@ function chatPick({ title, verb, tail = "", skip = new Set(), multi = false, fro
   items = base(); draw();
   inp.addEventListener("input", () => {
     clearTimeout(t);
-    const q = inp.value.trim(), lq = q.toLowerCase(), n = ++seq;
-    items = q ? base().filter((c) => clean(c.title).toLowerCase().includes(lq)) : base(); draw();
+    const q = inp.value.trim(), nq = norm(q), n = ++seq;
+    const hit = (c) => norm(`${c.title} ${c.orig_title || ""}`).includes(nq);
+    items = nq ? base().filter(hit) : base(); draw();
     if (q) t = setTimeout(async () => {   // auch Chats finden, die gerade nicht in der Liste stehen
       try {
         const r = await api(`/chats?${new URLSearchParams({ q, inbox: "" })}`);
         if (n === seq && $("#ctx") === d) {
-          const loc = base().filter((c) => clean(c.title).toLowerCase().includes(lq));
+          const loc = base().filter(hit);
           const ids = new Set(r.items.map((x) => x.id));
           items = keep([...r.items, ...loc.filter((x) => !ids.has(x.id))]);
           draw();
@@ -3173,6 +3324,7 @@ function chatPick({ title, verb, tail = "", skip = new Set(), multi = false, fro
   if (matchMedia("(pointer: fine)").matches) inp.focus();
 }
 function setReply(m) {
+  if (m?.story) return;   // Story (nur hier in IDA Chats): bei Instagram gibt es dazu keine Nachricht zum Antworten
   if (m && S.edit) setEdit(null);
   S.reply = m || null;
   if (m?.chat && cur()?.merged?.some((x) => x.id === m.chat) && S.to !== m.chat) { S.to = m.chat; toChip(); }
@@ -3267,6 +3419,7 @@ async function send(override) {
     try {
       await api(`/chats/${encodeURIComponent(to)}/send`, { method: "POST", body });
       tmp.sentAt = Date.now();
+      STATS.delete(id); STATS.delete(to); STATS_OVERVIEW = null;
       setTimeout(() => { if (id === S.id) loadMsgs({ quiet: true }); }, 600);
       const c = id === S.id ? cur() : null; if (c) { c.at = new Date().toISOString(); c.unread = 0; unSeen(c); refreshReadBar(); drawList(); }
       loadChats({ quiet: true });
@@ -3741,20 +3894,51 @@ function sendTray() {
 }
 // ---------------- Sticker-Favoriten: lange auf einen Sticker drücken → „Zu Sticker-Favoriten“; im Plus-Menü unter „Sticker“ alle Favoriten ----------------
 // Die Datei liegt im Dienst (Volume), der Favorit bleibt also, auch wenn die Nachricht weg ist. Gesendet wird als echter Sticker (Beeper-Typ „sticker“).
-const STK = { items: null, busy: null, edit: false, held: 0 };
+const STK = { items: null, ids: new Set(), busy: null, hashes: new Map(), checking: new Map(), edit: false, held: 0 };
 const stkFile = (m) => (m && !m.pending && !m.deleted ? m.files.find((f) => f.kind === "image" && f.sticker && f.src) : null) || null;
-const stkHas = (f) => !!f && !!STK.items?.some((x) => x.src === f.src);
+const stkSync = (items) => { STK.items = items || []; STK.ids = new Set(STK.items.map((x) => x.id)); return STK.items; };
+function stkFavId(f) {
+  if (!f?.src || !STK.items) return null;
+  const bySrc = STK.items.find((x) => x.src === f.src);
+  if (bySrc) return bySrc.id;
+  const h = f.hash || STK.hashes.get(f.src);
+  return h && STK.ids.has(h) ? h : null;
+}
+const stkHas = (f) => !!stkFavId(f);
+const stkKnows = (f) => !!STK.items && (stkHas(f) || !f?.src || !!f.hash || STK.hashes.has(f.src));
 function stkLoad(force = false) {
   if (STK.items && !force) return Promise.resolve(STK.items);
-  return STK.busy ||= api("/stickers").then((d) => (STK.items = d.items || [])).catch(() => (STK.items ||= [])).finally(() => { STK.busy = null; });
+  if (!force && STK.busy) return STK.busy;
+  return STK.busy = api("/stickers").then((d) => stkSync(d.items)).catch(() => STK.items || stkSync([])).finally(() => { STK.busy = null; });
+}
+function stkCheck(f) {
+  if (!f?.src) return Promise.resolve(null);
+  if (f.hash) { STK.hashes.set(f.src, f.hash); return Promise.resolve(f.hash); }
+  if (STK.hashes.has(f.src)) return Promise.resolve(STK.hashes.get(f.src));
+  const bySrc = STK.items?.find((x) => x.src === f.src);
+  if (bySrc) { STK.hashes.set(f.src, bySrc.id); return Promise.resolve(bySrc.id); }
+  if (STK.checking.has(f.src)) return STK.checking.get(f.src);
+  const p = api(`/stickers/check?src=${encodeURIComponent(f.src)}${f.mime ? `&mime=${encodeURIComponent(f.mime)}` : ""}`)
+    .then((d) => {
+      const id = d?.id || null;
+      STK.hashes.set(f.src, id);
+      if (d?.favorite && id && STK.items && !STK.ids.has(id)) stkSync([{ id, ct: f.mime || "image/webp", src: f.src }, ...STK.items]);
+      return id;
+    })
+    .catch(() => null)
+    .finally(() => STK.checking.delete(f.src));
+  STK.checking.set(f.src, p);
+  return p;
 }
 async function stkAdd(f) {
   if (!f) return;
   try {
+    const had = stkFavId(f);
     const d = await api("/stickers", { method: "POST", body: JSON.stringify({ src: f.src, mime: f.mime || "" }) });
+    if (d?.id) STK.hashes.set(f.src, d.id);
     await stkLoad(true);
-    if (!STK.items.some((x) => x.id === d.id)) STK.items.unshift({ id: d.id, src: f.src });
-    toast("Zu den Sticker-Favoriten hinzugefügt");
+    if (d?.id && !STK.ids.has(d.id)) stkSync([{ id: d.id, ct: f.mime || "", src: f.src }, ...STK.items]);
+    toast(had || d?.already ? "Schon in den Sticker-Favoriten" : "Zu den Sticker-Favoriten hinzugefügt");
     stkDraw();
   } catch (e) { toast(`Ging nicht: ${e.message}`); }
 }
@@ -3762,7 +3946,7 @@ async function stkRemove(sid) {
   if (!sid) return;
   try {
     await api(`/stickers/${sid}`, { method: "DELETE" });
-    STK.items = (STK.items || []).filter((x) => x.id !== sid);
+    stkSync((STK.items || []).filter((x) => x.id !== sid));
     toast("Aus den Sticker-Favoriten entfernt");
     stkDraw();
   } catch (e) { toast(`Ging nicht: ${e.message}`); }
@@ -3848,6 +4032,7 @@ function upload(file, { text, voice, duration, sticker, id, rep, to, local, tmp 
     x.onload = () => {
       if (x.status >= 200 && x.status < 300) {
         tmp.sentAt = Date.now();
+        STATS.delete(id); STATS.delete(to); STATS_OVERVIEW = null;
         setTimeout(() => loadMsgs({ quiet: true }), 1500); setTimeout(() => loadMsgs({ quiet: true }), 5000);
         loadChats({ quiet: true });
       } else {
@@ -3931,24 +4116,80 @@ function recAction(a) {
 }
 
 // ---------------- Live (nur sichtbar) ----------------
-let es = null, rT;
+let es = null, esOpened = false, rT, rNeedMsgs = false;
 function live(on) {
-  if (!on) { es?.close(); es = null; return; }
+  if (!on) { es?.close(); es = null; esOpened = false; return; }
   if (es) return;
   es = new EventSource(`${API}/stream`);
+  es.onopen = () => {
+    if (!esOpened) { esOpened = true; return; }
+    loadChats({ quiet: true }); loadPins(); loadNames(); loadMerges();
+    if (S.id) loadMsgs({ quiet: true });
+  };
   es.onmessage = (e) => {
     let d = {};
     try { d = JSON.parse(e.data); } catch { return; }
     if (d.type === "code" || d.type === "mailcode") { addCode(d); drawList(); return; }   // Bestätigungscode in einer neuen Nachricht/Mail
-    if (d.type === "merges") { loadMerges(); return; }   // Beeper-Sammelchat wurde als Gruppe übernommen
+    if (d.type === "merges") { STATS.clear(); STATS_OVERVIEW = null; loadMerges(); if ($("#sett")) loadStatsOverview(); return; }   // Beeper-Sammelchat wurde als Gruppe übernommen
+    if (d.type === "names") { STATS.clear(); STATS_OVERVIEW = null; loadNames(); if ($("#sett")) loadStatsOverview(); return; }
+    if (d.type === "org") { loadOrg(); return; }
     if (d.type === "ui") { uiLoad(); return; }   // Privat-Modus / Hintergrund auf anderem Gerät geändert
     if (d.type === "sched") { loadSched(); setTimeout(() => { if (S.id) loadMsgs({ quiet: true }); }, 500); return; }   // Geplantes wurde gesendet/geändert
     const gid = d.id && (grpOf(d.id)?.id || d.id);
     if (d.type === "stt") { if (S.id && gid === S.id) loadMsgs({ quiet: true }); return; }   // eine Sprachnachricht wurde umgewandelt: Text laden
+    if (d.type === "read") {
+      const ids = new Set([d.id, ...(d.ids || [])].filter(Boolean));
+      for (const id of ids) {
+        const curItem = S.chats.find((x) => x.id === id) || PINS.find((x) => x.id === id) || DIR.get(id);
+        seen[id] = d.at || curItem?.at || "";
+        clearNotes(id);
+      }
+      for (const x of [...S.chats, ...PINS]) if (ids.has(x.id)) { x.unread = 0; if (d.snaps && "snaps" in x) x.snaps = 0; }
+      if (gid) clearNotes(gid);
+      saveSeen(); refreshReadBar(); drawList();
+      if (d.snaps && gid === S.id) rNeedMsgs = true;
+      clearTimeout(rT);
+      rT = setTimeout(() => { const wantMsgs = rNeedMsgs; rNeedMsgs = false; loadChats({ quiet: true }); loadPins(); if (S.id && wantMsgs) loadMsgs({ quiet: true }).then(autoRead); }, 180);
+      return;
+    }
+    if (d.type === "unread") {
+      const ids = new Set([d.id, ...(d.ids || [])].filter(Boolean));
+      for (const id of ids) delete seen[id];
+      saveSeen();
+      const cnt = Math.max(1, d.unread || 1);
+      for (const x of [...S.chats, ...PINS]) if (ids.has(x.id)) x.unread = cnt;
+      refreshReadBar(); drawList();
+      clearTimeout(rT);
+      rT = setTimeout(() => { const wantMsgs = rNeedMsgs; rNeedMsgs = false; loadChats({ quiet: true }); loadPins(); if (S.id && wantMsgs) loadMsgs({ quiet: true }).then(autoRead); }, 180);
+      return;
+    }
+    if (d.type === "chat" && d.id) {
+      for (const x of [...S.chats, ...PINS]) {
+        if (x.id !== d.id) continue;
+        if (d.at) x.at = d.at;
+        if (typeof d.unread === "number") x.unread = d.unread;
+        if (typeof d.snaps === "number") x.snaps = d.snaps;
+      }
+      if (d.unread === 0) {
+        delete seen[d.id];
+        saveSeen();
+        clearNotes(d.id);
+        if (gid) clearNotes(gid);
+      }
+      refreshReadBar(); drawList();
+      if (!d.story) {   // neue Instagram-Story: zählt nicht in die Statistik
+        STATS.delete(d.id);
+        if (gid) STATS.delete(gid);
+        STATS_OVERVIEW = null;
+        if (gid === S.id && $("#info")) { const c = cur(); if (c) { if (d.at) c.at = d.at; loadStats(c); } }
+        if ($("#sett")) loadStatsOverview();
+      }
+    }
     if (d.type === "chat" && gid !== S.id) prefetchChat(gid);   // Neues in einem anderen Chat: gleich in den Speicher, dann ist es beim Antippen da
-    if (d.type === "chat" && d.new && gid !== S.id) toast(`Neue Nachricht von ${clean(d.title)}`, () => go(gid));
+    if (d.type === "chat" && d.new && gid !== S.id) toast(`${d.story ? "Neue Story von" : "Neue Nachricht von"} ${clean(rowChat(gid)?.title || d.title)}`, () => go(gid));
+    if (!d.id || gid === S.id) rNeedMsgs = true;
     clearTimeout(rT);
-    rT = setTimeout(() => { loadChats({ quiet: true }); loadPins(); if (S.id && (!d.id || gid === S.id)) loadMsgs({ quiet: true }).then(autoRead); }, 250);
+    rT = setTimeout(() => { const wantMsgs = rNeedMsgs; rNeedMsgs = false; loadChats({ quiet: true }); loadPins(); if (S.id && wantMsgs) loadMsgs({ quiet: true }).then(autoRead); }, 180);
   };
 }
 // Gelesen-Häkchen und Reaktionen im offenen Chat: ändern den Chat in der Liste nicht, darum fragt die Seite den offenen Chat alle paar Sekunden
@@ -3962,8 +4203,8 @@ poll(!document.hidden);
 document.addEventListener("visibilitychange", () => {
   poll(!document.hidden);
   if (document.hidden) { flushDrafts(); return live(false); }
-  loadChats({ quiet: true }); if (S.id) { loadMsgs({ quiet: true }); clearNotes(S.id); }
-  loadMutes(); loadOrg(); loadSched(); loadDrafts(); loadBm(); loadCodes(); uiLoad(); live(true); checkVersion();
+  loadChats({ quiet: true }); loadPins(); if (S.id) { loadMsgs({ quiet: true }); clearNotes(S.id); }
+  loadMutes(); loadOrg(); loadNames(); loadMerges(); loadSched(); loadDrafts(); loadBm(); loadCodes(); uiLoad(); live(true); checkVersion();
 });
 // Nach einem Update: ein offener Tab hätte sonst noch den alten Code im Speicher. Beim Zurückholen (höchstens einmal pro Minute)
 // kurz die Version abfragen und neu laden, wenn sie sich geändert hat und gerade nichts getippt wird.
@@ -4489,9 +4730,10 @@ function openSett(push = true) {
   if (push && !readSett()) pushView({ sett: true }, "", `${BASE}einstellungen`);
   const el = document.createElement("div"); el.className = "info sett"; el.id = "sett";
   $(".side").append(el); document.body.classList.add("setts");
-  redrawSett(); pushState(true); loadFcm(); loadSugg(); loadUntisStatus(); loadStt();
+  redrawSett(); pushState(true); loadFcm(); loadSugg(); loadUntisStatus(); loadStt(); loadStatsOverview();
 }
 function dropSett() {
+  clearTimeout(statsOvTimer);
   const el = $("#sett"); if (!el) return;
   document.body.classList.remove("setts");
   el.id = ""; el.classList.add("out"); setTimeout(() => el.remove(), 200);
@@ -4535,6 +4777,49 @@ function morphKids(a, b) {
   });
   while (a.childNodes.length > bn.length) a.lastChild.remove();
 }
+function statsOverviewCard(row) {
+  const ov = STATS_OVERVIEW;
+  if (!ov) return `<div class="icard istat"><div class="ich"><small>Gesamt-Statistiken</small><small class="ist-sync"><span class="ms spin">progress_activity</span>Lädt …</small></div></div>`;
+  if (ov.error) return `<div class="icard istat"><div class="ich"><small>Gesamt-Statistiken</small><button class="icon-btn ist-ref" data-s="statsref" title="Erneut laden" aria-label="Aktualisieren"><span class="ms">refresh</span></button></div><p class="ihint ist-err">${esc(ov.error)}</p></div>`;
+  const syncing = !!ov.syncing, total = ov.total || 0, totalChats = ov.total_chats || ov.chats || 0;
+  if (!ov.chats && !syncing) {
+    return `<div class="icard istat"><div class="ich"><small>Gesamt-Statistiken</small><button class="icon-btn ist-ref" data-s="statsref" title="Aktualisieren" aria-label="Aktualisieren"><span class="ms">refresh</span></button></div>
+      <p class="ihint">Noch keine echten Nachrichten erfasst. Alle Chats werden automatisch einmalig gespeichert und nur bei neuen Nachrichten aktualisiert.</p></div>`;
+  }
+  const headR = syncing
+    ? `<small class="ist-sync"><span class="ms spin">progress_activity</span>${totalChats ? `${ov.chats}/${totalChats} Chats · ` : ""}${fmtNum(total)} erfasst …</small>`
+    : `<span class="ist-head-r"><small>${ov.chats} ${ov.chats === 1 ? "Chat" : "Chats"} · ${fmtNum(total)} Nachrichten</small><button class="icon-btn ist-ref" data-s="statsref" title="Aktualisieren" aria-label="Gesamt-Statistiken aktualisieren"><span class="ms">refresh</span></button></span>`;
+  const rMe = ov.reply_mine, rOt = ov.reply_other, sg = ov.starters || {};
+  const replySub = (r) => r ? `Median ${fmtDur(r.median_s)} · ${fmtNum(r.n)}×${r.slow ? " (> 6 Std.)" : ""}` : "Noch keine Daten";
+  const appRep = (label, r) => `<span class="ist-ar"${r ? ` title="Median ${esc(fmtDur(r.median_s))}${r.slow ? " (> 6 Std.)" : ""}"` : ""}><small>${esc(label)}</small> <b>${r ? `Ø ${fmtDur(r.avg_s)}` : "—"}</b>${r ? ` <small>(${fmtNum(r.n)}×)</small>` : ""}</span>`;
+  const nets = (ov.by_network || []).length > 1 ? `<div class="ist-apps">${ov.by_network.map((b) => {
+    const hasRep = b.reply_mine || b.reply_other;
+    return `<div class="ist-app" data-net="${esc(b.network)}"><div class="ist-app-top"><span class="ist-dot"></span><b>${esc(netName(b.network) || b.network)}</b><span class="ist-app-m">${fmtNum(b.total)} (${fmtPct(b.share_pct)})</span><small>Du ${fmtPct(b.mine_pct)}</small></div>${hasRep ? `<div class="ist-app-rep">${appRep("Du", b.reply_mine)}${appRep("Andere", b.reply_other)}</div>` : ""}</div>`;
+  }).join("")}</div>` : "";
+  const previewNames = (ov.chat_list || []).slice(0, 3).map((x) => clean(x.title || "Chat")).join(", ") + ((ov.chat_list || []).length > 3 ? ` + ${ov.chat_list.length - 3} weitere` : "");
+  const body = total ? `
+    <div class="ist-sec">
+      <div class="ist-split-h"><span><b>Du</b> ${fmtPct(ov.mine_pct)} <small>(${fmtNum(ov.mine)})</small></span><span><b>Andere</b> ${fmtPct(ov.other_pct)} <small>(${fmtNum(ov.other)})</small></span></div>
+      <div class="ist-bar" role="img" aria-label="Nachrichtenanteil gesamt: Du ${fmtPct(ov.mine_pct)}, Andere ${fmtPct(ov.other_pct)}"><span class="ist-me" style="width:${ov.mine_pct}%"></span><span class="ist-ot" style="width:${ov.other_pct}%"></span></div>
+    </div>
+    <div class="ist-grid">
+      <div class="ist-box"><small>Du antwortest</small><b>${rMe ? `Ø ${fmtDur(rMe.avg_s)}` : "—"}</b><span>${esc(replySub(rMe))}</span></div>
+      <div class="ist-box"><small>Andere antworten</small><b>${rOt ? `Ø ${fmtDur(rOt.avg_s)}` : "—"}</b><span>${esc(replySub(rOt))}</span></div>
+    </div>
+    <div class="ist-box wide">
+      <div class="ist-wh"><small>Gespräche gestartet</small><small class="ist-sub">nach ≥ ${sg.gap_hours || 6} Std. Pause</small></div>
+      <div class="ist-split-h"><span><b>Du</b> ${fmtNum(sg.mine || 0)}× <small>(${fmtPct(sg.mine_pct || 0)})</small></span><span><b>Andere</b> ${fmtNum(sg.other || 0)}× <small>(${fmtPct(sg.other_pct || 0)})</small></span></div>
+      <div class="ist-bar sm"><span class="ist-me" style="width:${sg.mine_pct || 0}%"></span><span class="ist-ot" style="width:${sg.other_pct || 0}%"></span></div>
+    </div>
+    ${nets}` : `<p class="ihint">${syncing ? "Verläufe werden im Hintergrund erfasst …" : "Noch keine echten Nachrichten gespeichert."}</p>`;
+  const foot = ov.first_at
+    ? `Alle Chats (ohne Snaps) · Seit ${fmtShort.format(new Date(ov.first_at))}${new Date(ov.first_at).getFullYear()}`
+    : "Alle Chats (ohne Snaps) · Aktualisiert sich nur bei echten neuen Nachrichten";
+  return `<div class="icard istat"><div class="ich"><small>Gesamt-Statistiken</small>${headR}</div>
+    ${body}
+    ${ov.chats ? row("leaderboard", `Erfasste Chats (${ov.chats})`, esc(previewNames), 'data-s="statslist"', '<span class="ms" aria-hidden="true">chevron_right</span>') : ""}
+    <p class="ihint">${esc(foot)}</p></div>`;
+}
 function redrawSett() {
   const el = $("#sett"); if (!el) return;
   const row = (icon, main, small = "", attrs = "", end = "") => `<button class="irow" ${attrs}><span class="ms">${icon}</span><span class="it"><b>${main}</b>${small ? `<small>${small}</small>` : ""}</span>${end}</button>`;
@@ -4548,6 +4833,7 @@ function redrawSett() {
       ${row(PUSH === "on" ? "notifications_active" : "notifications_off", "Benachrichtigungen", pushTxt, `data-s="push"${PUSH === "none" ? " disabled" : ""}`, `<span class="sw${PUSH === "on" ? " on" : ""}" aria-hidden="true"></span>`)}
       ${PUSH === "on" ? row("science", "Probemeldung", "Zeigt eine Benachrichtigung auf diesem Gerät", 'data-s="test"') : ""}
       <p class="ihint">Kostet keinen Akku: Der Server weckt das Handy nur, wenn eine Nachricht kommt.</p></div>
+    ${statsOverviewCard(row)}
     <div class="icard"><small>Hintergrund</small>
       ${row("wallpaper", "Für alle Chats", esc(bgAllText()) + (bgOwnImg("*") ? " – antippen zum Ändern" : ""), 'data-s="bgall"', bgOwnImg("*") ? `<span class="bgthumb" style="background-image:url('${esc(BG.get("*"))}')" aria-hidden="true"></span>` : '<span class="ms" aria-hidden="true">chevron_right</span>')}
       ${row("contrast", "Abdunkeln für alle", esc(dimName(BG_DIM)) + (Object.keys(BG_DIMS_OF).length ? ` – ${Object.keys(BG_DIMS_OF).length} Chat(s) mit eigener Stufe` : " – damit die Nachrichten lesbar bleiben"), 'data-s="bgdim"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
@@ -4583,7 +4869,7 @@ function redrawSett() {
     <div class="icard"><small>Sprachnachrichten als Text</small>
       ${row("graphic_eq", "Umwandeln mit", PREFS.stt_cf ? `Cloudflare – ${esc(cfName(PREFS.stt_cf))}` : PREFS.stt_local ? `Lokal – ${esc(sttLocal())}` : "Beeper – die Umwandlung von Beeper Desktop", 'data-s="sttengine"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
       ${row("bolt", "Automatisch umwandeln", PREFS.stt_auto ? "An – neue Sprachnachrichten werden von selbst umgewandelt, auch wenn die App zu ist" : "Aus – erst, wenn du auf das Text-Symbol an der Sprachnachricht tippst", 'data-s="sttauto"', `<span class="sw${PREFS.stt_auto ? " on" : ""}" aria-hidden="true"></span>`)}
-      <p class="ihint">Jeder Text wird nur einmal umgewandelt und dann auf dem Server gespeichert${STT.saved ? ` (bisher ${STT.saved})` : ""} – er bleibt bei Updates erhalten und steht auf allen Geräten. Automatisch gilt für neue Sprachnachrichten anderer, die nach dem Einschalten kommen (bis 10 Minuten Länge); ältere wandelst du per Antippen um. Lokal läuft auf dem Prozessor und braucht für eine Nachricht einen Moment. Gilt auf allen Geräten.</p></div>
+      <p class="ihint">Jeder Text wird nur einmal umwandandelt und dann auf dem Server gespeichert${STT.saved ? ` (bisher ${STT.saved})` : ""} – er bleibt bei Updates erhalten und steht auf allen Geräten. Automatisch gilt für neue Sprachnachrichten anderer, die nach dem Einschalten kommen (bis 10 Minuten Länge); ältere wandelst du per Antippen um. Lokal läuft auf dem Prozessor und braucht für eine Nachricht einen Moment. Gilt auf allen Geräten.</p></div>
     <div class="icard"><small>Bestätigungscodes</small>
       ${row("mail", "Codes aus Mails", !PREFS.mail_ok ? "Nicht verfügbar – der Mail-Dienst ist nicht eingerichtet (MAIL_URL)" : PREFS.mail_codes ? "An – neue Mails werden nach Codes durchsucht und oben auf der Startseite gezeigt" : "Aus – nur Codes aus Chats erscheinen oben", 'data-s="mailcodes"', `<span class="sw${PREFS.mail_codes ? " on" : ""}" aria-hidden="true"></span>`)}
       <p class="ihint">Kommt ein Code per Chat (auch SMS) oder Mail, steht er 3 Minuten oben auf der Startseite zum Kopieren – der Server prüft das auch, wenn die App zu ist. Der Server prüft jede neue Mail, auch wenn die App zu ist, mit derselben einfachen Regel wie im Chat (keine KI). Gilt auf allen Geräten.</p></div>
@@ -4620,6 +4906,9 @@ function redrawSett() {
       ${nets().filter((n) => n !== "ida" && n !== "untis").map((n) => row(ARNET[n] ? "mark_chat_read" : "block", `${esc(netName(n))}-Chats`, esc(AR_TEXT[ARNET[n] || ""]), `data-s="netauto" data-net="${n}"`)).join("")}
       ${auto.map((c) => person(c, `${AR_TEXT[AUTOREAD.get(c.id)]}${AUTOREAD.get(c.id) === "off" && arNet(c.id) ? ` (trotz „${netName(c.network)}-Chats“)` : ""}`, `data-s="auto" data-id="${esc(c.id)}"`)).join("")}
       <p class="ihint">Pro App: alle Chats der App gelten beim Öffnen oder sofort als gelesen – in Beeper und beim Absender, soweit die App das kann. „Sofort“ meldet sich nicht aufs Handy. Einen einzelnen Chat nimmst du über Chat öffnen → oben auf den Namen → „Automatisch als gelesen“ aus oder stellst ihn anders. Zusammengeführte Chats folgen der App-Regel nicht. Gilt auf allen Geräten.</p></div>
+    <div class="icard"><small>Chats sichern</small>
+      ${row("save", "Chats automatisch sichern", PREFS.auto_keep ? "An – aktive Chats (samt Fotos & Dateien) werden automatisch auf dem Server gesichert und direkt für Statistiken genutzt" : "Aus – Chats werden nur manuell über die Chat-Info gesichert", 'data-s="autokeep"', `<span class="sw${PREFS.auto_keep ? " on" : ""}" aria-hidden="true"></span>`)}
+      <p class="ihint">Gesicherte Verläufe bleiben erhalten, auch wenn du ein Konto neu verbindest. Gilt auf allen Geräten.</p></div>
     <div class="icard"><small>Export</small>
       ${row("ios_share", "Chats exportieren (anonym)", "Ganzer Verlauf als Datei – User 1, User 2 … statt Namen", 'data-s="export"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
       ${EXPORT?.state === "running" ? row("hourglass_top", "Export läuft …", `Chat ${EXPORT.chat || 1} von ${EXPORT.chats} · ${EXPORT.msgs.toLocaleString("de-DE")} Nachrichten geladen`, "disabled") : ""}
@@ -4635,7 +4924,28 @@ document.addEventListener("click", (e) => {
   if (a === "close") return closeSett();
   if (a === "push") return PUSH === "on" ? pushOff() : pushOn();
   if (a === "test") return pushTest();
+  if (a === "statsref") return loadStatsOverview(true);
+  if (a === "statslist") {
+    const list = STATS_OVERVIEW?.chat_list || [];
+    if (!list.length) return;
+    return sheetPick(
+      list.map((x) => [
+        x.id,
+        "chat",
+        clean(x.title || "Chat"),
+        [
+          x.network ? x.network.split("|").map(netName).join(", ") : "",
+          `${fmtNum(x.total)} Nachrichten`,
+          x.reply_mine ? `Du Ø ${fmtDur(x.reply_mine.avg_s)}` : "",
+          x.reply_other ? `Ø ${fmtDur(x.reply_other.avg_s)}` : "",
+        ].filter(Boolean).join(" · "),
+      ]),
+      null,
+      (id) => { closeSett(); go(id); }
+    );
+  }
   if (a === "snaps") return setPref("snaps_quiet", !PREFS.snaps_quiet);
+  if (a === "autokeep") return setPref("auto_keep", !PREFS.auto_keep);
   if (a === "mailcodes") { if (!PREFS.mail_ok) return toast("Der Mail-Dienst ist nicht eingerichtet (MAIL_URL)"); return setPref("mail_codes", !PREFS.mail_codes).then(loadCodes); }
   if (a === "fcmfile") return fcmUpload(t.dataset.k);
   if (a === "fcmdel") return fcmRemove();
@@ -5124,7 +5434,7 @@ if (readSett()) openSett(false);
 try { const c = JSON.parse(localStorage.getItem(LIST_KEY) || "[]"); if (c.length && !S.chats.length && !S.q) { S.chats = c; S.next = null; drawList(); } } catch { /* egal */ }
 if (S.f !== "all") try { fbtnState(); } catch { /* Filter-Knopf fehlt */ }
 loadChats(S.chats.length ? { quiet: true, keep: false } : {});
-loadOrg(); loadDrafts(); loadBm(); loadKept();
+loadOrg(); loadNames(); loadDrafts(); loadBm(); loadKept();
 addEventListener("pagehide", flushDrafts);
 live(!document.hidden);
 

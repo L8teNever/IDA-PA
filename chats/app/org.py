@@ -61,6 +61,31 @@ async def get_org():
     return state()
 
 
+class ChatNameIn(BaseModel):
+    name: str = Field("", max_length=100)
+
+
+@router.get("/names")
+async def get_names():
+    return {"names": store.chat_names()}
+
+
+@router.put("/chats/{chat_id}/name")
+async def put_chat_name(chat_id: str, body: ChatNameIn):
+    _check(chat_id)
+    val = re.sub(r"\s+", " ", body.name or "").strip()[:100]
+    from . import bus, stats
+    if store.groups().get(chat_id):
+        store.set_meta(chat_id, name=val)
+        stats.invalidate_overview()
+        bus.publish({"type": "merges"})
+        return {"ok": True, "id": chat_id, "name": val, "merged": True}
+    val = store.set_chat_name(chat_id, val)
+    stats.invalidate_overview()
+    bus.publish({"type": "names"})
+    return {"ok": True, "id": chat_id, "name": val, "merged": False, "names": store.chat_names()}
+
+
 @router.put("/chats/{chat_id}/vis")
 async def put_chat_vis(chat_id: str, body: Vis):
     _check(chat_id)

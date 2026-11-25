@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     data_dir: Path = Path("/data")  # chats.db: gemerkte Nachrichten (damit Gelöschtes lesbar bleibt)
     korrektur_url: str = ""         # Dienst "korrektur" (Tippfehler-Vorschläge beim Tippen); leer = aus
     mail_url: str = ""              # Dienst "mail" (intern, z. B. http://mail:8000): neue Mails nach Bestätigungscodes durchsuchen; leer = aus
+    igstories_url: str = ""         # Dienst "igstories" (Instagram-Storys im Chat, Chat-Info → Instagram-Storys); leer = aus
     whisper_url: str = ""           # Dienst "whisper" (Sprachnachrichten lokal in Text umwandeln, Einstellungen → Sprachnachrichten); leer = nur Beeper
     ida_public_url: str = ""   # IDA_PUBLIC_URL: Link „IDA“ beim Chat mit Ida; leer = kein Link
     ida_url: str = "http://app:8000"  # IDA (intern): Tippfehler per Claude Haiku + Engine-Einstellung; leer = nur T5

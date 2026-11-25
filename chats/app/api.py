@@ -234,13 +234,15 @@ def message(m: dict, me: set[str] | None = None, names: dict[str, str] | None = 
         "read_by": seen_by(m, me or set(), names or {}), "sender_id": m.get("senderID") or "",
         "id": m.get("id"), "at": m.get("timestamp"), "mine": bool(m.get("isSender")), "unseen": bool(m.get("isUnread")) and not m.get("isSender"), "sender": m.get("senderName") or "",
         "type": (m.get("type") or "TEXT").upper(), "sys": is_system(m), "poll": is_poll(m), "text": plain(m.get("text") or ""), "deleted": bool(m.get("isDeleted")), "edited": real_edit(m),
+        **({"snap": True} if is_snap(m) else {}),
         "reply_to": m.get("linkedMessageID") or None, "reactions": reactions(m, me),
         # Erwähnungen: wen (IDs) – und ob du gemeint bist (auch @room = alle)
         "mentions": [x for x in m.get("mentions") or [] if isinstance(x, str)][:50],
         "at_me": any(x == "@room" or x in (me or set()) for x in m.get("mentions") or []),
-        "files": [{"src": a.get("srcURL") or a.get("id"), "kind": kind(a), "mime": a.get("mimeType") or "", "name": a.get("fileName") or "",
+        "files": [{"src": (s := a.get("srcURL") or a.get("id")), "kind": kind(a), "mime": a.get("mimeType") or "", "name": a.get("fileName") or "",
                    "size": a.get("fileSize") or 0, "duration": a.get("duration") or 0, "w": (a.get("size") or {}).get("width"), "h": (a.get("size") or {}).get("height"),
-                   "transcript": ((a.get("transcription") or {}).get("transcription") or "").strip(), "sticker": bool(a.get("isSticker")), "gif": bool(a.get("isGif")), "poster": media_src(a.get("posterImg"))}
+                   "transcript": ((a.get("transcription") or {}).get("transcription") or "").strip(), "sticker": bool(a.get("isSticker")), "gif": bool(a.get("isGif")), "poster": media_src(a.get("posterImg")),
+                   **({"hash": h} if s and (h := _media_hash.get(s)) else {})}
                   for a in m.get("attachments") or []],
         # Link-Vorschau (Titel, Bild), wie Beeper sie zeigt
         "links": uniq_links([{"url": l.get("originalURL") or l.get("url") or "", "title": plain(l.get("title") or "")[:200], "summary": plain(l.get("summary") or "")[:300],
@@ -389,6 +391,9 @@ async def build_list(q: str = "", unread: bool = False, inbox: str = "primary", 
     if push.snaps_quiet():
         items = await quiet_snaps(items)
     await fill_kinds(items)
+    apply_read_hold(items)
+    from . import igstories
+    igstories.apply_list(items)
     if unread:
         items = [c for c in items if c["unread"]]
     try:   # „Chat löschen“ (keep.py): ausgeblendet, bis eine neue Nachricht kommt; die Suche findet ihn aber (neu anschreiben)
@@ -406,6 +411,8 @@ _snap_sem = asyncio.Semaphore(6)
 
 
 def is_snap(m: dict) -> bool:
+    if m.get("_is_snap"):
+        return True
     t = (m.get("type") or "").upper()
     if t == "NOTICE":
         return True
@@ -762,8 +769,9 @@ async def messages(chat_id: str, cursor: str = "", direction: str = "before"):
         return await group_messages(members, cursor if direction == "before" else "")
     direction = "after" if direction == "after" else "before"
     key = (chat_id, cursor[:300]) if cursor and direction == "before" else None
+    from . import igstories
     if key and (hit := _older.get(key)) and time.monotonic() - hit[0] < OLDER_TTL:
-        return hit[1]   # ältere Seiten ändern sich kaum: "Ältere laden" kommt dann sofort
+        return igstories.inject(chat_id, hit[1], False)   # ältere Seiten ändern sich kaum: "Ältere laden" kommt dann sofort
     d = await fetch_messages(chat_id, cursor[:300], direction)
     out = shape_messages(d, chat_id)
     await mark_failed_edits(chat_id, out["items"])
@@ -772,7 +780,7 @@ async def messages(chat_id: str, cursor: str = "", direction: str = "before"):
         if len(_older) > 400:
             _older.clear()
         _older[key] = (time.monotonic(), out)
-    return out
+    return igstories.inject(chat_id, out, not cursor and direction == "before")
 
 
 OLDER_TTL = 600
@@ -1137,7 +1145,8 @@ async def group_messages(members: list[str], cursor: str) -> dict:
                 return c, await untis.messages(c[len("untis:"):], cur[c][:300], "before")
             p = shape_messages(await fetch_messages(c, cur[c][:300], "before"), c)
             await mark_failed_edits(c, p["items"])
-            return c, p
+            from . import igstories
+            return c, igstories.inject(c, p, not cur[c])
         except HTTPException:
             return c, None
     pages = await asyncio.gather(*(one(c) for c in todo))
@@ -1197,6 +1206,9 @@ async def merge_settings(grp: str, body: MergeMeta):
         if v and v not in ids:
             raise HTTPException(400, "Chat gehört nicht dazu")
     store.set_meta(grp, name=body.name.strip() if body.name is not None else None, avatar=body.avatar, send=body.send)
+    from . import stats
+    stats.invalidate_overview()
+    bus.publish({"type": "merges"})
     return {"ok": True}
 
 
@@ -1205,6 +1217,8 @@ async def merge(body: Merge):
     check_ids(*[c.id for c in body.chats])
     grp = store.merge([c.model_dump() for c in body.chats])
     await expand_beeper_members([c.id for c in body.chats])   # ein Beeper-Sammelchat kommt als die Chats dahinter in die Gruppe
+    from . import stats
+    stats.invalidate_overview()
     return {"ok": True, "id": store.group_of(grp) or grp}
 
 
@@ -1232,7 +1246,10 @@ async def expand_beeper_members(ids: list[str]) -> bool:
 @router.delete("/merges/{grp}")
 async def unmerge(grp: str, chat: str = ""):
     check_ids(grp, *([chat] if chat else []))
-    return {"ok": True, "id": store.split(grp, chat or None)}
+    res = store.split(grp, chat or None)
+    from . import stats
+    stats.invalidate_overview()
+    return {"ok": True, "id": res}
 
 
 class DeadOp(BaseModel):
@@ -1373,6 +1390,8 @@ async def replace_dead_merges(body: DeadReplace):
             _older.pop(k, None)
     _chats_cache = None
     list_dirty()
+    from . import stats
+    stats.invalidate_overview()
     bus.publish({"type": "merges"})
     bus.publish({"type": "org"})
     if res["ui"]:
@@ -1429,7 +1448,9 @@ async def bg_image_get(bid: str):
 
 async def archive(chat_id: str) -> None:
     """Neueste Seite eines Chats holen, nur damit sie gemerkt ist (läuft im Hintergrund, siehe live.py)."""
-    shape_messages(await fetch_messages(chat_id, "", "before"), chat_id)
+    for sub in group_members(chat_id) or [chat_id]:
+        if sub != "ida" and not sub.startswith(("untis:", "kept:")):
+            shape_messages(await fetch_messages(sub, "", "before"), sub)
 
 
 @router.delete("/chats/{chat_id}/messages/{msg_id}")
@@ -1471,13 +1492,16 @@ async def send(chat_id: str, body: Send):
     text = body.text.strip()
     if not text:
         raise HTTPException(400, "Leere Nachricht")
+    from . import stats
     rich = with_mentions(text, body.mentions) if body.mentions else text
     if rich != text:   # mit Erwähnung: über die REST-API (nimmt Markdown an)
         check_ids(chat_id)
         out = await rest_call("POST", f"/v1/chats/{quote(chat_id, safe='')}/messages",
                               {"text": rich, **({"replyToMessageID": body.reply_to} if body.reply_to else {})})
+        stats.on_chat_activity(chat_id)
         return {"ok": True, "info": str(out)[:300]}
     out = await call(beeper().text, "send_message", {"chatID": chat_id, "text": text, "replyToMessageID": body.reply_to})
+    stats.on_chat_activity(chat_id)
     return {"ok": True, "info": out[:300]}
 
 
@@ -1668,21 +1692,36 @@ async def korrektur_antwort(body: AntwortReq):
     return {"vorschlaege": v}
 
 
+IGSTORY_SRC = re.compile(r"^igstory:\d{1,30}\.(jpg|mp4)$")   # gesicherte Instagram-Story (igstories.py)
+
+
 def is_local(src: str) -> bool:
     return bool(LOCAL.match(src)) and ".." not in src
 
 
 def check_src(src: str) -> None:
-    if not (SRC.match(src) or is_local(src) or src.startswith(("untis:", "ida:"))):
+    if not (SRC.match(src) or is_local(src) or src.startswith(("untis:", "ida:")) or IGSTORY_SRC.match(src)):
         raise HTTPException(400, "Ungültige Adresse")
 
 
 MEDIA_MAX = 60 * 1024 * 1024     # größer wird nichts geholt
 MEDIA_CACHE = 120 * 1024 * 1024  # so viel hält der Dienst im Speicher (zuletzt benutzte zuerst raus)
 _media: "dict[str, tuple[bytes, str]]" = {}
+_media_hash: "dict[str, str]" = {}
 _media_size = 0
 _media_locks: "dict[str, asyncio.Lock]" = {}
 _media_gate = asyncio.Semaphore(6)   # mehrere Bilder gleichzeitig, aber Beeper nicht überrennen
+
+
+def _remember_hash(src: str, data: bytes, ct: str) -> str | None:
+    if not src or not ct.startswith("image/") or len(data) > store.MAX_STICKER:
+        return None
+    sid = store.sticker_id(data)
+    _media_hash.pop(src, None)
+    if len(_media_hash) >= 5000:
+        _media_hash.pop(next(iter(_media_hash)))
+    _media_hash[src] = sid
+    return sid
 
 
 async def fetch_media(src: str, mime: str) -> tuple[bytes, str]:
@@ -1729,6 +1768,8 @@ async def media_bytes(src: str, mime: str) -> tuple[bytes, str]:
     global _media_size
     if src in _media:
         _media[src] = _media.pop(src)   # als zuletzt benutzt merken
+        if src not in _media_hash:
+            _remember_hash(src, *_media[src])
         return _media[src]
     lock = _media_locks.setdefault(src, asyncio.Lock())   # dieselbe Datei nur einmal holen, verschiedene parallel
     async with lock:
@@ -1739,6 +1780,7 @@ async def media_bytes(src: str, mime: str) -> tuple[bytes, str]:
         if len(data) > MEDIA_MAX:
             raise HTTPException(413, "Datei zu groß")
         _media[src] = (data, ct)
+        _remember_hash(src, data, ct)
         _media_size += len(data)
         while _media_size > MEDIA_CACHE and len(_media) > 1:
             _, (old, _) = next(iter(_media.items()))
@@ -1964,28 +2006,107 @@ async def archive_chat(chat_id: str, body: Archive):
     return {"ok": True}
 
 
+_read_hold: dict[str, tuple[str, float, bool]] = {}   # Chat -> (at, läuft ab, Snaps mitgelesen)
+READ_HOLD_S = 120.0
+
+
+def apply_read_hold(items: list[dict]) -> list[dict]:
+    """Hält kürzlich gelesene Chats auf 0 ungelesen, bis Beeper nachzieht oder etwas Neueres kommt."""
+    if not _read_hold:
+        return items
+    now = time.monotonic()
+    for c in items:
+        cid = str(c.get("id") or "")
+        hold = _read_hold.get(cid)
+        if not hold:
+            continue
+        at_hold, exp, snaps_ok = hold
+        cur_at = c.get("at") or ""
+        if now > exp or (at_hold and cur_at > at_hold):
+            _read_hold.pop(cid, None)
+            continue
+        if not c.get("unread") and (not snaps_ok or not c.get("snaps")):
+            _read_hold.pop(cid, None)
+            continue
+        c["unread"] = 0
+        if snaps_ok and "snaps" in c:
+            c["snaps"] = 0
+    return items
+
+
+def _clear_read_caches(ids: set[str]) -> None:
+    global _pins, _chats_cache
+    _pins = _chats_cache = None
+    for i in ids:
+        _snap_cache.pop(i, None)
+    for k in [k for k, (_, v) in _subs_cache.items() if v and any(x.get("id") in ids for x in v)]:
+        _subs_cache.pop(k, None)
+
+
+def _known_at(ids: set[str]) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for c in (_snap.get("out") or {}).get("items") or []:
+        cid = str(c.get("id") or "")
+        if cid in ids and c.get("at"):
+            out[cid] = str(c["at"])
+    if _chats_cache:
+        for c in _chats_cache[1]:
+            at = str(c.get("lastActivity") or "")
+            if not at:
+                continue
+            for k in (c.get("localChatID"), c.get("id")):
+                if k and str(k) in ids and str(k) not in out:
+                    out[str(k)] = at
+    return out
+
+
 class ReadBody(BaseModel):
     snaps: bool = False   # Knopf „Als gesehen markieren“ am Snap: auch bei „Nur per Knopf“ öffnen
+    at: str = Field("", max_length=60)
 
 
 @router.post("/chats/{chat_id}/read")
 async def mark_read(chat_id: str, body: ReadBody | None = None):
     """Chat in Beeper als gelesen markieren – damit auch in Beeper und (je nach Netzwerk) beim Absender."""
     check_ids(chat_id)
+    members = group_members(chat_id) or [chat_id]
+    from . import igstories
+    if igstories.mark_seen(members):   # neue Instagram-Storys gelten mit dem Chat als gelesen
+        _clear_read_caches(set(members) | {chat_id})
+    snaps_ok = bool(body and body.snaps)
+    req_at = (body.at if body else "") or ""
     errs: list[Exception] = []
-    for c in group_members(chat_id) or [chat_id]:   # zusammengeführt: alle Chats der Gruppe – einer, der nicht geht, hält die anderen nicht auf
+    read_ids: list[str] = []
+    for c in members:   # zusammengeführt: alle Chats der Gruppe – einer, der nicht geht, hält die anderen nicht auf
         try:
             if c.startswith("untis:"):
                 from . import untis
                 await untis.read(c[len("untis:"):])
+                read_ids.append(c)
             elif c == "ida":
                 from . import ida
                 await ida.ida_read()
+                read_ids.append(c)
             else:
-                await beeper_read(c, bool(body and body.snaps))
+                if await beeper_read(c, snaps_ok) is not False:
+                    read_ids.append(c)
         except Exception as e:  # noqa: BLE001
             log.warning("Chat %s gelesen markieren fehlgeschlagen: %s", c, getattr(e, "detail", e))
             errs.append(e)
+    if read_ids:
+        all_ids = set(read_ids) | ({chat_id} if len(read_ids) == len(members) else set())
+        known_at = _known_at(all_ids | {chat_id})
+        exp = time.monotonic() + READ_HOLD_S
+        for rid in read_ids:
+            m_at = max(req_at, known_at.get(rid, "")) if rid == chat_id else (known_at.get(rid, "") or req_at)
+            _read_hold[rid] = (m_at, exp, snaps_ok)
+        seen_at = req_at or max((_read_hold[r][0] for r in read_ids), default="") or known_at.get(chat_id, "")
+        if len(read_ids) == len(members) and chat_id not in _read_hold:
+            _read_hold[chat_id] = (seen_at, exp, snaps_ok)
+        _clear_read_caches(all_ids)
+        list_dirty()
+        pub_ids = list(dict.fromkeys([chat_id, *read_ids] if len(read_ids) == len(members) else read_ids))
+        bus.publish({"type": "read", "id": chat_id, "ids": pub_ids, "at": seen_at, "snaps": snaps_ok})
     asyncio.create_task(push.dismiss(chat_id if group_members(chat_id) else push.note_key(chat_id)))   # Meldung am Handy weg
     if errs:
         raise errs[0]
@@ -2037,39 +2158,45 @@ async def merged_parts(chat_id: str) -> list[tuple[str, bool]]:
     return [p for p in await asyncio.gather(*(part(x) for x in subs)) if p]
 
 
-async def beeper_read(chat_id: str, snaps: bool = False) -> None:
+async def beeper_read(chat_id: str, snaps: bool = False) -> bool:
     """In Beeper gelesen markieren. Ein Sammelchat von Beeper (mehrere Chats zu einem) wird über die Chats dahinter gelesen markiert,
-    die noch Ungelesenes haben; geht einer nicht, kommen die übrigen trotzdem dran, danach der erste Fehler."""
+    die noch Ungelesenes haben; geht einer nicht, kommen die übrigen trotzdem dran, danach der erste Fehler. False = wegen „Nur per Knopf“ übersprungen."""
     errs: list[HTTPException] = []
     todo = await merged_parts(chat_id) or [(chat_id, True)]
+    did_any = False
+    had_unread = False
     for sub, unread in todo:
         if not unread:
             continue
+        had_unread = True
         try:
-            await read_chat(sub, snaps)
+            if await read_chat(sub, snaps) is not False:
+                did_any = True
         except HTTPException as e:
             log.warning("Chat %s (Teil von %s) gelesen markieren fehlgeschlagen: %s", sub, chat_id, e.detail)
             errs.append(e)
     if errs:
         raise errs[0]
+    return did_any or not had_unread
 
 
-async def read_chat(chat_id: str, snaps: bool = False) -> None:
+async def read_chat(chat_id: str, snaps: bool = False) -> bool:
     """In Beeper gelesen markieren – ausdrücklich bis zur neuesten Nachricht. Snapchat reicht das nicht: dort gilt ein Snap
     erst als geöffnet, wenn der Chat in Beeper Desktop wirklich aufgeht, und zwar solange er noch ungelesen ist. Deshalb
-    öffnet open_in_beeper den Chat ZUERST und markiert erst danach als gelesen."""
+    öffnet open_in_beeper den Chat ZUERST und markiert erst danach als gelesen. False = wegen „Nur per Knopf“ übersprungen."""
     info: dict = {}
     mid, net = await newest_incoming(chat_id, info)
     # Einstellung „Snaps als gesehen markieren“: „button“ = nur über den Knopf am Snap (snaps=True). Sonst bleibt ein Chat mit
     # ungeöffnetem Snap in Beeper ungelesen – sonst gälte der Snap nie mehr als geöffnet und der Knopf ginge nicht mehr.
     if mid and any(n in net for n in OPEN_NETS) and info.get("snap") and not snaps and push.prefs()["snap_seen"] == "button":
-        return
+        return False
     if mid and get_settings().snap_open and any(n in net for n in OPEN_NETS):   # SNAP_OPEN (Standard an)
         t = asyncio.create_task(open_in_beeper(chat_id, mid))
         _open_tasks.add(t)
         t.add_done_callback(_open_tasks.discard)
-        return
+        return True
     await send_read(chat_id, mid)
+    return True
 
 
 async def send_read(chat_id: str, mid: str | None) -> None:
@@ -2200,6 +2327,9 @@ async def pinned() -> list[dict]:
     b_pins = await split_merged(b_pins, with_last=True, sort=False, extra={"pinned": True})
     seen = {x["id"] for x in loc}
     out = await fill_kinds(await fill_nets((loc + [x for x in b_pins if x["id"] not in seen])[:PIN_MAX]))
+    apply_read_hold(out)
+    from . import igstories
+    igstories.apply_list(out)
     _pins = (time.monotonic(), out)
     return out
 
@@ -2247,6 +2377,13 @@ async def mark_unread(chat_id: str, body: Unread | None = None):
         check_ids(mid)
     chat = await rest_call("POST", f"/v1/chats/{quote(chat_id, safe='')}/unread", {"messageID": mid} if mid else {})
     n = chat.get("unreadCount") if isinstance(chat, dict) else None
+    ids = list(dict.fromkeys([chat_id, *(group_members(chat_id) or [])]))
+    for i in ids:
+        _read_hold.pop(i, None)
+    _clear_read_caches(set(ids))
+    list_dirty()
+    cnt = n if isinstance(n, int) else 1
+    bus.publish({"type": "unread", "id": chat_id, "ids": ids, "unread": cnt})
     return {"ok": True, "unread": n if isinstance(n, int) else None}
 
 
@@ -2354,7 +2491,11 @@ async def send_attachment(chat_id: str, data: bytes, name: str, mime: str, kind_
         body["text"] = text.strip()[:8000]
     if reply_to:
         body["replyToMessageID"] = reply_to
-    return await rest_call("POST", f"/v1/chats/{quote(chat_id, safe='')}/messages", body)
+    res = await rest_call("POST", f"/v1/chats/{quote(chat_id, safe='')}/messages", body)
+    from . import stats
+    if text.strip() or not SNAP_FILE.match(name):
+        stats.on_chat_activity(chat_id)
+    return res
 
 
 # ---------------- Sticker-Favoriten ----------------
@@ -2395,7 +2536,20 @@ async def sticker_add(body: StickerAdd):
         raise HTTPException(415, "Das ist kein Bild-Sticker")
     if len(data) > store.MAX_STICKER:
         raise HTTPException(413, "Sticker zu groß")
-    return {"ok": True, "id": store.add_sticker(data, ct, body.src)}
+    already = store.has_sticker(store.sticker_id(data))
+    return {"ok": True, "id": store.add_sticker(data, ct, body.src), "already": already}
+
+
+@router.get("/stickers/check")
+async def sticker_check(src: str, mime: str = ""):
+    """Prüft per SHA-256, ob ein Sticker (auch mit anderer Beeper-Quelle) schon in den Favoriten liegt."""
+    check_src(src)
+    if not (sid := _media_hash.get(src)):
+        data, ct = await media_bytes(src, mime)
+        if not ct.startswith("image/") or len(data) > store.MAX_STICKER:
+            return {"id": None, "favorite": False}
+        sid = _remember_hash(src, data, ct)
+    return {"id": sid, "favorite": bool(sid and store.has_sticker(sid))}
 
 
 @router.get("/stickers/{sid}")

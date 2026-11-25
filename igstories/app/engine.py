@@ -1,0 +1,291 @@
+"""Instagram-Anbindung (instagrapi): Login mit gemerkter Sitzung, Story-Leiste in Abständen wie ein Mensch, Storys sichern.
+
+Grundsätze:
+- Nichts gilt als gesehen: weder story_seen noch media_seen wird je aufgerufen (die Person sieht nicht, dass du sie angeschaut hast).
+- Ohne beobachtete Personen geht keine einzige Anfrage an Instagram.
+- Pro Runde höchstens zwei Anfragen: die Story-Leiste (wie beim Öffnen der App) und – nur wenn nötig – ein gebündeltes
+  reels_media für die beobachteten Personen (wie das Antippen ihrer Storys).
+- Bei „bitte warten“/Rate-Limit/Bestätigung: lange Pause statt erneut versuchen.
+Alles hier läuft in einem eigenen Thread (instagrapi ist blockierend) – nie in der Ereignisschleife des Servers."""
+import json
+import logging
+import random
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from . import db, parse
+from .config import get_settings
+
+log = logging.getLogger("igstories")
+
+REELS_BATCH = 20
+
+
+class Engine:
+    def __init__(self) -> None:
+        self.cl = None
+        self.status = "aus"          # aus | anmelden | ok | bestätigung nötig | pause | fehler
+        self.error = ""
+        self.last_poll = 0.0
+        self.next_poll = 0.0
+        self.pause_until = 0.0
+        self._wake = threading.Event()
+        self._code = threading.Event()
+        self._code_val = ""
+        self._stop = False
+        self._thread: threading.Thread | None = None
+
+    # ---------------- Zustand / Steuerung ----------------
+    @property
+    def data(self) -> Path:
+        return Path(get_settings().ig_data)
+
+    def watch(self) -> list[str]:
+        try:
+            return [u for u in json.loads(db.get_meta("watch", "[]")) if isinstance(u, str)]
+        except ValueError:
+            return []
+
+    def set_watch(self, names: list[str]) -> list[str]:
+        clean = sorted({n.strip().lstrip("@").lower() for n in names if n and n.strip()})[:200]
+        added = set(clean) - set(self.watch())
+        db.set_meta("watch", json.dumps(clean))
+        if added and self.status in ("ok", "aus", "anmelden"):
+            # Neu eingeschaltet: bald einmal nachsehen (nicht sofort – wie jemand, der kurz danach die App öffnet)
+            self.next_poll = min(self.next_poll or 1e18, time.time() + random.uniform(45, 120))
+            self._wake.set()
+        return clean
+
+    def view(self) -> dict:
+        s = get_settings()
+        return {"status": self.status, "error": self.error, "configured": bool(s.ig_username and s.ig_password),
+                "last_poll": self.last_poll, "next_poll": self.next_poll, "pause_until": self.pause_until, "watch": len(self.watch())}
+
+    def poll_soon(self) -> bool:
+        if time.time() - self.last_poll < 120:   # nicht öfter als alle 2 Minuten von Hand
+            return False
+        self.next_poll = time.time() + random.uniform(3, 10)
+        self._wake.set()
+        return True
+
+    def challenge_code(self, code: str) -> bool:
+        if self.status != "bestätigung nötig":
+            return False
+        self._code_val = code.strip()
+        self._code.set()
+        return True
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(target=self._run, name="igstories", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop = True
+        self._wake.set()
+        self._code.set()
+
+    # ---------------- Mensch-ähnliche Pausen ----------------
+    @staticmethod
+    def human_delay(lo: float = 1.5, hi: float = 3.5) -> None:
+        mean, sigma = (lo + hi) / 2, (hi - lo) / 4
+        time.sleep(max(lo, min(hi, random.gauss(mean, sigma))))
+
+    def _interval(self) -> float:
+        s = get_settings()
+        base = random.uniform(s.ig_poll_min_s, s.ig_poll_max_s)
+        hour = datetime.now(ZoneInfo(s.ig_tz)).hour
+        return base * (s.ig_night_factor if hour < 7 else 1.0)
+
+    # ---------------- Login ----------------
+    def _challenge_handler(self, username, choice=None) -> str:
+        """instagrapi fragt nach dem Code (Mail/SMS von Instagram): warten, bis er über POST /challenge kommt (höchstens 15 Min.)."""
+        self.status, self.error = "bestätigung nötig", f"Instagram hat einen Bestätigungscode geschickt ({choice or 'Mail/SMS'})"
+        self._code.clear()
+        self._code.wait(900)
+        code, self._code_val = self._code_val, ""
+        if not code:
+            raise RuntimeError("Kein Bestätigungscode eingegeben")
+        self.status, self.error = "anmelden", ""
+        return code
+
+    def _login(self) -> bool:
+        from instagrapi import Client
+        from instagrapi.exceptions import LoginRequired
+        s = get_settings()
+        if not (s.ig_username and s.ig_password):
+            self.status, self.error = "aus", "IG_USERNAME/IG_PASSWORD fehlen"
+            return False
+        self.status = "anmelden"
+        sess = self.data / "session.json"
+        cl = Client()
+        cl.delay_range = [2, 5]
+        cl.challenge_code_handler = self._challenge_handler
+        try:
+            cl.set_locale("de_DE")
+            cl.set_country("DE")
+            cl.set_country_code(49)
+            cl.set_timezone_offset(int(datetime.now(ZoneInfo(s.ig_tz)).utcoffset().total_seconds()))
+        except Exception:  # noqa: BLE001 – ältere instagrapi-Fassungen
+            pass
+        if sess.is_file():
+            # Gemerkte Sitzung samt Gerät: kein neues Gerät für Instagram, meist gar kein Login-Aufruf
+            cl.load_settings(sess)
+            cl.login(s.ig_username, s.ig_password)
+            try:
+                self.human_delay(1.2, 2.5)
+                cl.get_timeline_feed()
+            except LoginRequired:
+                old = cl.get_settings()
+                cl.set_settings({})
+                cl.set_uuids(old.get("uuids") or {})
+                self.human_delay(2.5, 4.5)
+                cl.login(s.ig_username, s.ig_password)
+        else:
+            self.human_delay(2.5, 4.5)
+            cl.login(s.ig_username, s.ig_password)
+        self.data.mkdir(parents=True, exist_ok=True)
+        cl.dump_settings(sess)
+        self.cl = cl
+        self.status, self.error = "ok", ""
+        log.info("Instagram angemeldet")
+        return True
+
+    # ---------------- Eine Runde ----------------
+    def _download(self, url: str, dest: Path) -> bool:
+        if not url:
+            return False
+        if dest.is_file():
+            return True
+        import requests
+        try:
+            r = requests.get(url, timeout=60, headers={"User-Agent": getattr(self.cl, "user_agent", "") or "Instagram"})
+            if r.status_code != 200 or not r.content:
+                return False
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_suffix(dest.suffix + ".part")
+            tmp.write_bytes(r.content)
+            tmp.replace(dest)
+            return True
+        except Exception as e:  # noqa: BLE001
+            log.info("Download %s: %s", dest.name, e)
+            return False
+
+    def _reels_media(self, user_pks: list[str]) -> dict[str, list[dict]]:
+        from instagrapi import config as igconf
+        out: dict[str, list[dict]] = {}
+        for i in range(0, len(user_pks), REELS_BATCH):
+            part = user_pks[i:i + REELS_BATCH]
+            if i:
+                self.human_delay(2.0, 4.5)
+            res = self.cl.private_request("feed/reels_media/", {
+                "supported_capabilities_new": json.dumps(igconf.SUPPORTED_CAPABILITIES),
+                "source": "reel_feed_timeline", "_uid": str(self.cl.user_id), "_uuid": self.cl.uuid, "user_ids": part})
+            got = parse.reels(res)
+            for pk in part:   # wer in der (erfolgreichen) Antwort fehlt, hat gerade keine Storys
+                out[pk] = got.get(pk, [])
+        return out
+
+    def poll(self) -> dict:
+        """Eine Runde: Story-Leiste, dann gebündelt die Storys der beobachteten Personen mit Neuem oder laufenden Storys."""
+        db.expire_old()
+        watch = self.watch()
+        if not watch:
+            return {"skipped": "niemand beobachtet"}
+        self.human_delay(1.5, 3.2)
+        tray = parse.tray(self.cl.get_reels_tray_feed(reason="pull_to_refresh"))
+        self.last_poll = time.time()
+        in_tray = {t["username"]: t for t in tray if t["username"] in watch}
+        for t in in_tray.values():
+            db.put_user(t["username"], t["pk"], t["full_name"])
+        known_users = db.users(watch)
+        fresh = [t["pk"] for name, t in in_tray.items() if t["latest"] > known_users.get(name, {}).get("latest", 0)]
+        # laufende Storys prüfen (gelöscht?): nur bei beobachteten Personen
+        watched_pks = {u["pk"] for u in known_users.values() if u.get("pk")}
+        check = [pk for pk in db.live_users() if pk in watched_pks]
+        todo = list(dict.fromkeys(fresh + check))
+        if not todo:
+            return {"tray": len(tray), "checked": 0, "new": 0}
+        self.human_delay(1.0, 2.8)
+        reels = self._reels_media(todo)
+        live = db.live_of(todo)
+        new = gone = 0
+        media = self.data / "media"
+        for upk, items in reels.items():
+            ids = {s["pk"] for s in items}
+            for s in sorted(items, key=lambda x: x["taken_at"]):
+                if s["pk"] in db.known([s["pk"]]):
+                    continue
+                # Sofort herunterladen: die Adressen von Instagram laufen nach Stunden ab
+                s["has_img"] = self._download(s["img_url"], media / f"{s['pk']}.jpg")
+                s["has_vid"] = self._download(s["vid_url"], media / f"{s['pk']}.mp4") if s["kind"] == "video" else False
+                if not s["has_img"] and not s["has_vid"]:
+                    continue
+                if db.add(s):
+                    new += 1
+                self.human_delay(0.4, 1.2)
+            for pk in live.get(upk, []):
+                if pk not in ids:
+                    db.gone(pk)
+                    gone += 1
+        for name, t in in_tray.items():
+            db.set_latest(name, t["latest"])
+        return {"tray": len(tray), "checked": len(todo), "new": new, "gone": gone}
+
+    def _cleanup_media(self) -> None:
+        keep = get_settings().ig_media_keep_days * 86400
+        for p in (self.data / "media").glob("*"):
+            try:
+                if time.time() - p.stat().st_mtime > keep:
+                    p.unlink()
+            except OSError:
+                pass
+
+    # ---------------- Schleife ----------------
+    def _run(self) -> None:
+        from instagrapi.exceptions import ChallengeRequired, LoginRequired, PleaseWaitFewMinutes, RateLimitError
+        db.init(str(self.data / "igstories.db"))
+        if not self.next_poll:
+            self.next_poll = time.time() + random.uniform(20, 60)
+        while not self._stop:
+            wait = max(1.0, self.next_poll - time.time())
+            self._wake.wait(min(wait, 300))
+            self._wake.clear()
+            if self._stop:
+                return
+            if time.time() < self.next_poll:
+                continue
+            if not self.watch():
+                db.expire_old()
+                self.next_poll = time.time() + 300
+                continue
+            try:
+                if self.cl is None and not self._login():
+                    self.next_poll = time.time() + 3600
+                    continue
+                res = self.poll()
+                log.info("Runde: %s", res)
+                self.status, self.error = "ok", ""
+                self._cleanup_media()
+                self.next_poll = time.time() + self._interval()
+            except (PleaseWaitFewMinutes, RateLimitError) as e:
+                self.pause_until = time.time() + random.uniform(3600, 7200)
+                self.status, self.error = "pause", f"Instagram bremst: {e}"[:300]
+                self.next_poll = self.pause_until
+                log.warning("Instagram bremst – Pause bis %s", time.strftime("%H:%M", time.localtime(self.pause_until)))
+            except (ChallengeRequired, LoginRequired) as e:
+                self.cl = None
+                self.status, self.error = "fehler", f"Anmeldung nötig: {e}"[:300]
+                self.next_poll = time.time() + random.uniform(3600, 5400)
+                log.warning("Instagram-Anmeldung: %s", e)
+            except Exception as e:  # noqa: BLE001 – die Schleife darf nie sterben
+                self.status, self.error = "fehler", str(e)[:300]
+                self.next_poll = time.time() + random.uniform(1200, 2400)
+                log.warning("Runde fehlgeschlagen: %s", e)
+
+
+engine = Engine()

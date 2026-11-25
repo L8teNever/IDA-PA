@@ -156,6 +156,7 @@ services:
       KORREKTUR_URL: ${KORREKTUR_URL:-http://korrektur:8000}   # leer = keine Korrekturvorschläge
       MAIL_URL: ${CHATS_MAIL_URL:-http://mail:8000}            # Codes aus Mails (Einstellungen → Bestätigungscodes); leer = aus
       WHISPER_URL: ${WHISPER_URL:-http://whisper:8000}         # lokale Umwandlung von Sprachnachrichten (Dienst whisper); leer = nur Beeper
+      IGSTORIES_URL: ${IGSTORIES_URL:-http://igstories:8000}   # Instagram-Storys im Chat (Dienst igstories, Chat-Info → Instagram-Storys); leer = aus
       IDA_URL: ${CHATS_IDA_URL:-http://app:8000}   # Tippfehler per Claude Haiku (Einstellungen → Tippfehler in IDA); leer = nur das lokale T5-Modell
     volumes:
       - chats-data:/data       # chats.db: gemerkte Nachrichten (Gelöschtes bleibt lesbar), umgewandelte Sprachnachrichten (Text bleibt gesichert), Einstellungen, Geplantes
@@ -192,6 +193,24 @@ services:
     volumes:
       - whisper-data:/data     # hf/: das heruntergeladene Modell
     mem_limit: ${WHISPER_MEM:-4g}
+    labels:
+      com.centurylinklabs.watchtower.enable: "true"
+
+  # IDA Instagram-Storys – holt Storys ausgewählter Personen für IDA Chats (instagrapi, ohne „gesehen“). Kein Port nach außen: nur "chats"
+  # fragt hier. Ohne beobachtete Person (Chat-Info → Instagram-Storys) geht keine Anfrage an Instagram. Sitzung, Storys und Dateien
+  # liegen im Volume igstories-data. Login nur über die .env (IG_USERNAME, IG_PASSWORD). Siehe docs/IGSTORIES.md
+  igstories:
+    image: ${IGSTORIES_IMAGE:-ghcr.io/l8tenever/ida-igstories:latest}
+    pull_policy: always
+    restart: unless-stopped
+    environment:
+      IG_USERNAME: ${IG_USERNAME:-}
+      IG_PASSWORD: ${IG_PASSWORD:-}
+      IG_POLL_MIN_S: ${IG_POLL_MIN_S:-900}     # Story-Leiste zufällig alle 15–25 Min. abrufen, nachts seltener
+      IG_POLL_MAX_S: ${IG_POLL_MAX_S:-1500}
+    volumes:
+      - igstories-data:/data   # session.json (Sitzung + Gerät), igstories.db, media/
+    mem_limit: ${IGSTORIES_MEM:-512m}
     labels:
       com.centurylinklabs.watchtower.enable: "true"
 
@@ -556,6 +575,7 @@ volumes:
   chats-data:
   korrektur-data:
   whisper-data:
+  igstories-data:
   piper-data:
   docs-data:
   launcher-data:

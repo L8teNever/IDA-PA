@@ -1,0 +1,73 @@
+# Instagram-Storys im Chat (Dienst `igstories`)
+
+Für einzelne Instagram-Chats eingeschaltet, erscheint jede neue Story der Person **im Chat mit ihr**, als hätte sie das Bild oder
+Video geschickt. Das passiert nur in IDA Chats, Beeper und Instagram bleiben unberührt.
+
+- Darüber steht „📖 Story von …“. Bei Enge-Freunde-Storys kommen ein grünes Abzeichen „Enge Freunde“ und ein grüner Rand dazu.
+- Videos laufen komplett im Chat.
+- Wird eine Story gelöscht, bleibt sie mit „Story gelöscht“ stehen. Nach 24 Stunden heißt es „Abgelaufen“.
+- Die Person sieht nicht, dass du die Story angeschaut hast: `story_seen` und `media_seen` werden nie aufgerufen.
+
+## Einschalten (pro Person)
+
+Chat-Info eines Instagram-Einzelchats → **Instagram-Storys**. Bei zusammengeführten Chats steht dort jeder Instagram-Chat aus der
+Gruppe einzeln. Standard ist **Aus**.
+
+| Modus | Verhalten |
+|---|---|
+| Aus | Keine Storys |
+| Still | Storys erscheinen im Chat, der Chat wird aber nicht ungelesen |
+| Als neu | Chat wird ungelesen und rutscht nach oben, Vorschau „📖 Story“, keine Benachrichtigung |
+| Neu mit Push | Wie „Als neu“, zusätzlich Benachrichtigung aufs Handy („📖 Neue Story“ bzw. „💚 Neue Story (Enge Freunde)“). Stummgeschaltete Chats bleiben still |
+
+Storys, die beim Einschalten schon laufen, erscheinen im Chat, zählen aber nicht als neu. Beim Öffnen des Chats (gelesen) zählen
+neue Storys nicht mehr als ungelesen.
+
+## Aufbau
+
+- **`igstories/`** ist ein eigener Dienst ohne Port nach außen. Er hält den Instagram-Login (instagrapi), ruft die Story-Leiste ab
+  und lädt Bilder und Videos sofort herunter, weil die Instagram-Adressen nach Stunden ablaufen. Dazu merkt er sich die Storys in
+  `/data/igstories.db`, jede Änderung mit einer fortlaufenden Nummer.
+  - `PUT /api/v1/watch`: wen beobachten (Instagram-Benutzernamen)
+  - `GET /api/v1/stories?since=N`: neue und geänderte Storys
+  - `GET /api/v1/media/{pk}/image|video`
+  - `GET /api/v1/status`, `POST /api/v1/poll`, `POST /api/v1/challenge`
+- **`chats/app/igstories.py`** in IDA Chats:
+  - Speichert den Modus pro Chat (`ig_watch`) und schickt die Beobachtungsliste an den Dienst.
+  - Holt alle 60 s Neues und sichert die Dateien als `igstory:<pk>.jpg|.mp4` in chats.db.
+  - Mischt die Storys in den Verlauf (`inject`, nur auf der passenden Seite) und zählt sie in der Chatliste als ungelesen (`apply_list`).
+  - Meldet neue Storys über SSE und Push (`announce`).
+  - Storys landen nicht in Statistik oder Sicherung, weil sie erst nach `shape_messages` dazukommen.
+- Die Benutzernamen liefert Beeper: `GET /v1/chats/{id}` → `participants[].username`.
+
+## Wie ein Mensch
+
+- **Seltene Abrufe:** Die Story-Leiste wird zufällig alle 15–25 Minuten abgerufen (`IG_POLL_MIN_S`/`IG_POLL_MAX_S`), nachts
+  (0–7 Uhr) dreimal seltener. Zwischen den Anfragen liegen zufällige Pausen.
+- **Zwei Anfragen pro Runde:** die Leiste (wie das Öffnen der App) und, nur wenn nötig, ein gebündeltes `reels_media` für die
+  beobachteten Personen. Das läuft nur bei Personen mit neuer Story oder mit laufenden Storys, die auf „gelöscht“ geprüft werden.
+- **Keine Anfrage ohne Beobachtete:** Solange niemand eingeschaltet ist, geht nichts an Instagram, auch kein Login.
+- **Pausen statt Wiederholung:** Bremst Instagram („bitte warten“, Rate-Limit), pausiert der Dienst 1–2 Stunden. Muss er sich neu
+  anmelden, wartet er eine Stunde, statt es gleich wieder zu versuchen.
+- **Gemerkte Sitzung:** Die Sitzung samt Gerät liegt in `/data/session.json`. Nach dem ersten Login meldet sich der Dienst nicht neu
+  an, er nutzt die Sitzung weiter.
+
+## Einrichten
+
+1. In die `.env` des Stacks schreiben (nie ins Repo):
+
+   ```
+   IG_USERNAME=…
+   IG_PASSWORD=…
+   ```
+
+2. Mit `docker compose up -d igstories chats` starten. Der Login passiert erst, wenn die erste Person eingeschaltet wird.
+3. Verlangt Instagram beim ersten Login vom Server aus einen Bestätigungscode (Mail/SMS), zeigt die Chat-Info
+   „Instagram will einen Bestätigungscode“ mit **Code eingeben**. Der Dienst wartet darauf 15 Minuten.
+
+## Grenzen
+
+- Ein Instagram-Konto, das inoffizielle Schnittstellen nutzt, kann Instagram jederzeit sperren oder zur Bestätigung zwingen.
+  Seltene Abrufe senken das Risiko, ausschließen kann man es nicht.
+- Storys, die zwischen zwei Abrufen erscheinen und wieder gelöscht werden, sieht der Dienst nicht.
+- Auf Storys antworten oder reagieren geht hier nicht. Dafür „Instagram öffnen“ über den Link in der Karte nutzen.

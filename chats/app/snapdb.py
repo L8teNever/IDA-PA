@@ -101,5 +101,6 @@ async def fill(items: list[dict]) -> None:
                 while len(_hit) > 5000:
                     _hit.pop(next(iter(_hit)))
     for m in todo:
+        m["_is_snap"] = True
         if (att := _hit.get(str(m["id"]))):
             m["attachments"] = att
