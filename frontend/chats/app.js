@@ -2160,25 +2160,6 @@ function replyHead(m, net = null, adj = false) {   // net: im gemeinsamen Verlau
   const grp = cur()?.type === "group" && !m.mine;
   return `<div class="rqrow ${side} ${m.mine ? "me" : "them"} ${grp ? "grp" : ""}"${dn} data-a="jump" data-id="${esc(m.reply_to)}"><span class="rqline"></span><span class="rq-b">${what}</span></div>`;
 }
-// Antwort auf die Nachricht direkt darüber, aber von der anderen Seite: ein Bogen von der Antwort hoch und quer hinüber bis unter die
-// zitierte Blase (statt das Zitat nochmal als Pille zu zeigen, was wie eine doppelte Nachricht aussah). Breite und Höhe hängen
-// von der Blase ab und werden darum hier gemessen – mit offsetLeft/offsetTop, damit Auftritts-Animationen nicht stören.
-function linkReplies(box = $("#msgs")) {
-  if (!box) return;
-  const o = (el) => { let x = 0, y = 0; for (let e = el; e; e = e.offsetParent) { x += e.offsetLeft; y += e.offsetTop; } return { x, y }; };
-  for (const row of box.querySelectorAll(".rqrow.adj.x")) {
-    const line = row.querySelector(".rqline"), bs = document.getElementById(`m-${row.dataset.id}`)?.querySelectorAll(".bcol > .b");
-    const b = bs?.[bs.length - 1];
-    if (!line || !b) { row.classList.add("lost"); continue; }
-    row.classList.remove("lost");
-    const pb = o(b), pr = o(row), pl = o(line);
-    line.style.top = `${pb.y + b.offsetHeight + 3 - pr.y}px`;
-    line.style.width = `${Math.max(16, row.classList.contains("them") ? pb.x + 24 - pl.x : pl.x + line.offsetWidth - (pb.x + b.offsetWidth - 24))}px`;
-  }
-}
-let linkRaf = 0;
-const linkSoon = () => { cancelAnimationFrame(linkRaf); linkRaf = requestAnimationFrame(() => linkReplies()); };
-addEventListener("resize", linkSoon);
 function tmLine(m) {   // klein in der Blase: "bearbeitet", Häkchen – das Netzwerk zeigt die Farbe, die Uhrzeit kommt beim Wischen nach links
   const bits = m.edit_failed && !m.deleted ? '<span class="efl">nicht bearbeitet</span>' : m.edited && !m.deleted ? (m.prev?.length ? `<button class="edtog" data-a="edits" data-id="${esc(m.id)}">bearbeitet${S.openEdits?.has(m.id) ? " ▴" : " ▾"}</button>` : "bearbeitet") : "";
   const t = ticks(m), bk = isBm(m) ? `<span class="ms bmk" title="${esc(BM.get(bmKey(m))?.note || "Gemerkt")}">bookmark</span>` : "";
@@ -2359,6 +2340,20 @@ function sysIcon(t) {
 // einmal da – die neueste, mit „3×“ daneben. „Exakt gleich“ bei Dateien: dieselbe Quelle oder gleiche Art, Bytes und Pixelmaße (ein
 // zweites Mal hochgeladen hat sie eine neue Adresse, bleibt aber Byte für Byte gleich groß). Antippen des „3×“ zeigt alle einzeln.
 // Einstellung nur auf diesem Gerät (localStorage), Standard an.
+// Design: Hell, Dunkel oder wie das System (pro Gerät). Hell = body.light (Farben in app.css, „Helles Design“).
+const THEME_KEY = "chats-theme";
+const THEMES = { system: ["brightness_auto", "Wie das System", "Folgt der Einstellung von Handy bzw. PC"], light: ["light_mode", "Hell", "Weißer Hintergrund"], dark: ["dark_mode", "Dunkel", "Schwarzer Hintergrund"] };
+const themeOf = () => { try { const t = localStorage.getItem(THEME_KEY); return THEMES[t] ? t : "dark"; } catch { return "dark"; } };
+const themeMq = matchMedia("(prefers-color-scheme: light)");
+function applyTheme() {
+  const t = themeOf(), light = t === "light" || (t === "system" && themeMq.matches);
+  document.body.classList.toggle("light", light);
+  document.documentElement.style.colorScheme = light ? "light" : "dark";
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", light ? "#ffffff" : "#000000");
+  document.querySelector('meta[name="color-scheme"]')?.setAttribute("content", light ? "light" : "dark");
+}
+themeMq.addEventListener?.("change", applyTheme);
+applyTheme();
 const DEDUPE_KEY = "chats-dedupe";
 const dedupeOn = () => { try { return localStorage.getItem(DEDUPE_KEY) !== "0"; } catch { return true; } };
 const DUPS = new Map();   // ID der angezeigten Nachricht → { n, first }
@@ -2480,7 +2475,7 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
     const p = L[i - 1];   // Name nur an der ersten Nachricht einer Folge vom selben Absender
     const lm = L.slice(i, j + 1).some((x) => x.id === lastMine);
     // Antworten: mehrere hintereinander auf dieselbe Nachricht zeigen das Zitat nur einmal; steht die zitierte direkt darüber, gar nicht
-    const rmode = !m.reply_to || m.deleted || !p || isSys(p) ? "" : p.reply_to === m.reply_to && !p.deleted && p.mine === m.mine && p.sender_id === m.sender_id ? "cont" : p.id === m.reply_to ? (p.mine === m.mine ? "adj" : "adjx") : "";   // adjx: Zitierte steht direkt darüber, aber auf der anderen Seite – Bogen quer hinüber (linkReplies)
+    const rmode = !m.reply_to || m.deleted || !p || isSys(p) ? "" : p.reply_to === m.reply_to && !p.deleted && p.mine === m.mine && p.sender_id === m.sender_id ? "cont" : p.id === m.reply_to ? (p.mine === m.mine ? "adj" : "adjx") : "";   // adjx: Zitierte steht direkt darüber, aber auf der anderen Seite – nur ein kurzer Haken zur Mitte (kein Strich quer über den Chat)
     html += bubble(show, !n || isSys(n) || n.mine || n.sender_id !== m.sender_id || (n.at && dayKey(n.at) !== k), files, !p || isSys(p) || p.mine || p.sender_id !== m.sender_id || (p.at && dayKey(p.at) !== k), rmode);
     if (lm) html += seenRow(L.find((x) => x.id === lastMine));
     i = j;
@@ -2500,14 +2495,13 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
   if (cascade) { const c0 = cascade; setTimeout(() => { if (cascade === c0) { cascade = null; const o = $("#older"); if (o && olderObs) { olderObs.unobserve(o); olderObs.observe(o); } } }, CAS_N * CAS_STEP + 320); }
   $("#conv").dataset.net = cur()?.merged ? "" : netKey(cur()?.network);   // eigene Nachrichten in Netzwerkfarbe, eingehende mit Akzenten in Netzwerkfarbe
   paint();
-  linkReplies(box);
   if (keepTop) box.scrollTop = box.scrollHeight - prevH + prevTop;
   else if (stick) { atBottom = true; box.scrollTop = box.scrollHeight; requestAnimationFrame(pinEnd); }
   else box.scrollTop = prevTop;
   growth.disconnect(); growth.observe(box); for (const c of box.children) growth.observe(c);
   olderObs?.disconnect(); olderObs = null;
   if ($("#older")) { olderObs = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting) && !keepBusy()) loadMsgs({ older: true }); }, { root: box, rootMargin: "400px 0px 0px 0px" }); olderObs.observe($("#older")); }
-  if (!box.dataset.pin) { box.dataset.pin = 1; for (const ev of ["load", "loadedmetadata", "error"]) { box.addEventListener(ev, pinEnd, true); box.addEventListener(ev, linkSoon, true); } }
+  if (!box.dataset.pin) { box.dataset.pin = 1; for (const ev of ["load", "loadedmetadata", "error"]) box.addEventListener(ev, pinEnd, true); }
   ogFetch();
   codeBar();
 }
@@ -3191,7 +3185,8 @@ async function toIda(m) {
     toast(`Ging nicht an Ida: ${e.message}`);
   }
 }
-// Nachrichten-Info: wann gesendet, über welches Netzwerk, Antwortzeit (auch über zusammengeführte Chats hinweg) und wer sie wann gelesen hat
+// Nachrichten-Info: wann gesendet, über welches Netzwerk, Antwortzeit und wer sie wann gelesen hat.
+// Antwortzeiten nur innerhalb desselben Netzwerk-Chats: im zusammengeführten Chat ist eine Instagram-Nachricht keine Antwort auf einen Snap.
 const isSnapMsg = (m) => !!m && (!!m.snap || !!m.story || m.type === "NOTICE" || ((m.type === "IMAGE" || m.type === "VIDEO") && !(m.text || "").trim() && (m.files || []).every((f) => String(f?.name || "").toUpperCase().startsWith("SNAP-"))));
 function msgTiming(m, at) {
   const tM = m.at ? Date.parse(m.at) : NaN;
@@ -3200,7 +3195,8 @@ function msgTiming(m, at) {
   const viaOf = (x) => { const v = mc ? mc.find((k) => k.id === x.chat)?.network : cur()?.network; return v ? netName(v) : ""; };
   const whoOf = (x) => x.mine ? "Du" : (clean(x.sender) || (cur()?.type === "group" ? "Jemand" : (clean(cur()?.title || "").split(/\s+/)[0] || "Kontakt")));
   const row = (icon, t, sub) => `<div class="fwd-row inf"><span class="av"><span class="ms">${icon}</span></span><span class="fwd-t">${t}<small>${sub}</small></span></div>`;
-  const list = S.msgs.filter((x) => !x.pending && !x.typing && !x.sys && !x.deleted && !isSnapMsg(x) && x.at)
+  const sub = (x) => (mc ? x.chat : "") || "";
+  const list = S.msgs.filter((x) => !x.pending && !x.typing && !x.sys && !x.deleted && !isSnapMsg(x) && x.at && sub(x) === sub(m))
     .map((x) => ({ x, ts: Date.parse(x.at) }))
     .filter((o) => Number.isFinite(o.ts))
     .sort((a, b) => a.ts - b.ts);
@@ -5074,7 +5070,7 @@ function statsOverviewCard(row) {
 // Einstellungen: Übersicht → Kategorie-Seiten
 const SETT_PAGES = [
   ["benach", "notifications", "Benachrichtigungen", ["push", "muted", "auto"]],
-  ["look", "palette", "Darstellung", ["bg", "pv", "dedupe", "fkeep"]],
+  ["look", "palette", "Darstellung", ["theme", "bg", "pv", "dedupe", "fkeep"]],
   ["chats", "forum", "Chats & Startseite", ["home", "perchat", "labels", "sugg"]],
   ["msgs", "chat", "Nachrichten", ["sched", "stt", "codes"]],
   ["snap", "photo_camera", "Snapchat", ["snap"]],
@@ -5102,6 +5098,9 @@ function redrawSett() {
       ${PUSH === "on" ? row("science", "Probemeldung", "Zeigt eine Benachrichtigung auf diesem Gerät", 'data-s="test"') : ""}
       <p class="ihint">Kostet keinen Akku: Der Server weckt das Handy nur, wenn eine Nachricht kommt.</p></div>`,
     stats: `${statsOverviewCard(row)}`,
+    theme: `<div class="icard"><small>Design</small>
+      ${row(THEMES[themeOf()][0], "Hell oder dunkel", esc(THEMES[themeOf()][1]), 'data-s="theme"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
+      <p class="ihint">Gilt auf diesem Gerät.</p></div>`,
     bg: `<div class="icard"><small>Hintergrund</small>
       ${row("wallpaper", "Für alle Chats", esc(bgAllText()) + (bgOwnImg("*") ? " – antippen zum Ändern" : ""), 'data-s="bgall"', bgOwnImg("*") ? `<span class="bgthumb" style="background-image:url('${esc(BG.get("*"))}')" aria-hidden="true"></span>` : '<span class="ms" aria-hidden="true">chevron_right</span>')}
       ${row("contrast", "Abdunkeln für alle", esc(dimName(BG_DIM)) + (Object.keys(BG_DIMS_OF).length ? ` – ${Object.keys(BG_DIMS_OF).length} Chat(s) mit eigener Stufe` : " – damit die Nachrichten lesbar bleiben"), 'data-s="bgdim"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
@@ -5189,7 +5188,7 @@ function redrawSett() {
   const pg = settPage(), P = SETT_PAGES.find((x) => x[0] === pg);
   const sum = {
     benach: [PUSH === "on" ? "An" : "Aus", muted.length && `${muted.length} stumm`, auto.length && `${auto.length} automatisch gelesen`].filter(Boolean).join(" · "),
-    look: [bgAllText(), PV.on ? "Privat-Modus an" : "", dedupeOn() ? "Gleiche zusammengefasst" : ""].filter(Boolean).join(" · "),
+    look: [THEMES[themeOf()][1], bgAllText(), PV.on ? "Privat-Modus an" : "", dedupeOn() ? "Gleiche zusammengefasst" : ""].filter(Boolean).join(" · "),
     chats: [`${ORG.labels.length} ${ORG.labels.length === 1 ? "Liste" : "Listen"}`, SUGG?.length ? `${SUGG.length} Vorschläge zum Zusammenführen` : "", ORG.chats.length ? `${ORG.chats.length} mit eigener Einstellung` : ""].filter(Boolean).join(" · "),
     msgs: [SCHED.length ? `${SCHED.length} geplant` : "Nichts geplant", PREFS.stt_auto ? "Sprachnachrichten automatisch als Text" : "", PREFS.mail_codes ? "Codes aus Mails" : ""].filter(Boolean).join(" · "),
     snap: [PREFS.snaps_quiet ? "Snaps still" : "Snaps wie Nachrichten", PREFS.snap_join ? "Videos zusammengefügt" : ""].filter(Boolean).join(" · "),
@@ -5230,6 +5229,10 @@ document.addEventListener("click", (e) => {
       (id) => { closeSett(); go(id); }
     );
   }
+  if (a === "theme") return sheetPick(Object.entries(THEMES).map(([k, [ic, t, sub]]) => [k, ic, t, sub]), themeOf(), (v) => {
+    try { localStorage.setItem(THEME_KEY, v); } catch { /* egal */ }
+    applyTheme(); redrawSett();
+  });
   if (a === "snaps") return setPref("snaps_quiet", !PREFS.snaps_quiet);
   if (a === "autokeep") return setPref("auto_keep", !PREFS.auto_keep);
   if (a === "mailcodes") { if (!PREFS.mail_ok) return toast("Der Mail-Dienst ist nicht eingerichtet (MAIL_URL)"); return setPref("mail_codes", !PREFS.mail_codes).then(loadCodes); }

@@ -1662,10 +1662,61 @@ html.vt-run .conv .float, html.vt-run .conv .composer .attach, html.vt-run .conv
 .ig-like.on, .sv-like.on { color: #ff3040; opacity: 1; }
 .ig-like.on .ms, .sv-like.on .ms { font-variation-settings: "FILL" 1; animation: pop .25s ease-out; }
 .sv-reply .sv-like .ms { font-size: 26px; }
-/* Antwort quer über den Chat auf die Nachricht direkt darüber: Bogen hoch und hinüber bis unter die zitierte Blase (linkReplies) */
-.rqrow.adj.x .rqline { bottom: 2px; border: 0; }
+/* Antwort auf die Nachricht direkt darüber von der anderen Seite: kurzer Haken von der Antwort hoch Richtung Mitte (kein Zitat, kein langer Strich) */
 .rqrow.adj.x { --rqc: color-mix(in srgb, var(--on-surface) 28%, transparent); }
-.rqrow.adj.x.them .rqline { left: 14px; right: auto; border-left: 2px solid var(--rqc); border-top: 2px solid var(--rqc); border-radius: 12px 0 0 0; }
+.rqrow.adj.x .rqline { top: -2px; bottom: 2px; width: 22px; border: 0; }
+.rqrow.adj.x.them .rqline { left: 14px; right: auto; border-left: 2px solid var(--rqc); border-top: 2px solid var(--rqc); border-radius: 10px 0 0 0; }
 .rqrow.adj.x.them.grp .rqline { left: 48px; }
-.rqrow.adj.x.me .rqline { right: 14px; left: auto; border-right: 2px solid var(--rqc); border-top: 2px solid var(--rqc); border-radius: 0 12px 0 0; }
-.rqrow.adj.x.lost .rqline { display: none; }
+.rqrow.adj.x.me .rqline { right: 14px; left: auto; border-right: 2px solid var(--rqc); border-top: 2px solid var(--rqc); border-radius: 0 10px 0 0; }
+
+/* ---------- Helles Design (Einstellungen → Darstellung → Design; body.light, applyTheme in app.js) ----------
+   Grundfarben über die Variablen, dazu alles, was im dunklen Design fest weiß-durchscheinend oder schwarz ist.
+   Vollbild-Ansichten (Bilder, Videos, Alben, Storys) bleiben absichtlich dunkel. */
+body.light {
+  --accent: #006c4c; --accent-rgb: 0,108,76; --on-accent: #ffffff; --container: #c6f1db; --on-container: #002116;
+  --surface: #ffffff; --surface-high: #eff2f5; --surface-highest: #e2e6eb; --on-surface: #191c1e; --muted: #5d6166;
+  --face-top: #ffffff; --face-bottom: #c3ecd7; --glow: rgba(0,108,76,.22); --line: rgba(0,0,0,.08);
+  --primary: #0b57d0; --on-primary: #ffffff;
+  background: #ffffff; color: var(--on-surface);
+}
+/* Netzfarben als Schrift/Rand auf Weiß: dunkler, sonst ist z. B. Snapchat-Gelb unlesbar */
+body.light [data-net]:not([data-net=""]) { --acc: color-mix(in srgb, var(--na, var(--nc)) 72%, #000); }
+body.light [data-net=x] { --nb: #0f1419; --nf: #fff; --nc: #0f1419; --no: rgba(255,255,255,.16); }
+body.light [data-net=imessage] { --nb: #0a84ff; --nc: #0a84ff; }
+/* Schwebende Teile, Menüs, Blätter: weiß mit Schatten */
+body.light .ctx-box, body.light .ctx-rx, body.light .ctx-more, body.light .sheet, body.light .toast, body.light .fmenu { background: #ffffff; }
+body.light .ctx-back { background: rgba(0,0,0,.25); }
+body.light .ctx-box, body.light .ctx-rx, body.light .ctx-more, body.light .toast { box-shadow: 0 8px 28px rgba(0,0,0,.18); }
+body.light .sheet { box-shadow: 0 -6px 30px rgba(0,0,0,.18); }
+body.light .dfab, body.light .dbar { background: #ffffff; box-shadow: 0 4px 16px rgba(0,0,0,.16); }
+body.light .dbar button.on, body.light .dbar button:active, body.light .dbar a:active { background: rgba(0,0,0,.07); }
+body.light #idabtn.unread::after { box-shadow: 0 0 0 2px #ffffff; }
+body.light .conv .float, body.light .conv .composer .attach, body.light .conv .composer .inwrap, body.light .conv .composer .send.mic, body.light .conv .recbar {
+  background: color-mix(in srgb, #ffffff 86%, transparent); box-shadow: 0 3px 14px rgba(0,0,0,.14), inset 0 0 0 1px rgba(0,0,0,.06); }
+body.light .chead { background: linear-gradient(to bottom, color-mix(in srgb, #ffffff 75%, transparent), transparent); }
+body.light .dock .to-h { text-shadow: none; }
+body.light .dock .to-card, body.light .msgs .older, body.light #msgs .older { box-shadow: 0 3px 12px rgba(0,0,0,.14); }
+/* In den Blasen: halbdurchsichtiges Weiß wird halbdurchsichtiges Schwarz (eigene Blasen in Netzfarbe behalten ihr --no) */
+body.light .quote { background: rgba(0,0,0,.05); }
+body.light .rx span { background: rgba(0,0,0,.07); }
+body.light .b a.file { background: rgba(0,0,0,.05); }
+body.light .b a.file > .ms { background: rgba(0,0,0,.08); }
+body.light .b.me a.file, body.light .b.me .quote { background: rgba(0,0,0,.08); }
+body.light .spd, body.light .vtbtn { background: rgba(0,0,0,.07); }
+body.light .vtext, body.light .ida-opts { border-top-color: rgba(0,0,0,.1); }
+body.light .b .lp { background: rgba(0,0,0,.04); }
+body.light .prog { background: rgba(0,0,0,.1); }
+body.light .b img, body.light .vid, body.light .b .lp-pic, body.light .rq-th, body.light .pitems img, body.light .pitems video { background: #e7eaee; }
+body.light .pl.ld, body.light .vid.ld { background: radial-gradient(120% 80% at 30% 20%, color-mix(in srgb, var(--nc, var(--accent)) 18%, #f2f4f6), #e6e9ed 70%); }
+body.light .stack .skv { background: #e2e6eb; }
+body.light .stack .sk, body.light .stack .pic.sk-top, body.light .stack .vid.sk-top { box-shadow: 0 3px 12px rgba(0,0,0,.18); }
+body.light .irow.danger, body.light .irow.danger > .ms { color: #ba1a1a; }
+/* Rand um Abzeichen, Ringe und Zähler in der Farbe des Untergrunds */
+body.light .row.sel .avw .nbadge, body.light .row:hover .avw .nbadge { box-shadow: 0 0 0 2px var(--surface-high); }
+body.light .igring.seen { background: rgba(0,0,0,.28); }
+/* Mit eigenem Chat-Hintergrund bleibt Text hell auf abgedunkeltem Bild – wie im dunklen Design */
+body.light .conv.hasbg :is(.sysrow, .gname, .seenrow) { color: #fff; }
+/* Bildlaufleisten */
+body.light * { scrollbar-color: rgba(0,0,0,.22) transparent; }
+body.light ::-webkit-scrollbar-thumb, body.light :hover::-webkit-scrollbar-thumb { background-color: rgba(0,0,0,.2); }
+body.light ::-webkit-scrollbar-thumb:hover { background-color: rgba(0,0,0,.35); }

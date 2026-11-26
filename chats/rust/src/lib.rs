@@ -727,9 +727,9 @@ fn compute_raw(rows: &[Msg], members: &[String]) -> ChatRaw {
     let mut starters_other = 0usize;
     let mut prev_ts: Option<f64> = None;
 
-    let mut turn_side: Option<bool> = None;
-    let mut turn_start = 0.0f64;
-    let mut turn_last = 0.0f64;
+    // Antwortzeiten pro Netzwerk-Chat: im zusammengeführten Chat zählt eine Instagram-Nachricht nicht als Antwort auf einen Snap.
+    // chat → (Seite, Beginn des Zugs, letzte Nachricht des Zugs)
+    let mut turns: HashMap<&str, (bool, f64, f64)> = HashMap::with_capacity(members.len().max(1));
 
     let mut deltas_mine = Vec::new();
     let mut deltas_other = Vec::new();
@@ -772,19 +772,19 @@ fn compute_raw(rows: &[Msg], members: &[String]) -> ChatRaw {
             }
         }
 
-        match turn_side {
+        match turns.get_mut(r.chat.as_str()) {
             None => {
-                turn_side = Some(r.mine);
-                turn_start = r.ts;
-                turn_last = r.ts;
+                turns.insert(r.chat.as_str(), (r.mine, r.ts, r.ts));
             }
-            Some(side) if side == r.mine => {
-                if r.ts - turn_last >= CONVO_GAP_S {
-                    turn_start = r.ts;
+            Some(t) if t.0 == r.mine => {
+                if r.ts - t.2 >= CONVO_GAP_S {
+                    t.1 = r.ts;
                 }
-                turn_last = r.ts;
+                t.2 = r.ts;
             }
-            Some(_) => {
+            Some(t) => {
+                let (turn_start, turn_last) = (t.1, t.2);
+                *t = (r.mine, r.ts, r.ts);
                 let dt = r.ts - turn_start;
                 let gap_since_last = r.ts - turn_last;
                 if gap_since_last < CONVO_GAP_S && (0.0..=FAST_TURN_MAX_S).contains(&dt) {
@@ -812,9 +812,6 @@ fn compute_raw(rows: &[Msg], members: &[String]) -> ChatRaw {
                         c_slow_other.entry(r.chat.clone()).or_default().push(dt);
                     }
                 }
-                turn_side = Some(r.mine);
-                turn_start = r.ts;
-                turn_last = r.ts;
             }
         }
     }
@@ -1471,5 +1468,16 @@ mod tests {
         assert_eq!(s_other.avg_s, 480);
         assert_eq!(s_other.median_s, 480);
         assert_eq!(s_other.n, 2);
+    }
+
+    #[test]
+    fn test_reply_times_per_network_chat() {
+        // Zusammengeführt: Snap von mir, danach Antwort von ihr nur über Instagram → keine Snapchat-Antwortzeit
+        let t0 = 1_700_000_000.0;
+        let m = |chat: &str, id: &str, dt: f64, mine: bool| Msg { chat: chat.into(), id: id.into(), ts: t0 + dt, at: String::new(), mine, reply_to: "".into() };
+        let rows = vec![m("snap", "1", 0.0, false), m("snap", "2", 214.0, true), m("ig", "3", 7300.0, false), m("ig", "4", 7400.0, true)];
+        let raw = compute_raw(&rows, &["snap".into(), "ig".into()]);
+        assert_eq!(raw.deltas_mine, vec![214.0, 100.0]);   // je im eigenen Chat
+        assert!(raw.deltas_other.is_empty() && raw.slow_other.is_empty());   // die Instagram-Nachricht ist keine Antwort auf den Snap
     }
 }

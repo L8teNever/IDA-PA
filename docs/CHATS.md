@@ -233,6 +233,14 @@ Browser (chats.example.com, Cloudflare Access) ──> chats :8000 ──MCP─�
 - API: `GET /push` (öffentlicher Schlüssel), `POST /push/subscribe`, `POST /push/unsubscribe`, `GET /mutes`,
   `PUT /chats/{id}/mute` (`{"hours": 1 | 8 | 0}`, 0 = für immer), `DELETE /chats/{id}/mute`.
 
+## Helles Design
+
+Einstellungen → Darstellung → Design: **Dunkel** (Standard), **Hell** oder **Wie das System**, pro Gerät (`localStorage` `chats-theme`,
+`applyTheme` in `app.js`). Hell setzt `body.light`; die Farben stehen am Ende von `app.css` („Helles Design“): Grundfarben über die
+Variablen (`--surface`, `--on-surface`, `--accent` …), dazu alles, was im dunklen Design fest weiß-durchscheinend oder schwarz ist.
+Netzfarben als Schrift/Rand (`--acc`) werden dunkler gemischt, damit z. B. Snapchat-Gelb auf Weiß lesbar bleibt. Vollbild-Ansichten
+(Bilder, Videos, Alben, Storys) bleiben absichtlich dunkel. Neue feste Farben in `app.css` brauchen eine passende `body.light`-Regel.
+
 ## Privat-Modus
 
 Wie „Obscure messages“ bei Beeper Desktop: Nachrichten sind unscharf, bis du sie ansiehst. Gleich in der Webseite und in der
@@ -487,7 +495,7 @@ für den Fortschritt → `GET /api/v1/export/{id}/file`, eine Stunde abrufbar, n
   - **Nachrichtenanteil:** prozentualer Anteil und Anzahl aller echten Nachrichten (Du vs. Kontakt/Andere) mit Balken.
   - **Durchschnittliche Antwortzeit:** Durchschnitt (`Ø`), Median und Anzahl erfasster Antworten für beide Seiten. Gezählt wird pro Gesprächszug (Wechsel der schreibenden Person innerhalb eines laufenden Gesprächs bis 6 Stunden Pause, alternativ explizite Zitate bis 48 Stunden; bei sehr langsamen Chats Fallback bis 48 Stunden).
   - **Gesprächsanfänge:** wie oft du bzw. die Gegenseite nach mindestens 6 Stunden Funkstille ein Gespräch neu begonnen hat (plus erste Nachricht).
-  - **Zusammengeführte Chats:** kombiniert alle Teil-Chats zeitlich in einem gemeinsamen Verlauf und zeigt zusätzlich eine Aufteilung pro App (`by_chat`) inklusive durchschnittlicher Antwortzeit pro App (`reply_mine`, `reply_other`).
+  - **Zusammengeführte Chats:** kombiniert alle Teil-Chats zeitlich in einem gemeinsamen Verlauf und zeigt zusätzlich eine Aufteilung pro App (`by_chat`) inklusive durchschnittlicher Antwortzeit pro App (`reply_mine`, `reply_other`). Antwortzeiten zählen dabei nur innerhalb derselben App (Gesprächszüge pro Teil-Chat in `compute_raw`, ebenso `msgTiming()`): Antwortet jemand auf einen Snap über Instagram, ist das keine Snapchat-Antwort. Gesprächsstarts zählen weiter über alle Apps.
 - **Gesamt-Statistiken in den Einstellungen (`GET /api/v1/stats/overview`):** Aggregiert die vorberechneten Chat-Blobs in Rust über alle Chats (Nachrichtenanteil, Antwortzeiten, Gesprächsstarts, Netzwerk-Verteilung) und zeigt die Liste aller erfassten Chats.
 - **Einmalig erfasst, Cache & Aktualisierung nur bei echter Aktivität (`chats.db`):**
   - Jeder Chat wird einmalig vollständig erfasst (inkl. sanftem Hintergrund-Abgleich nach Serverstart über `stats.startup_loop()` / `auto_schedule`) und sein Ergebnis samt komprimiertem Roh-Blob (`raw`) in `chat_stats_cache` gespeichert. Erneutes Öffnen der Info-Seite oder der Einstellungen liest direkt aus dem Cache, ohne Beeper erneut abzufragen oder neu zu rechnen.
