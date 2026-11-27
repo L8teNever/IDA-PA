@@ -542,10 +542,10 @@ def test_snaps_still(client, monkeypatch):
         return msgs
     monkeypatch.setattr(api, "fetch_messages", fake_fetch)
     api._snap_cache.clear()
-    assert client.get(f"{API}/prefs").json() == {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_seen": "open", "snap_open": True, "mail_ok": False, "auto_keep": False}
+    assert client.get(f"{API}/prefs").json() == {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_seen": "open", "snap_open": True, "mail_ok": False, "auto_keep": False, "keys": ""}
     assert [c["id"] for c in client.get(f"{API}/chats").json()["items"]] == ["1", "2"] and not calls   # aus: wie Beeper
-    assert client.put(f"{API}/prefs", json={"snaps_quiet": True}).json() == {"snaps_quiet": True, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_seen": "open", "auto_keep": False}
-    assert client.put(f"{API}/prefs", json={"snap_join": False}).json() == {"snaps_quiet": True, "snap_join": False, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_seen": "open", "auto_keep": False}
+    assert client.put(f"{API}/prefs", json={"snaps_quiet": True}).json() == {"snaps_quiet": True, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_seen": "open", "auto_keep": False, "keys": ""}
+    assert client.put(f"{API}/prefs", json={"snap_join": False}).json() == {"snaps_quiet": True, "snap_join": False, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_seen": "open", "auto_keep": False, "keys": ""}
     client.put(f"{API}/prefs", json={"snap_join": True})
     items = client.get(f"{API}/chats").json()["items"]
     assert [c["id"] for c in items] == ["2", "1"]   # der Snap schiebt den Chat nicht mehr nach oben
@@ -1353,3 +1353,40 @@ def test_eigenes_profilbild(client):
     for bad in ("untis:x", "kept:x"):
         assert client.put(f"{API}/avatar/{bad}", files={"file": ("a.png", png, "image/png")}).status_code == 400
     assert client.delete(f"{API}/avatar/grp:abc").json()["avatars"] == {}
+
+
+def test_question_mark_added():
+    """Korrektur hängt bei erkennbaren Fragen ein „?“ an – vorsichtig, Ausrufe und Aussagen bleiben."""
+    from app.api import is_question
+    yes = ["und wie ist es mit Herr Rosskopf gelaufen", "hast du morgen Zeit", "Kannst du mich abholen", "was machst du Freitag",
+           "Ok und wann kommst du", "ist es weit", "Achso wo genau", "are you coming"]
+    no = ["wie geil", "Ist gut dort", "Kann sein", "passt", "ich komme morgen", "was machst du Freitag?", "wie ist es 😂",
+          "Wie geil ist das denn", "ja", "hast"]
+    assert [t for t in yes if not is_question(t)] == []
+    assert [t for t in no if is_question(t)] == []
+
+
+def test_korrektur_adds_question_mark_without_ai(client, monkeypatch):
+    from app import api
+
+    async def opts():
+        return {"engine": "haiku", "vorfilter": True, "kontext": False, "kontext_n": 5}
+    async def no_ai(*a, **k):
+        raise AssertionError("richtig geschrieben: keine KI")
+    monkeypatch.setattr(api, "fix_options", opts)
+    monkeypatch.setattr(api, "fix_haiku", no_ai)
+    monkeypatch.setattr(api, "fix_t5", no_ai)
+    d = client.post("/api/v1/korrektur", json={"text": "hast du morgen Zeit"}).json()
+    assert d["changed"] and d["text"] == "hast du morgen Zeit?" and d["engine"] == "regel"
+    assert client.post("/api/v1/korrektur", json={"text": "ich habe morgen Zeit"}).json()["changed"] is False
+
+
+def test_prefs_keys_roundtrip(client):
+    """Eigene Tastenkürzel liegen im Dienst (für alle Geräte); Unsinn wird abgelehnt."""
+    import json as _j
+    k = _j.dumps({"search": "Ctrl+Shift+KeyK", "ai": ""})
+    assert client.put("/api/v1/prefs", json={"keys": k}).json()["keys"] == k
+    assert client.get("/api/v1/prefs").json()["keys"] == k
+    assert client.put("/api/v1/prefs", json={"keys": "{kaputt"}).status_code == 400
+    assert client.put("/api/v1/prefs", json={"keys": _j.dumps({"search": "<script>"})}).status_code == 400
+    assert client.put("/api/v1/prefs", json={"keys": ""}).json()["keys"] == ""

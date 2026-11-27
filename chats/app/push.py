@@ -160,7 +160,8 @@ def set_net_autoread(net: str, mode: str) -> None:
 PREFS = {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "auto_keep": False}
 # snap_seen: wann ein Snap in Snapchat als geöffnet gilt – "open" beim Öffnen des Chats, "button" nur über den Knopf am Snap
 # stt_cf: Cloudflare-Modell fürs Umwandeln (z. B. @cf/openai/whisper-large-v3-turbo); leer = nicht Cloudflare. Gesetzt geht es vor stt_local.
-STR_PREFS = {"stt_cf": "", "snap_seen": "open"}
+# keys: eigene Tastenkürzel als JSON {aktion: "Ctrl+Shift+KeyX" | ""} (leer = Standards), für alle Geräte
+STR_PREFS = {"stt_cf": "", "snap_seen": "open", "keys": ""}
 
 
 def prefs() -> dict:
@@ -448,6 +449,21 @@ class Prefs(BaseModel):
     auto_keep: bool | None = None
     stt_cf: str | None = Field(default=None, max_length=80, pattern=r"^(@cf/[\w./-]+)?$")
     snap_seen: str | None = Field(default=None, pattern=r"^(open|button)$")
+    keys: str | None = Field(default=None, max_length=4000)
+
+
+def _check_keys(raw: str) -> None:
+    """Tastenkürzel: {aktion: Kombination}; Kombination aus Ctrl/Shift/Alt und einem Tastencode, leer = aus."""
+    if not raw:
+        return
+    try:
+        d = json.loads(raw)
+    except ValueError as e:
+        raise HTTPException(400, "Tastenkürzel: kein gültiges JSON") from e
+    if not isinstance(d, dict) or len(d) > 60 or not all(
+            isinstance(k, str) and re.match(r"^[a-z_]{1,20}$", k) and isinstance(v, str) and re.match(r"^((Ctrl|Shift|Alt)\+){0,3}[A-Za-z0-9]{1,20}$|^$", v)
+            for k, v in d.items()):
+        raise HTTPException(400, "Tastenkürzel ungültig")
 
 
 @router.get("/prefs")
@@ -461,6 +477,8 @@ async def put_prefs(body: Prefs):
         raise HTTPException(409, "Der Whisper-Dienst ist nicht eingerichtet (WHISPER_URL)")
     if body.mail_codes and not get_settings().mail_url:
         raise HTTPException(409, "Der Mail-Dienst ist nicht eingerichtet (MAIL_URL)")
+    if body.keys is not None:
+        _check_keys(body.keys)
     return set_prefs({k: v for k, v in body.model_dump().items() if v is not None})
 
 

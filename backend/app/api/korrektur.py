@@ -19,7 +19,8 @@ KEY = "korrektur_engine"
 ENGINES = {"haiku": "Claude Haiku 5.5", "t5": "Lokal (T5-Modell)", "aus": "Aus"}
 SYSTEM = ("Du korrigierst Tippfehler in einer Chat-Nachricht. Behebe nur Tippfehler, vertauschte oder fehlende Buchstaben und falsch erkannte "
           "Wörter (Spracheingabe). Lass Stil, Umgangssprache, Groß-/Kleinschreibung, Satzzeichen, Emojis, Links, Namen und englische Wörter "
-          "unverändert. Nichts umformulieren, nichts hinzufügen, nichts weglassen. Antworte nur mit dem korrigierten Text.")
+          "unverändert. Nichts umformulieren, nichts hinzufügen, nichts weglassen. Einzige Ausnahme: Ist die Nachricht eindeutig eine Frage "
+          "und fehlt am Ende das Fragezeichen, setz eins ans Ende. Antworte nur mit dem korrigierten Text.")
 CTX = (" Im <verlauf> stehen die letzten Nachrichten des Chats nur als Kontext, damit du verstehst, was gemeint ist. Korrigiere allein den "
        "Text in <nachricht> und gib nur diesen aus, ohne Tags.")
 
@@ -110,6 +111,11 @@ STILE = {
                 "Absenders, falls bekannt. Siezen („Sie“, „Ihnen“) bei Anrede mit Herr/Frau, Lehrkräften, Firmen, Ämtern, fremden Personen oder "
                 "wenn im Verlauf gesiezt wird; nur bei Freunden und Familie höflich duzen. Das betrifft nur die Anrede des Empfängers, "
                 "was der Absender über sich schreibt („ich“, „mein“) bleibt. " + KEEP),
+    # Eigener Wunsch („mach das höflicher“, „kürzer“, „ohne Emojis“): ändert genau das, was verlangt ist
+    "wunsch": ("Du schreibst eine Chat-Nachricht nach einem Wunsch des Absenders um; der Wunsch steht in <wunsch>. Ändere genau das, was der "
+               "Wunsch verlangt, alles andere bleibt so nah wie möglich am Text. Die Perspektive bleibt: wer „ich“, „mein“, „wir“ schreibt, "
+               "schreibt weiter „ich“, „mein“, „wir“. Erfinde keine Fakten, Zeiten oder Namen, die nicht im Text, im Verlauf oder im Wunsch "
+               "stehen. Antworte nur mit dem fertigen Text, ohne Anführungszeichen, ohne Erklärung."),
 }
 
 
@@ -119,13 +125,14 @@ class Stil(BaseModel):
     name: str = Field(default="", max_length=120)    # an wen (Titel des Chats), für die Anrede
     me: str = Field(default="", max_length=80)       # Absender, für den Gruß
     context: list[Ctx] = Field(default_factory=list, max_length=20)
+    wunsch: str = Field(default="", max_length=500)   # nur bei stil="wunsch"
 
 
 @router.post("/stil")
 async def stil(body: Stil):
     """{ok, text} – die Nachricht in einem Stil (rechtschreibung, besser, formell) per günstigem Modell; ok=false, wenn keiner kann."""
     text = body.text.strip()
-    if not text or body.stil not in STILE:
+    if not text or body.stil not in STILE or (body.stil == "wunsch" and not body.wunsch.strip()):
         return {"ok": False}
     head = []
     if body.name.strip():
@@ -135,6 +142,8 @@ async def stil(body: Stil):
     if body.context:
         lines = "\n".join(f"{c.who or '?'}: {c.text}" for c in body.context if c.text.strip())
         head.append(f"<verlauf>\n{lines}\n</verlauf>")
+    if body.stil == "wunsch":
+        head.append(f"<wunsch>{body.wunsch.strip()}</wunsch>")
     prompt = "\n".join([*head, f"<nachricht>\n{text}\n</nachricht>"])
     system = STILE[body.stil] + (" Empfänger, Absender und Verlauf stehen nur als Kontext dabei; umschreiben sollst du allein den Text in "
                                  "<nachricht> und nur diesen ausgeben, ohne Tags.")
@@ -160,7 +169,17 @@ ANTWORT = ("Du hilfst beim Antworten in einem privaten Chat (WhatsApp, Instagram
            "locker ablehnen, oder kurz / ausführlicher). Erfinde keine Fakten, Zeiten oder Orte, die nicht aus dem Verlauf oder den Wünschen "
            "hervorgehen. Steht ein <entwurf> dabei, ist das, was „Ich“ schon angefangen hat; baue darauf auf. Stehen <wuensche> dabei, "
            "befolge sie genau, der letzte Wunsch zählt am meisten (z. B. „kürzer“, „sag zu und frag nach der Uhrzeit“, „ich möchte "
-           "antworten, dass …“). Antworte NUR mit JSON: {\"vorschlaege\": [\"…\", \"…\", \"…\"]}")
+           "antworten, dass …“). In <bisher> steht der bisherige Austausch mit dir: deine früheren Vorschläge und was „Ich“ dazu wollte. "
+           "Nutze ihn, um zu verstehen, in welche Richtung es gehen soll, und wiederhole keine Vorschläge, die nicht gepasst haben. Steht beim "
+           "letzten Wunsch ein <ausgewaehlt>, bezieht er sich auf genau diesen Vorschlag: dann sind alle drei Vorschläge Varianten davon, "
+           "angepasst nach dem Wunsch (z. B. „höflicher“ → dieselbe Antwort, nur höflicher). Antworte NUR mit JSON: "
+           "{\"vorschlaege\": [\"…\", \"…\", \"…\"]}")
+
+
+class Runde(BaseModel):
+    wunsch: str = Field(default="", max_length=500)
+    gewaehlt: str = Field(default="", max_length=2000)                      # Vorschlag, auf den sich der Wunsch bezieht
+    vorschlaege: list[str] = Field(default_factory=list, max_length=3)       # was die KI in dieser Runde vorgeschlagen hat (leer = aktuelle)
 
 
 class Antwort(BaseModel):
@@ -169,6 +188,7 @@ class Antwort(BaseModel):
     context: list[Ctx] = Field(default_factory=list, max_length=40)
     entwurf: str = Field(default="", max_length=4000)      # was schon im Eingabefeld steht
     wuensche: list[str] = Field(default_factory=list, max_length=12)   # „kürzer“, „sag zu“ … (älteste zuerst)
+    runden: list[Runde] = Field(default_factory=list, max_length=12)    # der kleine Chat mit der KI, älteste zuerst; die letzte ist die aktuelle
 
 
 def _vorschlaege(raw: str) -> list[str]:
@@ -201,9 +221,24 @@ async def antwort(body: Antwort):
     head.append(f"<verlauf>\n{lines or '(leer)'}\n</verlauf>")
     if body.entwurf.strip():
         head.append(f"<entwurf>\n{body.entwurf.strip()}\n</entwurf>")
-    w = [x.strip()[:500] for x in body.wuensche if x.strip()]
+    w = [x.strip()[:500] for x in body.wuensche if x.strip()] or [r.wunsch.strip() for r in body.runden if r.wunsch.strip()]
     if w:
         head.append("<wuensche>\n" + "\n".join(f"- {x}" for x in w) + "\n</wuensche>")
+    parts, n = [], 0
+    for i, r in enumerate(body.runden):
+        if not r.vorschlaege:
+            continue
+        n += 1
+        line = f"Runde {n}: " + " | ".join(f"„{v.strip()[:400]}“" for v in r.vorschlaege)
+        nxt = body.runden[i + 1] if i + 1 < len(body.runden) else None
+        if nxt and nxt.wunsch.strip():
+            line += f"\nDanach wollte „Ich“: {nxt.wunsch.strip()}" + (f" (bezogen auf „{nxt.gewaehlt.strip()[:400]}“)" if nxt.gewaehlt.strip() else "")
+        parts.append(line)
+    if parts:
+        head.append("<bisher>\n" + "\n".join(parts) + "\n</bisher>")
+    cur = body.runden[-1] if body.runden else None
+    if cur and cur.gewaehlt.strip() and cur.wunsch.strip():
+        head.append(f"<ausgewaehlt>\n{cur.gewaehlt.strip()}\n</ausgewaehlt>")
     prompt = "\n".join(head)
     model = get_settings().cheap_model
     async with session_scope() as db:

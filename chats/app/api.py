@@ -1571,6 +1571,44 @@ def looks_ok(text: str) -> bool:
     return True
 
 
+# Fragen erkennen, damit die Korrektur ein fehlendes „?“ anhängt – auch wenn sonst alles richtig geschrieben ist (dann ohne KI).
+# Bewusst vorsichtig: W-Fragen („wie ist es …“) und Verb am Anfang mit Person danach („hast du …“, „ist es …“). „Wie geil“, „Ist gut“,
+# „Kann sein“ bleiben ohne Fragezeichen.
+Q_LEAD = {"und", "aber", "also", "oder", "achso", "ach", "hey", "hi", "na", "ok", "okay", "ja", "nein", "nee", "übrigens", "sag", "mal", "ähm", "äh"}
+Q_W = {"wie", "was", "wann", "wo", "warum", "wieso", "weshalb", "weswegen", "wer", "wen", "wem", "wessen", "woher", "wohin", "womit", "wozu",
+       "worauf", "worüber", "wofür", "woran", "worin", "wovon", "wieviel", "wieviele", "welche", "welcher", "welches", "welchen", "welchem"}
+Q_W_NOT = {"geil", "cool", "schön", "süß", "suess", "krass", "lustig", "toll", "nice", "witzig", "schade", "gut", "lieb", "dumm", "schlimm", "immer", "auch"}
+Q_V = {"ist", "sind", "bist", "seid", "war", "warst", "wart", "waren", "hast", "hat", "habt", "haben", "hattest", "hättest", "hätte", "kannst",
+       "kann", "könnt", "können", "könntest", "könnte", "willst", "will", "wollt", "wollen", "möchtest", "möchte", "magst", "darf", "darfst",
+       "dürfen", "soll", "sollen", "sollte", "solltest", "musst", "muss", "müssen", "wirst", "wird", "werdet", "würdest", "würde", "wäre",
+       "wärst", "gehst", "geht", "kommst", "kommt", "machst", "macht", "weißt", "weisst", "meinst", "glaubst", "findest", "gibt", "gibst",
+       "brauchst", "siehst", "hörst", "fährst", "bleibst", "schläfst", "isst", "trinkst", "spielst", "lernst", "schreibst", "arbeitest", "denkst",
+       "kennst", "verstehst", "läuft", "lief", "klappt", "passt", "stimmt", "do", "does", "did", "are", "is", "can", "could", "would", "will", "have", "has"}
+Q_PRON = {"du", "ihr", "sie", "er", "es", "wir", "man", "ich", "das", "der", "die", "dein", "deine", "euer", "eure", "dir", "dich", "denn",
+          "jemand", "you", "he", "she", "it", "we", "they"}
+
+
+def is_question(text: str) -> bool:
+    """Sieht die Nachricht nach einer Frage ohne Fragezeichen aus? (nur der letzte Satz zählt)"""
+    t = text.strip()
+    if not t or "?" in t[-3:] or not t[-1].isalnum():   # endet schon mit ? oder mit Emoji/Satzzeichen: nichts anfassen
+        return False
+    last = re.split(r"(?<=[.!?])\s+|\n+", t)[-1]
+    ws = [w.lower() for w in WORD.findall(SKIP.sub(" ", last))]
+    while ws and ws[0] in Q_LEAD and len(ws) > 2:
+        ws = ws[1:]
+    if len(ws) < 2:
+        return False
+    if ws[0] in Q_W:
+        return ws[1] not in Q_W_NOT
+    return ws[0] in Q_V and ws[1] in Q_PRON
+
+
+def with_qmark(old: str, new: str) -> dict:
+    new = new.rstrip() + "?"
+    return {"changed": True, "text": new, "parts": word_parts(old, new), "engine": "regel"}
+
+
 def word_parts(old: str, new: str) -> list[dict]:
     """Geänderte Wörter markieren (wie der T5-Dienst: [{t, neu}])."""
     a, b = re.split(r"(\s+)", old), re.split(r"(\s+)", new)
@@ -1624,10 +1662,11 @@ async def korrektur(body: Fix):
     eng = o["engine"]
     if eng == "aus":
         return {"changed": False}
+    q = is_question(body.text)
     if o.get("vorfilter", True):
         try:
-            if await asyncio.to_thread(looks_ok, body.text):
-                return {"changed": False, "skipped": True}
+            if await asyncio.to_thread(looks_ok, body.text):   # alles richtig geschrieben: höchstens das Fragezeichen
+                return with_qmark(body.text, body.text) if q else {"changed": False, "skipped": True}
         except Exception:  # noqa: BLE001 – ohne Wörterbuch einfach die KI fragen
             pass
     n = int(o.get("kontext_n") or 5)
@@ -1636,8 +1675,11 @@ async def korrektur(body: Fix):
     for f in order:
         d = await f(body.text, ctx)
         if d is not None:
+            fixed = d["text"] if d.get("changed") and d.get("text") else body.text
+            if q and not fixed.rstrip().endswith("?"):
+                return {**with_qmark(body.text, fixed), "engine": d.get("engine", "regel")}
             return d
-    return {"changed": False}
+    return with_qmark(body.text, body.text) if q else {"changed": False}
 
 
 class StilReq(BaseModel):
@@ -1646,6 +1688,7 @@ class StilReq(BaseModel):
     name: str = Field(default="", max_length=120)
     me: str = Field(default="", max_length=80)
     context: list[FixCtx] = Field(default_factory=list, max_length=20)
+    wunsch: str = Field(default="", max_length=500)   # stil="wunsch": „mach das höflicher“ …
 
 
 @router.post("/korrektur/stil")
@@ -1669,12 +1712,19 @@ async def korrektur_stil(body: StilReq):
     return {"text": d["text"].strip()}
 
 
+class RundeReq(BaseModel):
+    wunsch: str = Field(default="", max_length=500)
+    gewaehlt: str = Field(default="", max_length=2000)
+    vorschlaege: list[str] = Field(default_factory=list, max_length=3)
+
+
 class AntwortReq(BaseModel):
     name: str = Field(default="", max_length=120)
     me: str = Field(default="", max_length=80)
     context: list[FixCtx] = Field(default_factory=list, max_length=40)
     entwurf: str = Field(default="", max_length=4000)
     wuensche: list[str] = Field(default_factory=list, max_length=12)
+    runden: list[RundeReq] = Field(default_factory=list, max_length=12)   # kleiner Chat mit der KI (älteste zuerst, letzte = aktuelle)
 
 
 @router.post("/korrektur/antwort")

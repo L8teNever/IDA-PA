@@ -8,7 +8,7 @@ const COLORS = ["rot", "orange", "gelb", "salbei", "gruen", "tuerkis", "blau", "
 let AUTOREAD = new Map();   // automatisch gelesen: ID → "open" (beim Öffnen), "always" (sofort, ohne Öffnen) oder "off" (trotz App-Regel aus)
 let ARNET = {};             // dasselbe pro App (z. B. gmessages = SMS): Netzwerk → "open" oder "always"
 let NEXT_ONLY = null;   // openDm: Filter, der beim nächsten Öffnen dieses Chats gilt
-let PREFS = { snaps_quiet: false, snap_join: true, stt_local: false, stt_auto: false, stt_cf: "", snap_seen: "open", snap_open: false, mail_codes: false, mail_ok: false, auto_keep: false };   // Einstellungen für alle Geräte (im Dienst gespeichert)
+let PREFS = { keys: "", snaps_quiet: false, snap_join: true, stt_local: false, stt_auto: false, stt_cf: "", snap_seen: "open", snap_open: false, mail_codes: false, mail_ok: false, auto_keep: false };   // Einstellungen für alle Geräte (im Dienst gespeichert)
 let MUTES = new Map();   // stummgeschaltete Chats: ID → bis (ms, 0 = bis du es aufhebst)
 // Privat-Modus (Einstellungen pro Gerät, siehe pvApply weiter unten) – früh, weil Liste und Verlauf schon beim Start pvReapply() rufen
 const PV_KEY = "chats-privacy";
@@ -3705,58 +3705,86 @@ function sendMode() {   // leeres Feld: Mikrofon (wie in Beeper), sonst Senden
   const ai = $("#aiBtn"); if (ai) { ai.hidden = isIda(S.id) || isKept(S.id); ai.title = ta.value.trim() ? "KI: umschreiben oder Antwort vorschlagen" : "KI: Antwort vorschlagen"; }
 }
 
-// ---------------- KI-Knopf: Nachricht umschreiben ----------------
-// Drei Stile, alle gleich beim Öffnen angefragt (IDA, günstiges Modell): Rechtschreibung (nur Fehler), Verbessern (flüssiger, gleicher Sinn und
-// gleiche Perspektive) und Förmlich (wie eine kurze Mail: Anrede, Inhalt, Gruß). Vorschau lässt sich noch ändern, dann Senden oder Übernehmen.
+// ---------------- KI-Knopf: Nachricht umschreiben oder Antwort vorschlagen ----------------
+// Ein Blatt mit zwei Reitern, gebaut wie ein kleiner Chat mit der KI: oben worauf du antwortest bzw. dein Text, darunter die Runden –
+// deine Wünsche rechts, die Vorschläge der KI links. Wünsche („kürzer“, „mach das höflicher“, „ich würde eher sagen, dass …“) gehen mit
+// allem Bisherigen an die KI; ist ein Vorschlag ausgewählt, bezieht sich der Wunsch auf genau diesen. Unten Schnell-Wünsche als Chips.
+// Umschreiben: drei Stile (Rechtschreibung, Verbessern, Förmlich) gleich beim Öffnen; eigene Wünsche schreiben den gerade gezeigten Text um.
 const STILE = [["rechtschreibung", "spellcheck", "Rechtschreibung"], ["besser", "auto_fix_high", "Verbessern"], ["formell", "mail", "Förmlich"]];
+const KAI_REPLY_CHIPS = ["Kürzer", "Ausführlicher", "Lockerer", "Höflicher", "Mit Emoji", "Zusagen", "Absagen", "Nachfragen"];
+const KAI_REWRITE_CHIPS = ["Kürzer", "Höflicher", "Lockerer", "Freundlicher", "Mit Emoji", "Ohne Emojis"];
 const aiTabs = (on, can) => `<div class="aitabs"><button class="aitab ${on === "reply" ? "on" : ""}" data-tab="reply"><span class="ms">quickreply</span>Antworten</button>${can ? `<button class="aitab ${on === "rewrite" ? "on" : ""}" data-tab="rewrite"><span class="ms">auto_fix_high</span>Umschreiben</button>` : ""}</div>`;
+const kaiShort = (t, n = 70) => { const x = String(t || "").replace(/\s+/g, " ").trim(); return x.length > n ? `${x.slice(0, n - 1)}…` : x; };
+function kaiShell(tab, can, sub, chips, ph) {
+  return `<div class="ctx-back"></div><div class="sheet fwd aish kai">
+    <div class="kai-top"><span class="kai-logo" aria-hidden="true"><span class="ms">auto_awesome</span></span><div class="kai-tt"><b>KI-Assistent</b><small>${esc(sub)}</small></div>
+      <button class="icon-btn" data-x="close" aria-label="Schließen"><span class="ms">close</span></button></div>
+    ${aiTabs(tab, can)}
+    <div class="kai-body"></div>
+    <div class="kai-dock">
+      <div class="kai-chips">${chips.map((c) => `<button type="button" class="kai-chip" data-w="${esc(c)}">${esc(c)}</button>`).join("")}</div>
+      <form class="kai-in"><div class="kai-ref" hidden></div><div class="kai-row"><input type="text" enterkeyhint="send" autocomplete="off" maxlength="500" placeholder="${esc(ph)}" aria-label="Wunsch an die KI">
+        <button type="submit" class="kai-send" aria-label="An die KI schicken"><span class="ms">arrow_upward</span></button></div></form>
+      <div class="kai-foot"><button type="button" class="kai-btn ghost" data-x="take" disabled><span class="ms">edit_note</span>Übernehmen</button><button type="button" class="kai-btn" data-x="send" disabled><span class="ms">send</span>Senden</button></div>
+    </div></div>`;
+}
+const kaiTyping = '<div class="kai-typing" aria-label="Die KI schreibt"><i></i><i></i><i></i></div>';
+function kaiFinish(d, ta, chatId, v, how) {   // Übernehmen (ins Eingabefeld) oder Senden
+  closeMenu();
+  if (!v || chatId !== S.id || !$("#txt")) return;
+  if (how === "send") { ta.value = ""; return send(v); }
+  ta.value = v; ta.dispatchEvent(new Event("input")); ta.focus();
+}
+
 function aiSheet(tab) {
   const ta = $("#txt"), text = ta?.value.trim();
   if (tab === "reply" || !text) return aiReply();
   closeMenu(); hideFix();
   const chatId = S.id, name = clean(cur()?.title || ""), context = fixCtx();
-  const res = {}; let pick = "besser";
+  const res = {}, own = []; let pick = "besser", base = "";
   const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
-  d.innerHTML = `<div class="ctx-back"></div><div class="sheet fwd aish"><div class="fwd-top"><b>KI</b><button class="icon-btn" data-x="close" aria-label="Schließen"><span class="ms">close</span></button></div>
-    ${aiTabs("rewrite", true)}<div class="aichips">${STILE.map(([k, ic, t]) => `<button class="aichip" data-st="${k}"><span class="ms">${ic}</span>${t}</button>`).join("")}</div>
-    <div class="aiorig"><small>Dein Text</small>${esc(text)}</div>
-    <div class="aiprev"><textarea class="aiout" rows="4" aria-label="Vorschau"></textarea><div class="aiwait"><span class="ms spin">progress_activity</span>Schreibe um …</div></div>
-    <div class="sugg-btns aibtns"><button class="btn ghost" data-x="take">Übernehmen</button><button class="btn" data-x="send"><span class="ms">send</span>Senden</button></div></div>`;
-  const out = d.querySelector(".aiout"), wait = d.querySelector(".aiwait");
+  d.innerHTML = kaiShell("rewrite", true, name ? `Deine Nachricht an ${name}` : "Deine Nachricht umschreiben", KAI_REWRITE_CHIPS, "Wie soll ich es ändern? z. B. „etwas höflicher“");
+  const body = d.querySelector(".kai-body"), inp = d.querySelector(".kai-in input");
+  body.innerHTML = `<div class="kai-ctx"><small>Dein Text</small><p>${esc(text)}</p></div>
+    <div class="kai-styles"></div>
+    <div class="kai-prev"><textarea class="kai-edit" rows="3" aria-label="Vorschau – du kannst sie noch ändern"></textarea><div class="kai-wait"></div></div>`;
+  const out = body.querySelector(".kai-edit"), wait = body.querySelector(".kai-wait"), styles = body.querySelector(".kai-styles");
+  const fit = () => { out.style.height = "auto"; out.style.height = `${Math.min(out.scrollHeight + 2, innerHeight * 0.4)}px`; };
   const draw = () => {
-    d.querySelectorAll(".aichip").forEach((b) => b.classList.toggle("on", b.dataset.st === pick));
+    styles.innerHTML = STILE.map(([k, ic, t]) => `<button type="button" class="kai-style ${pick === k ? "on" : ""}" data-st="${k}"><span class="ms">${ic}</span>${t}</button>`).join("")
+      + own.map((w, i) => `<button type="button" class="kai-style own ${pick === `w${i}` ? "on" : ""}" data-st="w${i}" title="${esc(w)}"><span class="ms">auto_awesome</span>${esc(kaiShort(w, 22))}</button>`).join("");
     const r = res[pick];
-    wait.hidden = !!r; wait.innerHTML = '<span class="ms spin">progress_activity</span>Schreibe um …';
-    if (r?.err) { wait.hidden = false; wait.innerHTML = `<span class="ms">error</span>${esc(r.err)}`; }
-    out.hidden = !r || !!r.err; if (r && !r.err && out.dataset.st !== pick) { out.value = r.text; out.dataset.st = pick; fit(); }
-    d.querySelectorAll("[data-x=take], [data-x=send]").forEach((b) => (b.disabled = !r || !!r.err));
+    wait.hidden = !!r && !r.err;
+    wait.innerHTML = r?.err ? `<span class="ms">error</span>${esc(r.err)}` : kaiTyping;
+    out.hidden = !r || !!r.err;
+    if (r && !r.err && out.dataset.st !== pick) { out.value = r.text; out.dataset.st = pick; requestAnimationFrame(fit); }
+    d.querySelectorAll("[data-x=take], [data-x=send]").forEach((b) => (b.disabled = !r || !!r.err || !out.value.trim()));
   };
-  const fit = () => { out.style.height = "auto"; out.style.height = `${Math.min(out.scrollHeight + 2, innerHeight * 0.45)}px`; };
-  out.addEventListener("input", () => { if (res[pick] && !res[pick].err) res[pick].text = out.value; fit(); });
-  for (const [k] of STILE) {
-    api("/korrektur/stil", { method: "POST", body: JSON.stringify({ text, stil: k, name, context }) })
-      .then((r) => { res[k] = { text: r.text }; }, (e) => { res[k] = { err: e.message || "Ging nicht" }; })
-      .then(() => { if (d.isConnected) draw(); });
-  }
+  const run = (k, payload) => api("/korrektur/stil", { method: "POST", body: JSON.stringify({ name, context, ...payload }) })
+    .then((r) => { res[k] = { text: r.text }; }, (e) => { res[k] = { err: e.message || "Ging nicht" }; })
+    .then(() => { if (d.isConnected) draw(); });
+  for (const [k] of STILE) run(k, { text, stil: k });
+  const wish = (w) => {
+    w = w.trim(); if (!w) return;
+    base = (res[pick] && !res[pick].err && out.value.trim()) || text;   // gilt für den gerade gezeigten Text
+    own.push(w); const k = `w${own.length - 1}`; pick = k; out.dataset.st = ""; draw();
+    run(k, { text: base, stil: "wunsch", wunsch: w });
+  };
+  out.addEventListener("input", () => { if (res[pick] && !res[pick].err) res[pick].text = out.value; fit(); d.querySelectorAll("[data-x=take], [data-x=send]").forEach((b) => (b.disabled = !out.value.trim())); });
+  d.querySelector(".kai-in").addEventListener("submit", (e) => { e.preventDefault(); wish(inp.value); inp.value = ""; });
   d.addEventListener("click", (e) => {
     if (e.target.closest("[data-tab=reply]")) return aiReply();
-    const st = e.target.closest("[data-st]")?.dataset.st;
-    if (st) { pick = st; return draw(); }
+    const st = e.target.closest("[data-st]")?.dataset.st; if (st) { pick = st; return draw(); }
+    const w = e.target.closest("[data-w]")?.dataset.w; if (w) return wish(w);
     const x = e.target.closest("[data-x]")?.dataset.x;
     if (x === "close" || e.target.classList.contains("ctx-back")) return closeMenu();
-    const v = out.value.trim(); if (!v || (x !== "take" && x !== "send")) return;
-    closeMenu();
-    if (chatId !== S.id || !$("#txt")) return;
-    if (x === "send") return send(v);
-    ta.value = v; ta.dispatchEvent(new Event("input")); ta.focus();
+    if (x === "take" || x === "send") return kaiFinish(d, ta, chatId, out.value.trim(), x);
   });
   document.body.append(d); draw();
 }
 
-// ---------------- KI-Knopf: Antwort vorschlagen ----------------
-// Drei Vorschläge aus dem Verlauf (mit Sprachnachrichten als Text und Hinweisen auf Fotos). Darunter ein kleiner Chat: Wünsche wie „kürzer“
-// oder „sag zu und frag nach der Uhrzeit“ – jeder Wunsch holt drei neue Vorschläge, die früheren Wünsche gelten weiter. Vorschlag antippen:
-// er steht zum Ändern im Feld darunter, dann Übernehmen (ins Eingabefeld) oder Senden. Steht schon Text im Eingabefeld, gilt er als Entwurf.
+// Antwort vorschlagen: Verlauf (mit Sprachnachrichten als Text, Hinweisen auf Fotos) → drei Vorschläge. Jeder Wunsch ist eine neue Runde,
+// alle früheren Runden gehen mit (die KI weiß, was schon vorgeschlagen war und was dir daran nicht gepasst hat).
 const replyCtx = () => (S.msgs || []).filter((m) => !m.deleted && !m.pending && !m.sys).slice(-30).map((m) => {
   const f = m.files?.[0], tr = f?.kind === "audio" ? (S.voice[f.src] || f.transcript || "") : "";
   const media = !f ? "" : f.kind === "audio" ? `[Sprachnachricht${tr ? `: ${tr}` : ""}]` : f.sticker ? "[Sticker]" : f.kind === "image" ? "[Foto]" : f.kind === "video" ? "[Video]" : "[Datei]";
@@ -3767,47 +3795,53 @@ function aiReply() {
   const ta = $("#txt"); if (!ta) return;
   closeMenu(); hideFix();
   const chatId = S.id, name = clean(cur()?.title || ""), context = replyCtx(), draft = ta.value.trim();
-  const wishes = []; let list = null, err = "", pick = -1, seq = 0;
+  const last = [...context].reverse().find((c) => c.who !== "Ich");
+  const rounds = [{ wish: "", base: "", list: null, err: "" }];
+  let sel = null, seq = 0;   // sel: { r, i } – gewählter Vorschlag
   const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
-  d.innerHTML = `<div class="ctx-back"></div><div class="sheet fwd aish aireply"><div class="fwd-top"><b>KI</b><button class="icon-btn" data-x="close" aria-label="Schließen"><span class="ms">close</span></button></div>
-    ${aiTabs("reply", !!draft)}
-    <div class="aithread"></div>
-    <div class="aisugs"></div>
-    <textarea class="aiout" rows="3" aria-label="Gewählte Antwort" hidden></textarea>
-    <form class="aiask"><input type="text" enterkeyhint="send" placeholder="Wunsch, z. B. „kürzer“ oder „sag zu und frag nach der Uhrzeit“" aria-label="Wunsch an die KI">
-      <button class="icon-btn" type="submit" aria-label="Neue Vorschläge"><span class="ms">send</span></button></form>
-    <div class="sugg-btns aibtns"><button class="btn ghost" data-x="take" disabled>Übernehmen</button><button class="btn" data-x="send" disabled><span class="ms">send</span>Senden</button></div></div>`;
-  const thread = d.querySelector(".aithread"), sugs = d.querySelector(".aisugs"), out = d.querySelector(".aiout"), inp = d.querySelector(".aiask input");
-  const fit = () => { out.style.height = "auto"; out.style.height = `${Math.min(out.scrollHeight + 2, innerHeight * 0.3)}px`; };
-  const draw = () => {
-    thread.innerHTML = (draft ? `<div class="aiwish draft"><small>Dein Entwurf</small>${esc(draft)}</div>` : "") + wishes.map((w) => `<div class="aiwish">${esc(w)}</div>`).join("");
-    sugs.innerHTML = list === null ? '<div class="aiwait"><span class="ms spin">progress_activity</span>Überlege Antworten …</div>'
-      : err ? `<div class="aiwait"><span class="ms">error</span>${esc(err)}<button class="chip" data-x="again">Nochmal</button></div>`
-      : list.map((t, i) => `<button class="aisg ${i === pick ? "on" : ""}" data-i="${i}">${esc(t)}</button>`).join("") + '<button class="aimore" data-x="again"><span class="ms">refresh</span>Andere Vorschläge</button>';
-    out.hidden = pick < 0;
-    d.querySelectorAll("[data-x=take], [data-x=send]").forEach((b) => (b.disabled = pick < 0 || !out.value.trim()));
-    thread.scrollTop = thread.scrollHeight;
+  d.innerHTML = kaiShell("reply", !!draft, name ? `Antwort an ${name}` : "Antwort vorschlagen", KAI_REPLY_CHIPS, "Wie soll die Antwort sein? z. B. „sag zu, aber erst ab 18 Uhr“");
+  const body = d.querySelector(".kai-body"), inp = d.querySelector(".kai-in input"), ref = d.querySelector(".kai-ref");
+  const pickText = () => (sel ? rounds[sel.r]?.list?.[sel.i] || "" : "");
+  const draw = (scroll = false) => {
+    const lr = rounds.length - 1;
+    body.innerHTML = (last ? `<div class="kai-ctx"><small>${esc(last.who)} schrieb</small><p>${esc(kaiShort(last.text, 260))}</p></div>` : "")
+      + (draft ? `<div class="kai-ctx draft"><small>Dein Entwurf</small><p>${esc(draft)}</p></div>` : "")
+      + rounds.map((r, ri) => (r.wish ? `<div class="kai-me">${r.base ? `<span class="kai-q">„${esc(kaiShort(r.base, 60))}“</span>` : ""}${esc(r.wish)}</div>` : "")
+        + `<div class="kai-ai${ri < lr ? " old" : ""}"><span class="kai-av" aria-hidden="true"><span class="ms">auto_awesome</span></span><div class="kai-cards">${
+          r.list === null ? kaiTyping
+          : r.err ? `<div class="kai-err"><span class="ms">error</span>${esc(r.err)}<button type="button" class="kai-mini" data-x="again">Nochmal</button></div>`
+          : r.list.map((t, i) => `<button type="button" class="kai-card${sel && sel.r === ri && sel.i === i ? " on" : ""}" data-r="${ri}" data-i="${i}"><span class="kai-tx">${esc(t)}</span><span class="ms kai-ok" aria-hidden="true">check_circle</span></button>`).join("")
+            + (ri === lr ? '<button type="button" class="kai-mini" data-x="again"><span class="ms">refresh</span>Andere Vorschläge</button>' : "")
+        }</div></div>`).join("");
+    const t = pickText();
+    ref.hidden = !t;
+    ref.innerHTML = t ? `<span class="ms">subdirectory_arrow_right</span><span>Bezieht sich auf: „${esc(kaiShort(t, 60))}“</span><button type="button" class="kai-x" data-x="unref" aria-label="Auswahl aufheben"><span class="ms">close</span></button>` : "";
+    d.querySelectorAll("[data-x=take], [data-x=send]").forEach((b) => (b.disabled = !t));
+    if (scroll) requestAnimationFrame(() => { body.scrollTop = body.scrollHeight; });
   };
   const ask = () => {
-    const my = ++seq; list = null; err = ""; pick = -1; out.value = ""; draw();
-    api("/korrektur/antwort", { method: "POST", body: JSON.stringify({ name, context, entwurf: draft, wuensche: wishes }) })
-      .then((r) => { if (my === seq) list = r.vorschlaege || []; }, (e) => { if (my === seq) { list = []; err = e.message || "Ging nicht"; } })
-      .then(() => { if (my === seq && d.isConnected) draw(); });
+    const my = ++seq, r = rounds[rounds.length - 1];
+    r.list = null; r.err = ""; draw(true);
+    const runden = rounds.map((x) => ({ wunsch: x.wish, gewaehlt: x.base, vorschlaege: x === r ? [] : (x.list || []).slice(0, 3) }));
+    api("/korrektur/antwort", { method: "POST", body: JSON.stringify({ name, context, entwurf: draft, wuensche: rounds.map((x) => x.wish).filter(Boolean), runden }) })
+      .then((res) => { if (my === seq) r.list = res.vorschlaege || []; }, (e) => { if (my === seq) { r.list = []; r.err = e.message || "Ging nicht"; } })
+      .then(() => { if (my === seq && d.isConnected) draw(true); });
   };
-  out.addEventListener("input", () => { if (list && pick >= 0) list[pick] = out.value; fit(); d.querySelectorAll("[data-x=take], [data-x=send]").forEach((b) => (b.disabled = !out.value.trim())); });
-  d.querySelector(".aiask").addEventListener("submit", (e) => { e.preventDefault(); const w = inp.value.trim(); if (!w) return; wishes.push(w); inp.value = ""; ask(); });
+  const wish = (w) => {
+    w = w.trim(); if (!w || rounds.length >= 12) return;
+    rounds.push({ wish: w, base: pickText(), list: null, err: "" }); sel = null; ask();
+  };
+  d.querySelector(".kai-in").addEventListener("submit", (e) => { e.preventDefault(); wish(inp.value); inp.value = ""; });
   d.addEventListener("click", (e) => {
     if (e.target.closest("[data-tab=rewrite]")) return aiSheet("rewrite");
-    const sg = e.target.closest(".aisg");
-    if (sg) { pick = +sg.dataset.i; out.value = list[pick]; draw(); fit(); return; }
+    const c = e.target.closest(".kai-card");
+    if (c) { const r = +c.dataset.r, i = +c.dataset.i; sel = sel && sel.r === r && sel.i === i ? null : { r, i }; return draw(); }
+    const w = e.target.closest("[data-w]")?.dataset.w; if (w) return wish(w);
     const x = e.target.closest("[data-x]")?.dataset.x;
-    if (x === "again") return ask();
+    if (x === "again") { sel = null; return ask(); }
+    if (x === "unref") { sel = null; return draw(); }
     if (x === "close" || e.target.classList.contains("ctx-back")) return closeMenu();
-    const v = out.value.trim(); if (!v || (x !== "take" && x !== "send")) return;
-    closeMenu();
-    if (chatId !== S.id || !$("#txt")) return;
-    if (x === "send") { ta.value = ""; return send(v); }
-    ta.value = v; ta.dispatchEvent(new Event("input")); ta.focus();
+    if (x === "take" || x === "send") return kaiFinish(d, ta, chatId, pickText().trim(), x);
   });
   document.body.append(d); ask();
 }
@@ -4668,7 +4702,6 @@ document.addEventListener("mouseout", (e) => {
   const k = pvKey(el); clearTimeout(PEEK.get(k)); PEEK.set(k, setTimeout(() => pvHide(k), 600));
 });
 document.addEventListener("visibilitychange", () => { if (document.hidden) pvHideAll(); });   // App in den Hintergrund: sofort alles unscharf
-document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.code === "KeyP") { e.preventDefault(); pvToggle(); } });
 $("#pvbtn")?.addEventListener("click", pvToggle);
 pvSave(); pvApply();
 
@@ -5076,6 +5109,7 @@ const SETT_PAGES = [
   ["snap", "photo_camera", "Snapchat", ["snap"]],
   ["konten", "hub", "Konten & Dienste", ["untis", "fcm"]],
   ["daten", "database", "Daten & Statistiken", ["stats", "keep", "export"]],
+  ["tasten", "keyboard", "Tastenkürzel", ["keys"]],
 ];
 const settPage = () => { const m = /^einstellungen\/([a-z]+)/.exec(location.pathname.slice(BASE.length)); return m && m[1] !== "menue" ? m[1] : ""; };
 function settOpen(p) { pushView({ ...(history.state || {}), sp: true }, "", `${BASE}einstellungen/${p}`); redrawSett(); }
@@ -5098,6 +5132,7 @@ function redrawSett() {
       ${PUSH === "on" ? row("science", "Probemeldung", "Zeigt eine Benachrichtigung auf diesem Gerät", 'data-s="test"') : ""}
       <p class="ihint">Kostet keinen Akku: Der Server weckt das Handy nur, wenn eine Nachricht kommt.</p></div>`,
     stats: `${statsOverviewCard(row)}`,
+    keys: keysCard(row),
     theme: `<div class="icard"><small>Design</small>
       ${row(THEMES[themeOf()][0], "Hell oder dunkel", esc(THEMES[themeOf()][1]), 'data-s="theme"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
       <p class="ihint">Gilt auf diesem Gerät.</p></div>`,
@@ -5192,6 +5227,7 @@ function redrawSett() {
     chats: [`${ORG.labels.length} ${ORG.labels.length === 1 ? "Liste" : "Listen"}`, SUGG?.length ? `${SUGG.length} Vorschläge zum Zusammenführen` : "", ORG.chats.length ? `${ORG.chats.length} mit eigener Einstellung` : ""].filter(Boolean).join(" · "),
     msgs: [SCHED.length ? `${SCHED.length} geplant` : "Nichts geplant", PREFS.stt_auto ? "Sprachnachrichten automatisch als Text" : "", PREFS.mail_codes ? "Codes aus Mails" : ""].filter(Boolean).join(" · "),
     snap: [PREFS.snaps_quiet ? "Snaps still" : "Snaps wie Nachrichten", PREFS.snap_join ? "Videos zusammengefügt" : ""].filter(Boolean).join(" · "),
+    tasten: (() => { const n = Object.keys(keyOverrides()).length; return `${KEY_ACTIONS.length} Kürzel${n ? ` · ${n} angepasst` : ""} · Strg+Leertaste: Suche`; })(),
     konten: [UNTIS.on ? "WebUntis verbunden" : "WebUntis aus", FCM.client && FCM.account ? "Android-Push eingerichtet" : "Android-Push nicht eingerichtet"].join(" · "),
     daten: [STATS_OVERVIEW?.chats ? `${STATS_OVERVIEW.chats} Chats in den Statistiken` : "Statistiken", PREFS.auto_keep ? "Automatisch sichern an" : "", EXPORT?.state === "running" ? "Export läuft …" : "Export"].filter(Boolean).join(" · "),
   };
@@ -5233,6 +5269,8 @@ document.addEventListener("click", (e) => {
     try { localStorage.setItem(THEME_KEY, v); } catch { /* egal */ }
     applyTheme(); redrawSett();
   });
+  if (a === "key") return keyRecord(t.dataset.k);
+  if (a === "keysreset") return setPrefs({ keys: "" }).then(() => toast("Alle Tastenkürzel auf Standard"));
   if (a === "snaps") return setPref("snaps_quiet", !PREFS.snaps_quiet);
   if (a === "autokeep") return setPref("auto_keep", !PREFS.auto_keep);
   if (a === "mailcodes") { if (!PREFS.mail_ok) return toast("Der Mail-Dienst ist nicht eingerichtet (MAIL_URL)"); return setPref("mail_codes", !PREFS.mail_codes).then(loadCodes); }
@@ -5745,3 +5783,102 @@ loadPins();
 loadSched();
 loadMerges();
 if (NATIVE) { const p = NATIVE.pendingChat(); if (p) go(p); }   // App über eine Meldung gestartet: gleich in den Chat
+
+// ---------------- Tastenkürzel ----------------
+// Feste Standards, jede Aktion lässt sich unter Einstellungen → Tastenkürzel neu belegen oder abschalten. Die Abweichungen liegen im Dienst
+// (Einstellung „keys“, JSON {aktion: "Ctrl+Shift+KeyX" | ""}) und gelten so auf allen Geräten. Strg = Cmd auf dem Mac.
+// Jedes Kürzel braucht Strg oder Alt (sonst würde es beim Tippen stören) – außer F1–F12.
+const KEY_ACTIONS = [
+  ["search", "search", "Chats durchsuchen", "Ctrl+Space", () => { if (S.id && matchMedia("(max-width: 860px)").matches) back(); $("#sbtn").click(); setTimeout(() => $("#q")?.focus(), 30); }],
+  ["chatsearch", "manage_search", "Im Chat suchen", "Ctrl+Shift+KeyF", () => S.id && openSearch()],
+  ["input", "edit", "Ins Eingabefeld", "Ctrl+KeyI", () => { const ta = $("#txt"); if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); } }],
+  ["ai", "auto_awesome", "KI-Assistent", "Ctrl+KeyJ", () => $("#aiBtn") && !$("#aiBtn").hidden && aiSheet()],
+  ["next", "keyboard_arrow_down", "Nächster Chat", "Alt+ArrowDown", () => keyStep(1)],
+  ["prev", "keyboard_arrow_up", "Vorheriger Chat", "Alt+ArrowUp", () => keyStep(-1)],
+  ["unread", "mark_chat_unread", "Nächster ungelesener Chat", "Alt+Shift+ArrowDown", () => keyStep(1, true)],
+  ["read", "done_all", "Chat als gelesen markieren", "Alt+KeyR", () => S.id && cur() && markRead(cur())],
+  ["info", "info", "Chat-Info", "Alt+KeyI", () => S.id && openInfo()],
+  ["close", "close", "Chat schließen", "Alt+KeyW", () => S.id && back()],
+  ["ida", "smart_toy", "Chat mit Ida", "Ctrl+Shift+KeyA", () => $("#idabtn")?.click()],
+  ["filter", "filter_list", "Filter", "Ctrl+Shift+KeyL", () => $("#fbtn")?.click()],
+  ["privat", "visibility_off", "Privat-Modus an/aus", "Ctrl+Shift+KeyP", () => pvToggle()],
+  ["theme", "contrast", "Hell/Dunkel umschalten", "Ctrl+Shift+KeyD", () => { const l = document.body.classList.contains("light"); try { localStorage.setItem(THEME_KEY, l ? "dark" : "light"); } catch { /* egal */ } applyTheme(); if ($("#sett")) redrawSett(); }],
+  ["settings", "settings", "Einstellungen", "Ctrl+Comma", () => openSett()],
+  ["help", "keyboard", "Tastenkürzel anzeigen", "Ctrl+Slash", () => { openSett(); settOpen("tasten"); }],
+];
+const keyOverrides = () => { try { const o = JSON.parse(PREFS.keys || "{}"); return o && typeof o === "object" ? o : {}; } catch { return {}; } };
+const keyOf = (k) => { const o = keyOverrides(), a = KEY_ACTIONS.find((x) => x[0] === k); return k in o ? o[k] : a?.[3] || ""; };
+const KEY_NAMES = { Space: "Leertaste", Comma: ",", Period: ".", Slash: "/", Minus: "-", Equal: "=", Backquote: "^", Semicolon: "Ö", Quote: "Ä", BracketLeft: "Ü",
+  BracketRight: "+", Backslash: "#", IntlBackslash: "<", ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→", Enter: "Enter", Backspace: "⌫", Delete: "Entf",
+  Tab: "Tab", Home: "Pos1", End: "Ende", PageUp: "Bild↑", PageDown: "Bild↓", Escape: "Esc" };
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const keyParts = (c) => (c ? c.split("+") : []).map((p) => p === "Ctrl" ? (IS_MAC ? "⌘" : "Strg") : p === "Shift" ? (IS_MAC ? "⇧" : "Umschalt") : p === "Alt" ? (IS_MAC ? "⌥" : "Alt")
+  : KEY_NAMES[p] || p.replace(/^Key/, "").replace(/^Digit/, "").replace(/^Numpad/, "Num "));
+const keyLabel = (c) => keyParts(c).join(IS_MAC ? "" : "+");
+const keyChips = (c) => c ? `<span class="kbd">${keyParts(c).map((x) => `<kbd>${esc(x)}</kbd>`).join("")}</span>` : '<span class="kbd off">Aus</span>';
+function comboOf(e) {
+  if (["ControlLeft", "ControlRight", "ShiftLeft", "ShiftRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight", "AltGraph"].includes(e.code) || !e.code) return "";
+  const mods = [(e.ctrlKey || e.metaKey) && "Ctrl", e.shiftKey && "Shift", e.altKey && "Alt"].filter(Boolean);
+  if (!mods.some((m) => m === "Ctrl" || m === "Alt") && !/^F\d{1,2}$/.test(e.code)) return "";   // nur Umschalt + Taste: würde beim Tippen stören
+  return [...mods, e.code].join("+");
+}
+function keyStep(dir, unreadOnly = false) {
+  const rows = [...document.querySelectorAll("#list .ptile, #list .row")].filter((r) => !unreadOnly || r.classList.contains("unread"));
+  if (!rows.length) return unreadOnly && toast("Keine ungelesenen Chats");
+  const all = [...document.querySelectorAll("#list .ptile, #list .row")], i = all.findIndex((r) => r.dataset.id === S.id);
+  const next = unreadOnly ? rows.find((r) => all.indexOf(r) > i) || rows[0] : all[Math.max(0, Math.min(all.length - 1, i < 0 ? 0 : i + dir))];
+  if (next && next.dataset.id !== S.id) { go(next.dataset.id); next.scrollIntoView({ block: "nearest" }); }
+}
+let keyRec = null;   // offenes Aufnahme-Blatt: dann keine Kürzel auslösen
+document.addEventListener("keydown", (e) => {
+  if (keyRec || e.repeat || e.isComposing) return;
+  const c = comboOf(e); if (!c) return;
+  const a = KEY_ACTIONS.find((x) => keyOf(x[0]) === c); if (!a) return;
+  if ($("#ctx") && a[0] !== "search") return;   // Menü/Blatt offen: nicht dazwischenfunken
+  e.preventDefault(); e.stopPropagation();
+  a[4]();
+}, true);
+function keysCard(row) {
+  const o = keyOverrides();
+  return `<div class="icard"><small>Tastenkürzel</small>
+    ${KEY_ACTIONS.map(([k, ic, t, def]) => row(ic, esc(t), k in o ? `Angepasst · Standard: ${esc(keyLabel(def))}` : "", `data-s="key" data-k="${k}"`, keyChips(keyOf(k)))).join("")}
+    ${Object.keys(o).length ? row("restart_alt", "Alle auf Standard", "Deine Anpassungen löschen", 'data-s="keysreset"') : ""}
+    <p class="ihint">Antippen und die neue Kombination drücken. Sie braucht Strg${IS_MAC ? " (⌘)" : ""} oder Alt, oder eine F-Taste. Gilt auf allen deinen Geräten.</p></div>`;
+}
+function keyRecord(k) {
+  const a = KEY_ACTIONS.find((x) => x[0] === k); if (!a) return;
+  closeMenu();
+  let got = "";
+  const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
+  d.innerHTML = `<div class="ctx-back"></div><div class="sheet keyrec"><div class="kr-t"><span class="ms">${a[1]}</span><b>${esc(a[2])}</b></div>
+    <div class="kr-box" aria-live="polite">${keyChips(keyOf(k))}<small>Drück jetzt die neue Tastenkombination …</small></div>
+    <div class="kr-btns"><button data-r="def">Standard</button><button data-r="off">Aus</button><button data-r="cancel">Abbrechen</button><button data-r="ok" class="kr-ok" disabled>Speichern</button></div></div>`;
+  const box = d.querySelector(".kr-box"), ok = d.querySelector(".kr-ok");
+  const save = (v) => {
+    const o = { ...keyOverrides() };
+    const clash = v && KEY_ACTIONS.find((x) => x[0] !== k && keyOf(x[0]) === v);
+    if (clash) o[clash[0]] = "";   // doppelt geht nicht: die andere Aktion ist dann aus
+    if (v === a[3]) delete o[k]; else o[k] = v;
+    close();
+    setPrefs({ keys: JSON.stringify(o) }).then(() => toast(clash ? `${a[2]}: ${keyLabel(v)} – „${clash[2]}“ ist jetzt aus` : v ? `${a[2]}: ${keyLabel(v)}` : `${a[2]}: aus`));
+  };
+  const onKey = (e) => {
+    if (e.key === "Escape" && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); e.stopPropagation(); return close(); }
+    e.preventDefault(); e.stopPropagation();
+    const c = comboOf(e); if (!c) { box.querySelector("small").textContent = "Strg oder Alt dazu drücken (oder eine F-Taste)"; return; }
+    got = c; ok.disabled = false;
+    const clash = KEY_ACTIONS.find((x) => x[0] !== k && keyOf(x[0]) === c);
+    box.innerHTML = `${keyChips(c)}<small>${clash ? `Ist schon „${esc(clash[2])}“ – Speichern schaltet es dort aus` : "Speichern oder nochmal drücken"}</small>`;
+  };
+  const close = () => { removeEventListener("keydown", onKey, true); keyRec = null; d.remove(); };
+  keyRec = d;
+  addEventListener("keydown", onKey, true);
+  d.addEventListener("click", (e) => {
+    const r = e.target.closest("[data-r]")?.dataset.r;
+    if (e.target.classList.contains("ctx-back") || r === "cancel") return close();
+    if (r === "def") return save(a[3]);
+    if (r === "off") return save("");
+    if (r === "ok" && got) return save(got);
+  });
+  document.body.append(d);
+}

@@ -233,6 +233,18 @@ Browser (chats.example.com, Cloudflare Access) ──> chats :8000 ──MCP─�
 - API: `GET /push` (öffentlicher Schlüssel), `POST /push/subscribe`, `POST /push/unsubscribe`, `GET /mutes`,
   `PUT /chats/{id}/mute` (`{"hours": 1 | 8 | 0}`, 0 = für immer), `DELETE /chats/{id}/mute`.
 
+## Tastenkürzel
+
+`KEY_ACTIONS` in `app.js`: jede Aktion mit Standard-Kürzel, alle unter Einstellungen → Tastenkürzel neu belegbar oder abschaltbar
+(Aufnahme-Blatt `keyRecord`, doppelte Belegung schaltet die andere Aktion aus). Abweichungen liegen im Dienst als Einstellung `keys`
+(JSON `{aktion: "Ctrl+Shift+KeyX" | ""}`, geprüft in `push._check_keys`) und gelten so auf allen Geräten. Strg = Cmd auf dem Mac; jedes
+Kürzel braucht Strg oder Alt (oder eine F-Taste), damit es beim Tippen nicht stört.
+
+Standards: Strg+Leertaste Chats durchsuchen (Suchfeld offen, direkt tippen) · Strg+Umschalt+F im Chat suchen · Strg+I ins Eingabefeld ·
+Strg+J KI-Assistent · Alt+↓/↑ nächster/vorheriger Chat · Alt+Umschalt+↓ nächster ungelesener · Alt+R gelesen · Alt+I Chat-Info ·
+Alt+W Chat schließen · Strg+Umschalt+A Ida · Strg+Umschalt+L Filter · Strg+Umschalt+P Privat-Modus · Strg+Umschalt+D Hell/Dunkel ·
+Strg+, Einstellungen · Strg+/ Übersicht der Kürzel.
+
 ## Helles Design
 
 Einstellungen → Darstellung → Design: **Dunkel** (Standard), **Hell** oder **Wie das System**, pro Gerät (`localStorage` `chats-theme`,

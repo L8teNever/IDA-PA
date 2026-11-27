@@ -1720,3 +1720,103 @@ body.light .conv.hasbg :is(.sysrow, .gname, .seenrow) { color: #fff; }
 body.light * { scrollbar-color: rgba(0,0,0,.22) transparent; }
 body.light ::-webkit-scrollbar-thumb, body.light :hover::-webkit-scrollbar-thumb { background-color: rgba(0,0,0,.2); }
 body.light ::-webkit-scrollbar-thumb:hover { background-color: rgba(0,0,0,.35); }
+
+/* ---------- KI-Assistent (KI-Knopf im Eingabefeld): kleiner Chat mit der KI ---------- */
+.sheet.kai { gap: 10px; padding: 12px 12px calc(env(safe-area-inset-bottom) + 12px); }
+.sheet.kai button { width: auto; height: auto; padding: 0; gap: 6px; border-radius: 0; font-size: inherit; }   /* die allgemeinen Blatt-Knöpfe (volle Breite) nicht übernehmen */
+.sheet.kai button:hover { background: none; }
+.sheet.kai .ms { font-size: 20px; }
+.kai-top { display: flex; align-items: center; gap: 12px; padding: 2px 2px 0 4px; }
+.kai-logo { flex: none; width: 40px; height: 40px; border-radius: 14px; display: grid; place-items: center; color: #fff;
+  background: linear-gradient(135deg, #7c5cff, #c86dd7 55%, #ff9a8b); box-shadow: 0 4px 14px rgba(124,92,255,.35); }
+.sheet.kai .kai-logo .ms { font-size: 22px; }
+.kai-tt { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.kai-tt b { font-size: 17px; font-weight: 600; }
+.kai-tt small { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet.kai .kai-top .icon-btn { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--surface-high); }
+.sheet.kai .aitab { height: 36px; border-radius: 999px; justify-content: center; }
+.sheet.kai .aitab.on { background: var(--surface); box-shadow: 0 1px 4px rgba(0,0,0,.18); }
+.kai-body { flex: 1; min-height: 120px; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 10px; padding: 2px 2px 6px; scroll-behavior: smooth; }
+.kai-ctx { border-left: 3px solid color-mix(in srgb, var(--on-surface) 25%, transparent); padding: 4px 10px; }
+.kai-ctx small { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 1px; }
+.kai-ctx p { margin: 0; font-size: 14px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; color: color-mix(in srgb, var(--on-surface) 85%, transparent); }
+.kai-ctx.draft { border-left-color: var(--accent); }
+.kai-me { align-self: flex-end; max-width: 82%; padding: 9px 14px; border-radius: 18px 18px 6px 18px; background: var(--accent); color: var(--on-accent);
+  font-size: 14.5px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; animation: pop .18s ease-out; }
+.kai-q { display: block; font-size: 12px; opacity: .75; margin-bottom: 2px; }
+.kai-ai { display: flex; align-items: flex-start; gap: 8px; }
+.kai-av { flex: none; width: 28px; height: 28px; margin-top: 2px; border-radius: 10px; display: grid; place-items: center; color: #fff; background: linear-gradient(135deg, #7c5cff, #c86dd7 55%, #ff9a8b); }
+.sheet.kai .kai-av .ms { font-size: 16px; }
+.kai-cards { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.sheet.kai .kai-card { display: flex; align-items: flex-start; gap: 8px; width: 100%; text-align: left; padding: 11px 12px 11px 14px; border-radius: 6px 18px 18px 18px;
+  background: var(--surface-high); color: var(--on-surface); border: 1.5px solid transparent; font-size: 15px; line-height: 1.4; animation: slideup .22s var(--ease-out, ease) both;
+  transition: border-color .15s, background-color .15s, transform .1s; }
+.sheet.kai .kai-card + .kai-card { border-radius: 18px; }
+.kai-card:nth-child(2) { animation-delay: .05s; } .kai-card:nth-child(3) { animation-delay: .1s; }
+.sheet.kai .kai-card:hover { background: color-mix(in srgb, var(--on-surface) 6%, var(--surface-high)); }
+.sheet.kai .kai-card:active { transform: scale(.99); }
+.kai-tx { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sheet.kai .kai-ok { flex: none; font-size: 20px; color: var(--accent); opacity: 0; transform: scale(.6); transition: opacity .15s, transform .18s var(--ease-spring, ease-out); }
+.sheet.kai .kai-card.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface-high)); }
+.sheet.kai .kai-card.on .kai-ok { opacity: 1; transform: none; }
+.kai-ai.old .kai-card:not(.on) { opacity: .6; }
+.sheet.kai .kai-mini { align-self: flex-start; display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 12px; border-radius: 15px; color: var(--accent); font-size: 13px; font-weight: 500; }
+.sheet.kai .kai-mini:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.sheet.kai .kai-mini .ms { font-size: 17px; }
+.kai-err { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 16px; background: var(--surface-high); color: var(--muted); font-size: 14px; }
+.kai-typing { display: inline-flex; gap: 5px; align-self: flex-start; padding: 14px 16px; border-radius: 6px 18px 18px 18px; background: var(--surface-high); }
+.kai-typing i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); animation: kai-dot 1.2s infinite ease-in-out; }
+.kai-typing i:nth-child(2) { animation-delay: .15s; } .kai-typing i:nth-child(3) { animation-delay: .3s; }
+@keyframes kai-dot { 0%, 60%, 100% { transform: translateY(0); opacity: .45; } 30% { transform: translateY(-4px); opacity: 1; } }
+.kai-dock { flex: none; display: flex; flex-direction: column; gap: 8px; }
+.kai-chips { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 0 2px; -webkit-mask-image: linear-gradient(90deg, #000 90%, transparent); mask-image: linear-gradient(90deg, #000 90%, transparent); }
+.kai-chips::-webkit-scrollbar { display: none; }
+.sheet.kai .kai-chip { flex: none; height: 32px; padding: 0 13px; border-radius: 16px; border: 1px solid color-mix(in srgb, var(--on-surface) 16%, transparent); color: var(--on-surface); font-size: 13.5px; white-space: nowrap; }
+.sheet.kai .kai-chip:hover { background: var(--surface-high); }
+.kai-in { display: flex; flex-direction: column; gap: 4px; padding: 4px; border-radius: 24px; background: var(--surface-high); }
+.kai-ref { display: flex; align-items: center; gap: 6px; padding: 4px 6px 0 10px; font-size: 12.5px; color: var(--accent); }
+.kai-ref[hidden] { display: none; }
+.kai-ref > span:not(.ms) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet.kai .kai-ref .ms { font-size: 16px; }
+.sheet.kai .kai-x { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); }
+.kai-row { display: flex; align-items: center; gap: 4px; }
+.kai-row input { flex: 1; min-width: 0; height: 42px; padding: 0 6px 0 12px; border: 0; outline: 0; background: none; color: var(--on-surface); font: inherit; font-size: 15px; }
+.kai-row input::placeholder { color: var(--muted); }
+.sheet.kai .kai-send { flex: none; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--on-accent); }
+.sheet.kai .kai-send:hover { background: var(--accent); filter: brightness(1.08); }
+.kai-foot { display: flex; gap: 8px; }
+.sheet.kai .kai-btn { flex: 1; height: 46px; border-radius: 23px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-size: 15px; font-weight: 500; background: var(--accent); color: var(--on-accent); }
+.sheet.kai .kai-btn:hover { background: var(--accent); filter: brightness(1.06); }
+.sheet.kai .kai-btn.ghost { background: var(--surface-high); color: var(--on-surface); }
+.sheet.kai .kai-btn:disabled { opacity: .4; cursor: default; filter: none; }
+/* Umschreiben */
+.kai-styles { display: flex; flex-wrap: wrap; gap: 6px; }
+.sheet.kai .kai-style { height: 34px; padding: 0 13px 0 10px; border-radius: 17px; display: inline-flex; align-items: center; gap: 6px; background: var(--surface-high); color: var(--on-surface); font-size: 13.5px; max-width: 100%; }
+.sheet.kai .kai-style .ms { font-size: 17px; }
+.sheet.kai .kai-style.on { background: var(--container); color: var(--on-container); }
+.sheet.kai .kai-style.own .ms { color: #c86dd7; }
+.kai-prev { position: relative; border-radius: 18px; background: var(--surface-high); min-height: 92px; }
+.kai-edit { display: block; width: 100%; min-height: 92px; resize: none; border: 0; outline: 0; background: none; color: var(--on-surface); font: inherit; font-size: 15px; line-height: 1.45; padding: 12px 14px; }
+.kai-edit[hidden] { display: none; }
+.kai-wait { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 92px; color: var(--muted); font-size: 14px; padding: 0 14px; }
+.kai-wait[hidden] { display: none; }
+.kai-wait .kai-typing { background: none; }
+@media (prefers-reduced-motion: reduce) { .kai-typing i, .kai-card, .kai-me { animation: none; } }
+
+/* ---------- Tastenkürzel (Einstellungen → Tastenkürzel) ---------- */
+.kbd { display: inline-flex; gap: 3px; flex: none; margin-left: auto; }
+.kbd kbd { min-width: 24px; height: 26px; padding: 0 7px; display: inline-grid; place-items: center; border-radius: 7px; font: 600 12px/1 inherit; font-family: inherit;
+  background: var(--surface); color: var(--on-surface); box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--on-surface) 14%, transparent), 0 0 0 1px color-mix(in srgb, var(--on-surface) 12%, transparent); }
+.kbd.off { font-size: 13px; color: var(--muted); }
+.sheet.keyrec { padding: 16px; display: flex; flex-direction: column; gap: 14px; max-width: 400px; }
+.sheet.keyrec .kr-t { display: flex; align-items: center; gap: 10px; padding: 0 4px; }
+.sheet.keyrec .kr-t b { font-size: 17px; font-weight: 600; }
+.kr-box { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; min-height: 110px; border-radius: 18px;
+  border: 2px dashed color-mix(in srgb, var(--accent) 55%, transparent); background: color-mix(in srgb, var(--accent) 6%, transparent); text-align: center; padding: 12px; }
+.kr-box .kbd { margin: 0; }
+.kr-box .kbd kbd { min-width: 34px; height: 36px; font-size: 15px; border-radius: 9px; }
+.kr-box small { color: var(--muted); font-size: 13px; }
+.sheet.keyrec .kr-btns { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.sheet.keyrec .kr-btns button { height: 42px; padding: 0 6px; justify-content: center; border-radius: 21px; font-size: 14px; background: var(--surface-high); }
+.sheet.keyrec .kr-btns .kr-ok { background: var(--accent); color: var(--on-accent); }
+.sheet.keyrec .kr-btns .kr-ok:disabled { opacity: .4; }
