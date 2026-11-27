@@ -109,11 +109,11 @@ def test_stats_auto_enabled_merged_and_split(client, monkeypatch):
         d = r.json()
         assert d["supported"] is True and d["enabled"] is True
         assert d["total"] == 3 and d["mine"] == 1 and d["other"] == 2
-        assert d["reply_mine"]["avg_s"] == 300   # w1 (WA 10:00) -> i1 (IG 10:05)
+        assert d["reply_mine"] is None           # w1 (WA 10:00) -> i1 (IG 10:05) zählt nicht: Antwortzeiten nur innerhalb derselben App
         assert d["reply_other"]["avg_s"] == 120  # i1 (IG 10:05) -> i2 (IG 10:07)
         by = {x["chat"]: x for x in d["by_chat"]}
         assert by["m_wa"]["total"] == 1 and by["m_ig"]["total"] == 2
-        assert by["m_ig"]["reply_mine"]["avg_s"] == 300
+        assert by["m_ig"]["reply_mine"] is None
         assert by["m_ig"]["reply_other"]["avg_s"] == 120
 
         # Herausnehmen von m_wa: Gruppe löst sich auf, m_wa zeigt nur noch seine eigene Nachricht
