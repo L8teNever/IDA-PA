@@ -2806,7 +2806,7 @@ function lightbox(src, items = null, start = 0) {
   const show = () => { const x = list[cur_] || {}; ovSet(x.sub || "bild"); info.innerHTML = `<b>${esc(x.who || "")}</b><small>${x.at ? `${fmtDay.format(new Date(x.at))}, ${fmtTime.format(new Date(x.at))}` : ""}${list.length > 1 ? ` · ${cur_ + 1} von ${list.length}` : ""}</small>`; dl.href = x.url; dl.download = x.name || "bild.jpg";
     for (const b of d.querySelectorAll("[data-lb=emo], [data-lb=reply], [data-lb=fwd]")) b.hidden = !x.m; rx.hidden = true; stkBtn();
     if (x.src && !x.av && !stkKnows(x)) Promise.all([stkLoad(), stkCheck(x)]).then(() => { if (d.isConnected && list[cur_] === x) stkBtn(); }); };
-  track.addEventListener("scroll", () => { const i = Math.round(track.scrollLeft / track.clientWidth); if (i !== cur_) { cur_ = i; show(); } }, { passive: true });
+  track.addEventListener("scroll", () => { const i = Math.round(track.scrollLeft / track.clientWidth); if (i !== cur_) { zReset(); cur_ = i; show(); } }, { passive: true });
   const close = (fromHistory) => { if (fromHistory !== true) ovClosed(); d.classList.add("out"); setTimeout(() => d.remove(), 180); };
   d.addEventListener("click", (e) => {
     const m = list[cur_]?.m, r = e.target.closest("[data-r]");
@@ -2819,12 +2819,64 @@ function lightbox(src, items = null, start = 0) {
       return Promise.all([stkLoad(), stkCheck(x)]).then(() => { const fid = stkFavId(x); return fid ? stkRemove(fid) : stkAdd(x); }).finally(() => { stk.disabled = false; if (d.isConnected) stkBtn(); }); }
     if (a === "close" || e.target.classList.contains("lb-slide")) close();
   });
-  let y0 = null, dy = 0;   // nach unten wischen schließt
-  d.addEventListener("touchstart", (e) => { y0 = e.touches.length === 1 ? e.touches[0].clientY : null; dy = 0; }, { passive: true });
-  d.addEventListener("touchmove", (e) => { if (y0 === null) return; dy = e.touches[0].clientY - y0; if (dy > 0) { track.style.transform = `translateY(${dy}px)`; d.style.setProperty("--lbo", Math.max(.3, 1 - dy / 400)); } }, { passive: true });
-  d.addEventListener("touchend", () => { if (y0 === null) return; y0 = null; if (dy > 110) return close(); track.style.transform = ""; d.style.removeProperty("--lbo"); });
+  // Zoomen nur im Bild (nicht die ganze Seite): zwei Finger, Doppeltippen, am PC Mausrad/Doppelklick.
+  // Ist das Bild vergrößert, verschiebt ein Finger das Bild und wechselt nicht zum nächsten – erst nach dem Herauszoomen wieder.
+  const Z = { s: 1, x: 0, y: 0, img: null };
+  const zImg = () => track.children[cur_]?.querySelector("img");
+  const zBase = (img) => { const r = track.getBoundingClientRect();   // Lage ohne Zoom (offset* ignoriert transform, auch mitten in der Animation)
+    return { cx: r.left + img.offsetLeft - track.scrollLeft + img.offsetWidth / 2, cy: r.top + img.offsetTop + img.offsetHeight / 2, w: img.offsetWidth, h: img.offsetHeight }; };
+  const zApply = (anim) => { const img = Z.img; if (!img) return;
+    img.style.transition = anim ? "transform .22s ease" : ""; img.style.transform = Z.s > 1 ? `translate(${Z.x}px, ${Z.y}px) scale(${Z.s})` : "";
+    d.classList.toggle("zoomed", Z.s > 1); };
+  const zClamp = (b) => { const W = d.clientWidth, H = d.clientHeight, lim = (c, size, V, t) => size * Z.s <= V ? 0 : Math.min(size * Z.s / 2 - c, Math.max(V - c - size * Z.s / 2, t));
+    Z.x = lim(b.cx, b.w, W, Z.x); Z.y = lim(b.cy, b.h, H, Z.y); };
+  const zTo = (s, px, py, anim) => { const img = Z.img || zImg(); if (!img) return; Z.img = img; const b = zBase(img);   // Punkt (px|py) bleibt unter dem Finger
+    s = Math.min(5, Math.max(1, s)); const ux = (px - b.cx - Z.x) / Z.s, uy = (py - b.cy - Z.y) / Z.s;
+    Z.s = s; Z.x = px - b.cx - ux * s; Z.y = py - b.cy - uy * s; if (s <= 1.01) { Z.s = 1; Z.x = Z.y = 0; } zClamp(b); zApply(anim); };
+  const zReset = (anim) => { if (Z.img) { Z.s = 1; Z.x = Z.y = 0; zApply(anim); } Z.img = null; d.classList.remove("zoomed"); };
+  const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY), mid = (t) => [(t[0].clientX + t[1].clientX) / 2, (t[0].clientY + t[1].clientY) / 2];
+  let pinch = null, pan = null, tap = 0, tapXY = [0, 0], y0 = null, dy = 0;   // y0: nach unten wischen schließt (nur ohne Zoom)
+  d.addEventListener("touchstart", (e) => {
+    if (e.target.closest(".lb-top, .lb-bot")) { y0 = null; return; }
+    if (e.touches.length === 2) { e.preventDefault(); y0 = null; pan = null; track.style.transform = ""; d.style.removeProperty("--lbo");
+      Z.img = Z.img || zImg(); if (!Z.img) return; const [mx, my] = mid(e.touches); pinch = { d0: dist(e.touches), s0: Z.s, mx, my, x0: Z.x, y0: Z.y }; return; }
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    if (Z.s > 1) { pan = { x: t.clientX, y: t.clientY, x0: Z.x, y0: Z.y }; y0 = null; } else { y0 = t.clientY; dy = 0; }
+  }, { passive: false });
+  d.addEventListener("touchmove", (e) => {
+    if (pinch && e.touches.length === 2) { e.preventDefault(); const b = zBase(Z.img), [mx, my] = mid(e.touches), s = Math.min(5, Math.max(1, pinch.s0 * dist(e.touches) / pinch.d0));
+      const ux = (pinch.mx - b.cx - pinch.x0) / pinch.s0, uy = (pinch.my - b.cy - pinch.y0) / pinch.s0;   // der Punkt unter den Fingern wandert mit
+      Z.s = s; Z.x = mx - b.cx - ux * s; Z.y = my - b.cy - uy * s; zClamp(b); zApply(); return; }
+    if (pan && e.touches.length === 1) { e.preventDefault(); const t = e.touches[0]; Z.x = pan.x0 + t.clientX - pan.x; Z.y = pan.y0 + t.clientY - pan.y; zClamp(zBase(Z.img)); zApply(); return; }
+    if (y0 === null || e.touches.length !== 1) return; dy = e.touches[0].clientY - y0; if (dy > 0) { track.style.transform = `translateY(${dy}px)`; d.style.setProperty("--lbo", Math.max(.3, 1 - dy / 400)); }
+  }, { passive: false });
+  d.addEventListener("touchend", (e) => {
+    if (pinch) { if (e.touches.length < 2) { pinch = null; if (Z.s < 1.05) zReset(true);
+      else if (e.touches.length === 1) { const t = e.touches[0]; pan = { x: t.clientX, y: t.clientY, x0: Z.x, y0: Z.y }; } } tap = 0; return; }
+    if (e.touches.length) return;
+    const t = e.changedTouches[0], moved = pan ? Math.hypot(t.clientX - pan.x, t.clientY - pan.y) > 10 : Math.abs(dy) > 10;
+    pan = null;
+    if (!moved && !e.target.closest(".lb-top, .lb-bot")) {   // Doppeltippen: hinein- bzw. wieder herauszoomen
+      const now = Date.now();
+      if (now - tap < 300 && Math.hypot(t.clientX - tapXY[0], t.clientY - tapXY[1]) < 40) { tap = 0; e.preventDefault(); y0 = null; track.style.transform = ""; d.style.removeProperty("--lbo");
+        return Z.s > 1 ? zReset(true) : zTo(2.5, t.clientX, t.clientY, true); }
+      tap = now; tapXY = [t.clientX, t.clientY];
+    } else tap = 0;
+    if (y0 === null) return; y0 = null; if (dy > 110) return close(); track.style.transform = ""; d.style.removeProperty("--lbo");
+  });
+  d.addEventListener("gesturestart", (e) => e.preventDefault());   // iOS: Seite nicht mitzoomen
+  d.addEventListener("wheel", (e) => { if (!e.target.closest(".lb-slide") || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return; e.preventDefault();
+    zTo(Z.s * Math.exp(-e.deltaY * (e.ctrlKey ? .01 : .002)), e.clientX, e.clientY); }, { passive: false });
+  d.addEventListener("dblclick", (e) => { if (!e.target.closest(".lb-slide img")) return; Z.s > 1 ? zReset(true) : zTo(2.5, e.clientX, e.clientY, true); });
+  let drag = null, dragged = false;   // Maus: vergrößertes Bild ziehen
+  d.addEventListener("pointerdown", (e) => { dragged = false; if (e.pointerType !== "mouse" || Z.s <= 1 || !e.target.closest(".lb-slide")) return; e.preventDefault(); drag = { x: e.clientX, y: e.clientY, x0: Z.x, y0: Z.y }; });
+  addEventListener("pointermove", function pm(e) { if (!d.isConnected) return removeEventListener("pointermove", pm); if (!drag) return;
+    Z.x = drag.x0 + e.clientX - drag.x; Z.y = drag.y0 + e.clientY - drag.y; if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) dragged = true; zClamp(zBase(Z.img)); zApply(); });
+  addEventListener("pointerup", function pu() { if (!d.isConnected) return removeEventListener("pointerup", pu); drag = null; });
+  d.addEventListener("click", (e) => { if ((dragged || Z.s > 1) && e.target.classList.contains("lb-slide")) e.stopImmediatePropagation(); }, true);   // Ziehen/Zoom schließt nicht
   addEventListener("keydown", function k(e) { if (!d.isConnected) return removeEventListener("keydown", k);
-    if (e.key === "Escape") close(); if (e.key === "ArrowRight" || e.key === "ArrowLeft") track.scrollBy({ left: (e.key === "ArrowRight" ? 1 : -1) * track.clientWidth, behavior: "smooth" }); });
+    if (e.key === "Escape") close(); if (e.key === "ArrowRight" || e.key === "ArrowLeft") { zReset(); track.scrollBy({ left: (e.key === "ArrowRight" ? 1 : -1) * track.clientWidth, behavior: "smooth" }); } });
   document.body.append(d);
   ovOpen(list[start]?.sub || "bild", () => close(true));
   track.scrollLeft = start * track.clientWidth; show();

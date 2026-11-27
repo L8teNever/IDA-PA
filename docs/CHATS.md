@@ -37,6 +37,9 @@ Browser (chats.example.com, Cloudflare Access) ──> chats :8000 ──MCP─�
   Jedes Menü (Long-Press auf eine Nachricht, Chat-Menü in der Liste, Auswahl-Sheets) hängt `/menue` an die aktuelle Adresse; die Zurück-Taste schließt es, statt die Seite zu verlassen. Öffnet ein Menü-Punkt eine neue Ansicht, ersetzt sie den Menü-Eintrag.
 * **Vollbild-Bild:** unten dieselbe Leiste wie im Video-Player (Reagieren, Antworten, Weiterleiten, Herunterladen). Neben Bildern und Videos im Verlauf
   gibt es keinen Download-Knopf mehr; heruntergeladen wird nur im Vollbild bzw. Video-Player.
+* **Zoomen im Vollbild-Bild:** zwei Finger, Doppeltippen bzw. am PC Mausrad/Doppelklick zoomen nur das Bild (bis 5×), nie die Seite
+  (`touch-action: pan-x pan-y` auf `.lightbox`, iOS zusätzlich `gesturestart`). Vergrößert (`.lightbox.zoomed`) verschiebt ein Finger bzw. die Maus
+  das Bild, an den Rändern stoppt es; zum nächsten Bild wird erst nach dem Herauszoomen gewischt. Nach unten wischen schließt nur ohne Zoom.
 * **Scrollen beim Öffnen:** Der Verlauf springt ans Ende und bleibt dort, solange Bilder, Video-Vorschauen oder Schrift nachladen
   (ResizeObserver auf die Nachrichten, `overflow-anchor: none`). Wer selbst hochscrollt, bleibt an seiner Stelle.
 * **Profilbilder:** kommen aus der REST-API von Beeper Desktop (gleiche Adresse ohne `/v0/mcp`, gleicher Token; abweichend über
