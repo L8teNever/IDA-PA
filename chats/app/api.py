@@ -772,7 +772,7 @@ async def messages(chat_id: str, cursor: str = "", direction: str = "before"):
     from . import igstories
     if key and (hit := _older.get(key)) and time.monotonic() - hit[0] < OLDER_TTL:
         return igstories.inject(chat_id, hit[1], False)   # ältere Seiten ändern sich kaum: "Ältere laden" kommt dann sofort
-    d = await fetch_messages(chat_id, cursor[:300], direction)
+    d = await add_receipts(chat_id, await fetch_messages(chat_id, cursor[:300], direction))
     out = shape_messages(d, chat_id)
     await mark_failed_edits(chat_id, out["items"])
     out["can_edit"] = caps_edit(await chat_caps(chat_id)) is not False   # die Seite bietet „Bearbeiten“ nur an, wo das Netzwerk es kann
@@ -806,6 +806,16 @@ async def fetch_messages(chat_id: str, cursor: str, direction: str, with_snaps: 
     if with_snaps and isinstance(d, dict) and isinstance(d.get("items"), list):
         from . import snapdb   # Snaps zum einmal Ansehen: Beeper liefert sie ohne Anhang – Bild aus Beepers Datenbank (BEEPER_SSH)
         await snapdb.fill(d["items"])
+    return d
+
+
+async def add_receipts(chat_id: str, d: dict) -> dict:
+    """Snapchat: Beepers API sagt nicht, ob die andere Person meinen Snap (oder meine Nachricht) geöffnet hat – Beepers Datenbank
+    schon (snapdb.receipts). Nur beim Anzeigen eines Chats, nicht bei Export/Verlauf-Sync (dort bräuchte jeder Raum eine Abfrage)."""
+    items = d.get("items") if isinstance(d, dict) else None
+    if isinstance(items, list) and any(isinstance(m, dict) and m.get("isSender") and "snapchat" in (m.get("accountID") or "") for m in items):
+        from . import snapdb
+        snapdb.apply(items, await snapdb.receipts(chat_id))
     return d
 
 
@@ -1143,7 +1153,7 @@ async def group_messages(members: list[str], cursor: str) -> dict:
             if c.startswith("untis:"):
                 from . import untis
                 return c, await untis.messages(c[len("untis:"):], cur[c][:300], "before")
-            p = shape_messages(await fetch_messages(c, cur[c][:300], "before"), c)
+            p = shape_messages(await add_receipts(c, await fetch_messages(c, cur[c][:300], "before")), c)
             await mark_failed_edits(c, p["items"])
             from . import igstories
             return c, igstories.inject(c, p, not cur[c])

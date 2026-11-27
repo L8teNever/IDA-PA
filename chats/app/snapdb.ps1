@@ -1,10 +1,12 @@
 # IDA Chats (snapdb.py): liest in Beeper Desktops eigener Datenbank (index.db, nur lesend) die Anhänge einzelner Nachrichten.
 # Beeper gibt Snaps zum einmal Ansehen („viewLimitedMedia“) über seine API ohne Anhang heraus, obwohl das Bild da ist.
 # Aufruf: powershell -File ida-snapdb.ps1 -ids 89752,89754 → je Zeile „ID<TAB>Anhänge als JSON“. Braucht nur Windows (winsqlite3.dll).
-param([string]$ids)
+# Mit -room !raum:beeper.local stattdessen die Lesebestätigungen des Raums: je Zeile „R:Nutzer-ID<TAB>Zeitpunkt in ms“.
+param([string]$ids, [string]$room)
 $ErrorActionPreference = "Stop"
 $clean = ($ids -split ",") | Where-Object { $_ -match '^\d{1,12}$' } | Select-Object -First 200
-if (-not $clean) { exit 0 }
+$okRoom = $room -match '^![A-Za-z0-9._=-]{1,120}:[A-Za-z0-9.-]{1,80}$'
+if (-not $clean -and -not $okRoom) { exit 0 }
 Add-Type -TypeDefinition @"
 using System; using System.Runtime.InteropServices; using System.Text;
 public static class IdaSq {
@@ -27,6 +29,12 @@ public static class IdaSq {
   }
 }
 "@
-$sql = "SELECT id, json_extract(message,'$.attachments') FROM mx_room_messages WHERE id IN (" + ($clean -join ",") + ")"
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
-[Console]::Out.Write([IdaSq]::Q("$env:APPDATA\BeeperTexts\index.db", $sql))
+$db = "$env:APPDATA\BeeperTexts\index.db"
+if ($okRoom) {   # Raum-ID ist oben auf harmlose Zeichen geprüft
+  [Console]::Out.Write([IdaSq]::Q($db, "SELECT 'R:' || userID, timestamp FROM mx_read_receipts WHERE roomID = '$room'"))
+}
+if ($clean) {
+  $sql = "SELECT id, json_extract(message,'$.attachments') FROM mx_room_messages WHERE id IN (" + ($clean -join ",") + ")"
+  [Console]::Out.Write([IdaSq]::Q($db, $sql))
+}

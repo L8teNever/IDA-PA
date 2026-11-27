@@ -4,11 +4,17 @@ message → attachments) steht die mxc://-Adresse aber drin, und die lädt die A
 
 Ist BEEPER_SSH gesetzt (ssh://Benutzer:Passwort@Host:Port des Windows-Rechners mit Beeper Desktop), fragt fetch_messages für
 Snapchat-Bilder/-Videos ohne Anhang hier nach: per SSH läuft dort snapdb.ps1 (nur lesend, nur Windows-Bordmittel) und liefert
-die Anhänge. Gefundenes wird gemerkt; nicht Gefundenes 60 s lang nicht erneut gefragt."""
+die Anhänge. Gefundenes wird gemerkt; nicht Gefundenes 60 s lang nicht erneut gefragt.
+
+Lesebestätigungen: Bei Snapchat gibt Beepers API in „seen“ nur meine eigene heraus – ob die andere Person meinen Snap (oder
+meine Nachricht) geöffnet hat, steht aber in index.db (mx_read_receipts). receipts() liest die eines Raums (gemerkt RECEIPT_S,
+danach im Hintergrund frisch), apply() trägt sie bei meinen Nachrichten in „seen“ ein, was bis zu dem Zeitpunkt da war."""
 import asyncio
 import json
 import logging
+import re
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -19,6 +25,10 @@ log = logging.getLogger("chats.snapdb")
 SCRIPT = Path(__file__).with_name("snapdb.ps1")
 REMOTE = "ida-snapdb.ps1"        # liegt im Home-Ordner des Windows-Benutzers
 MISS_S = 60.0
+RECEIPT_S = 20.0                 # so lange gelten gelesene Lesebestätigungen eines Raums als frisch
+ROOM = re.compile(r"^![A-Za-z0-9._=-]{1,120}:[A-Za-z0-9.-]{1,80}$")   # wie in snapdb.ps1
+_rcpt: dict[str, tuple[float, dict[str, int]]] = {}   # Raum → (wann gelesen, {Nutzer-ID: Zeitpunkt in ms})
+_rcpt_busy: dict[str, asyncio.Task] = {}
 _hit: dict[str, list] = {}       # Nachrichten-ID → Anhänge (bleibt)
 _miss: dict[str, float] = {}     # Nachrichten-ID → wann zuletzt ohne Ergebnis
 _lock = asyncio.Lock()
@@ -57,10 +67,27 @@ def parse(out: str) -> dict[str, list]:
     return got
 
 
+def parse_receipts(out: str) -> dict[str, int]:
+    got: dict[str, int] = {}
+    for line in out.splitlines():
+        uid, _, ts = line.strip().partition("\t")
+        if uid.startswith("R:@") and ts.isdigit():
+            got[uid[2:]] = int(ts)
+    return got
+
+
 async def lookup(ids: list[str]) -> dict[str, list]:
+    return parse(await run(f"-ids {','.join(ids)}")) if ids else {}
+
+
+async def lookup_receipts(room: str) -> dict[str, int]:
+    return parse_receipts(await run(f"-room {room}")) if ROOM.match(room) else {}
+
+
+async def run(args: str) -> str:
     t = target()
-    if not t or not ids:
-        return {}
+    if not t:
+        return ""
     import asyncssh   # erst hier: ohne BEEPER_SSH wird es nie gebraucht
     key = f"{t['username']}@{t['host']}:{t['port']}"
     async with asyncssh.connect(t["host"], port=t["port"], username=t["username"], password=t["password"], known_hosts=None,
@@ -71,9 +98,9 @@ async def lookup(ids: list[str]) -> dict[str, list]:
                 async with sftp.open(REMOTE, "w") as f:
                     await f.write(body)
             _ready[key] = body
-        r = await conn.run(f"powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {REMOTE} -ids {','.join(ids)}",
+        r = await conn.run(f"powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {REMOTE} {args}",
                            timeout=30, check=False)
-    return parse(str(r.stdout or ""))
+    return str(r.stdout or "")
 
 
 async def fill(items: list[dict]) -> None:
@@ -104,3 +131,64 @@ async def fill(items: list[dict]) -> None:
         m["_is_snap"] = True
         if (att := _hit.get(str(m["id"]))):
             m["attachments"] = att
+
+
+async def _load_receipts(room: str) -> None:
+    try:
+        got = await asyncio.wait_for(lookup_receipts(room), 45)
+    except Exception as e:  # noqa: BLE001 – ohne Lesebestätigung weiter
+        log.warning("Lesebestätigungen aus Beeper Desktop: %s", e)
+        got = _rcpt.get(room, (0.0, {}))[1]
+    _rcpt[room] = (time.monotonic(), got)
+    while len(_rcpt) > 500:
+        _rcpt.pop(next(iter(_rcpt)))
+
+
+async def receipts(room: str, wait: float = 4.0) -> dict[str, int]:
+    """Lesebestätigungen eines Raums aus Beepers Datenbank. Gemerkte sofort (veraltete werden im Hintergrund erneuert); beim ersten
+    Mal höchstens `wait` Sekunden warten, damit das Laden des Chats nie hängt – sonst kommen sie mit dem nächsten Abruf."""
+    if not room or not ROOM.match(room) or not target():
+        return {}
+    hit = _rcpt.get(room)
+    if hit and time.monotonic() - hit[0] < RECEIPT_S:
+        return hit[1]
+    task = _rcpt_busy.get(room)
+    if not task or task.done():
+        task = _rcpt_busy[room] = asyncio.create_task(_load_receipts(room))
+        task.add_done_callback(lambda _t, r=room: _rcpt_busy.pop(r, None) if _rcpt_busy.get(r) is _t else None)
+    if hit:
+        return hit[1]
+    try:
+        await asyncio.wait_for(asyncio.shield(task), wait)
+    except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+        pass
+    return _rcpt.get(room, (0.0, {}))[1]
+
+
+def _ms(at: object) -> int | None:
+    if not isinstance(at, str) or not at:
+        return None
+    try:
+        return int(datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp() * 1000)
+    except ValueError:
+        return None
+
+
+def apply(items: list[dict], rec: dict[str, int]) -> None:
+    """Trägt bei meinen Nachrichten die Lesebestätigungen der anderen in „seen“ ein (Beepers Format {Nutzer-ID: Zeitpunkt}):
+    wer bis zu einem Zeitpunkt gelesen hat, hat alles bis dahin gesehen. Bots der Brücke (z. B. @snapchatbot) zählen nicht."""
+    if not rec:
+        return
+    me = {m.get("senderID") for m in items if isinstance(m, dict) and m.get("isSender") and m.get("senderID")}
+    others = {u: ts for u, ts in rec.items() if u not in me and not u.split(":")[0].endswith("bot")}
+    if not others:
+        return
+    for m in items:
+        if not isinstance(m, dict) or not m.get("isSender") or (sent := _ms(m.get("timestamp"))) is None:
+            continue
+        seen = dict(m["seen"]) if isinstance(m.get("seen"), dict) else {}
+        for u, ts in others.items():
+            if ts >= sent and not seen.get(u):
+                seen[u] = datetime.fromtimestamp(ts / 1000, timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        if seen:
+            m["seen"] = seen
