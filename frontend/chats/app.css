@@ -131,6 +131,11 @@ button { cursor: pointer; font: inherit; }
 /* Sprachnachricht mit Text: am PC nicht über die ganze Breite ziehen (Welle bleibt kompakt, Text bricht darunter um) */
 .b:has(.vtext) { max-width: min(420px, 100%); }
 .vtext { font-size: 14px; margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,.1); white-space: pre-wrap; }
+/* Mitlesen: das gerade gesprochene Wort leuchtet als kleine Pille und wird etwas größer (transform – der Text springt dabei nicht um) */
+.vtext .w { display: inline-block; max-width: 100%; overflow-wrap: anywhere; border-radius: 6px; padding: 0 2px; margin: 0 -2px; cursor: pointer; transition: transform .14s ease, background-color .14s ease, color .14s ease; }
+.vtext .w.now { background: var(--accent); color: var(--on-accent); transform: scale(1.14); position: relative; z-index: 1; box-shadow: 0 1px 6px rgba(0,0,0,.25); }
+.b.me .vtext .w.now { background: var(--on-container); color: var(--container); }
+@media (prefers-reduced-motion: reduce) { .vtext .w { transition: none; } .vtext .w.now { transform: none; } }
 .vtext.vwait { display: flex; align-items: center; gap: 8px; opacity: .75; font-style: italic; }   /* „Wird umgewandelt …“, bis der Text da ist */
 .vtext.vwait .ms, .vtbtn.busy .ms { font-size: 18px; font-style: normal; animation: spin 1s linear infinite; }
 .vtbtn.busy { opacity: 1; }
@@ -330,6 +335,8 @@ a.file small { color: var(--muted); }
 .replybar[data-net]:not([data-net=""]) b, .replybar[data-net]:not([data-net=""]) > .ms { color: var(--acc); }
 [data-net]:not([data-net=""]) .b:not(.me) .quote { border-left-color: var(--acc); }
 [data-net]:not([data-net=""]) .b:not(.me) .play { background: var(--nb); color: var(--nf); }
+[data-net]:not([data-net=""]) .b:not(.me) .vtext .w.now { background: var(--nb); color: var(--nf); }
+[data-net]:not([data-net=""]) .b.me .vtext .w.now { background: var(--nf); color: var(--nc); }   /* umgekehrt zur Blase, wie der Abspielknopf */
 [data-net]:not([data-net=""]) .b:not(.me) .wave i.on, [data-net]:not([data-net=""]) .b:not(.me) .wave .knob { background: var(--acc); }
 [data-net]:not([data-net=""]) .b > .rx span.mine { background: color-mix(in srgb, var(--acc) 28%, transparent); }
 [data-net]:not([data-net=""]) .b:not(.me) .vtbtn.has { background: color-mix(in srgb, var(--acc) 25%, transparent); }

@@ -224,12 +224,12 @@ async def stt_file(request: Request, model: str = "@cf/openai/whisper-large-v3-t
     if len(data) > STT_FILE_MAX:
         return JSONResponse({"detail": "Die Sprachnachricht ist zu groß"}, status_code=413)
     try:
-        text, lang = await speech.transcribe_file(get_settings(), model, data, request.headers.get("content-type") or "audio/wav")
+        text, lang, words = await speech.transcribe_file(get_settings(), model, data, request.headers.get("content-type") or "audio/wav")
     except speech.SpeechError as e:
         return JSONResponse({"detail": str(e)}, status_code=502)
     except httpx.HTTPError:
         return JSONResponse({"detail": "Cloudflare nicht erreichbar"}, status_code=502)
-    return {"text": text, "language": lang, "model": model}
+    return {"text": text, "language": lang, "model": model, "words": words}   # words: [[Start s, Ende s, "Wort"], …] – IDA Chats hebt damit beim Abspielen das gesprochene Wort hervor
 
 
 @router.get("/api/v1/voice/settings")

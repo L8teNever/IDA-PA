@@ -41,7 +41,7 @@ def _client() -> httpx.AsyncClient:
     return _http
 
 
-async def _local(src: str, mime: str) -> tuple[str, str]:
+async def _local(src: str, mime: str) -> tuple[str, str, list]:
     """Audio von Beeper holen und an den Whisper-Dienst schicken → (Text, Sprache)."""
     url = get_settings().whisper_url.rstrip("/")
     if not url:
@@ -61,7 +61,7 @@ async def _local(src: str, mime: str) -> tuple[str, str]:
         d = r.json()
     except ValueError as e:
         raise HTTPException(502, "Whisper: unerwartete Antwort") from e
-    return str(d.get("text") or "").strip(), str(d.get("language") or "")[:8]
+    return str(d.get("text") or "").strip(), str(d.get("language") or "")[:8], d.get("words") or []
 
 
 async def _wav16k(data: bytes) -> bytes:
@@ -86,8 +86,9 @@ async def _wav16k(data: bytes) -> bytes:
     return out
 
 
-async def _cloud(src: str, mime: str, model: str) -> tuple[str, str]:
-    """Audio von Beeper holen, in WAV wandeln und über IDA an Cloudflare Workers AI schicken → (Text, Sprache)."""
+async def _cloud(src: str, mime: str, model: str) -> tuple[str, str, list]:
+    """Audio von Beeper holen, in WAV wandeln und über IDA an Cloudflare Workers AI schicken → (Text, Sprache, Wörter mit Zeitpunkten).
+    Ein älteres IDA ohne „words“ geht auch – dann gibt es eben keine."""
     url = get_settings().ida_url.rstrip("/")
     if not url:
         raise HTTPException(409, "IDA ist nicht verbunden (IDA_URL) – Cloudflare geht über IDA")
@@ -104,22 +105,23 @@ async def _cloud(src: str, mime: str, model: str) -> tuple[str, str]:
         d = {}
     if r.status_code != 200:
         raise HTTPException(r.status_code if r.status_code in (400, 413) else 502, str(d.get("detail") or "Cloudflare konnte die Sprachnachricht nicht umwandeln")[:300])
-    return str(d.get("text") or "").strip(), str(d.get("language") or "")[:8]
+    return str(d.get("text") or "").strip(), str(d.get("language") or "")[:8], d.get("words") or []
 
 
 async def _work(src: str, mime: str, gate: asyncio.Semaphore | None, force: bool = False) -> str:
     async def run() -> str:
+        words: list = []
         if (model := push.prefs()["stt_cf"]):
             engine = "cloudflare"
-            text, lang = await _cloud(src, mime, model)
+            text, lang, words = await _cloud(src, mime, model)
         elif push.prefs()["stt_local"]:
             engine = "lokal"
-            text, lang = await _local(src, mime)
+            text, lang, words = await _local(src, mime)
         else:
             engine, lang = "beeper", ""
             text = (await api.call(api.beeper().text, "transcribe_voice_message", {"srcURL": src})).strip()
         if text or engine in ("lokal", "cloudflare"):   # Whisper „hört nichts“ ist ein Ergebnis (Stille wird übersprungen); ein leerer Beeper-Text heißt eher „noch nicht fertig“
-            store.save_transcript(src, text, engine, lang, force=force)
+            store.save_transcript(src, text, engine, lang, force=force, words=words)
         return text
     if gate:
         async with gate:
@@ -219,7 +221,9 @@ async def transcript(src: str, mime: str = "", chat: str = "", redo: bool = Fals
     elif chat and k not in _flight and store.transcripts([src]).get(k) is None:
         _start(src, mime[:100]).add_done_callback(partial(_finished, k=k, chat_id=chat[:300]))   # nur beim ersten Anstoß, nicht bei jeder Nachfrage
     try:
-        return {"text": await asyncio.wait_for(text_of(src, mime[:100]), WAIT_S)}
+        text = await asyncio.wait_for(text_of(src, mime[:100]), WAIT_S)
+        words = store.transcript_words([src]).get(k) if text else None
+        return {"text": text, **({"words": words} if words else {})}   # words: [[Start s, Ende s, "Wort"], …] – nur, wenn es welche gibt
     except asyncio.TimeoutError:   # die Umwandlung rechnet weiter (shield) und wird gesichert; die Seite fragt in ein paar Sekunden noch einmal und hängt sich daran
         return {"text": "", "pending": True}
 

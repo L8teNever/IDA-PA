@@ -258,3 +258,32 @@ def test_neu_umwandeln_ersetzt_den_alten_text(client, fake):
     assert client.get(f"{API}/transcript", params={"src": "mxc://x/voice9", "redo": "true"}).json() == {"text": "Hallo Welt"}
     assert len(transcribed(fake)) == n + 1
     assert store.transcripts(["mxc://x/voice9"]) == {"mxc://x/voice9": "Hallo Welt"}
+
+
+def test_woerter_mit_zeitpunkten(client):
+    """Cloudflare liefert Wörter mit Zeitpunkten: sie werden mit dem Text gesichert, kommen bei /transcript und beim Laden der Nachrichten mit
+    und werden bei „Neu umwandeln“ zusammen mit dem Text ersetzt. Ältere chats.db ohne Spalte „words“ bekommt sie beim Start."""
+    import sqlite3
+    from app import store
+    restart_db()
+    path = store.get_settings().data_dir / "chats.db"
+    with sqlite3.connect(path) as c:   # Stand vor diesem Update: Tabelle ohne „words“
+        c.execute("DROP TABLE IF EXISTS transcripts")
+        c.execute("CREATE TABLE transcripts (src TEXT PRIMARY KEY, text TEXT NOT NULL, engine TEXT DEFAULT '', lang TEXT DEFAULT '', at REAL)")
+        c.execute("INSERT INTO transcripts VALUES ('mxc://x/alt', 'alter Text', 'beeper', '', 0)")
+    assert store.transcripts(["mxc://x/alt"]) == {"mxc://x/alt": "alter Text"} and store.transcript_words(["mxc://x/alt"]) == {}
+
+    words = [[0, 0.38, "Hallo"], [0.38, 0.76, "Simon,"], ["kaputt"], [1.06, 1.24, "  "], [1.06, "x", "wie"], [1.24, 1.38, "gehts?"]]
+    store.save_transcript("mxc://x/w1", "Hallo Simon, gehts?", "cloudflare", "de", words=words)
+    want = [[0, 0.38, "Hallo"], [0.38, 0.76, "Simon,"], [1.24, 1.38, "gehts?"]]
+    assert store.transcript_words(["mxc://x/w1?encryptedFileInfoJSON=a"]) == {"mxc://x/w1": want}
+    assert client.get(f"{API}/transcript", params={"src": "mxc://x/w1"}).json() == {"text": "Hallo Simon, gehts?", "words": want}
+    items = [{"files": [{"kind": "audio", "src": "mxc://x/w1"}, {"kind": "audio", "src": "mxc://x/alt"}]}]
+    store.sync_transcripts(items)
+    assert items[0]["files"][0]["words"] == want and "words" not in items[0]["files"][1]
+
+    store.save_transcript("mxc://x/w1", "anderer Text", "beeper")   # ohne force: der alte bleibt, mit seinen Wörtern
+    assert store.transcript_words(["mxc://x/w1"]) == {"mxc://x/w1": want}
+    store.save_transcript("mxc://x/w1", "neu von Beeper", "beeper", force=True)   # neu umwandeln ohne Zeitpunkte: alte Wörter weg
+    assert store.transcript_words(["mxc://x/w1"]) == {}
+    restart_db()

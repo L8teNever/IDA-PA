@@ -35,6 +35,25 @@ class S:
     voice_vad_rms, voice_vad_min_speech_ms, voice_vad_silence_ms = 500, 60, 120
 
 
+
+def test_transcribe_file_mit_woertern():
+    """Ganze Sprachnachricht (IDA Chats): Whisper large-v3-turbo und Deepgram liefern Wörter mit Zeitpunkten → [[Start, Ende, Wort], …]."""
+    from app.voice import speech
+
+    def handler(req: httpx.Request):
+        if "whisper-large" in req.url.path:
+            return httpx.Response(200, json={"success": True, "result": {"text": " Hallo  Simon, wie gehts? ", "transcription_info": {"language": "de"},
+                "segments": [{"start": 0, "end": 1.4, "words": [{"word": " Hallo", "start": 0, "end": 0.38}, {"word": " Simon,", "start": 0.38, "end": 0.761}]},
+                             {"start": 1.4, "end": 2, "words": [{"word": " wie", "start": 1.4, "end": 1.6}, {"word": "kaputt"}, {"word": " gehts?", "start": 1.6, "end": 2}]}]}})
+        return httpx.Response(200, json={"result": {"results": {"channels": [{"alternatives": [{"transcript": "licht an",
+            "words": [{"word": "licht", "punctuated_word": "Licht", "start": 0.1, "end": 0.4}, {"word": "an", "punctuated_word": "an.", "start": 0.4, "end": 0.6}]}]}]}}})
+    t = httpx.MockTransport(handler)
+    text, lang, words = asyncio.run(speech.transcribe_file(S, "@cf/openai/whisper-large-v3-turbo", b"RIFF", transport=t))
+    assert (text, lang) == ("Hallo Simon, wie gehts?", "de")
+    assert words == [[0, 0.38, "Hallo"], [0.38, 0.76, "Simon,"], [1.4, 1.6, "wie"], [1.6, 2, "gehts?"]]
+    assert asyncio.run(speech.transcribe_file(S, "@cf/deepgram/nova-3", b"RIFF", transport=t))[2] == [[0.1, 0.4, "Licht"], [0.4, 0.6, "an."]]
+    assert speech.cf_words({"result": {"text": "ohne Wörter"}}) == []
+
 def test_transcribe_with_cloudflare():
     from app.voice import speech
     seen = []

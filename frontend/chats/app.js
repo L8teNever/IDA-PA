@@ -17,7 +17,7 @@ const PV = (() => { const d = { on: false, secs: 5, media: true, names: false, s
 if (PV.start) PV.on = true;   // „Beim Öffnen der App an“
 const PEEK = new Map();   // Schlüssel → Timer (0 = solange die Maus drauf ist)
 const TRAY = [];   // Ablage im Eingabefeld: { file, key, url } (siehe trayAdd)
-const S = { chats: [], next: null, q: "", f: "all", id: null, only: "", pins: [], pinI: 0, pinNote: "", msgs: [], more: false, oldest: null, seq: 0, sending: false, reply: null, edit: null, voice: {}, vopen: {}, vbusy: {} };
+const S = { chats: [], next: null, q: "", f: "all", id: null, only: "", pins: [], pinI: 0, pinNote: "", msgs: [], more: false, oldest: null, seq: 0, sending: false, reply: null, edit: null, voice: {}, vwords: {}, vopen: {}, vbusy: {} };
 
 const fmtDay = new Intl.DateTimeFormat("de-DE", { weekday: "long", day: "2-digit", month: "long" });
 const fmtDayY = new Intl.DateTimeFormat("de-DE", { weekday: "short", day: "2-digit", month: "long", year: "numeric" });
@@ -216,13 +216,14 @@ let mcT;
 const grpShaped = (m) => !!m.mid && String(m.id).includes("~");
 const fitMsgs = (msgs, grp) => msgs.filter((m) => grp ? m.pending || m.typing || grpShaped(m) : !grpShaped(m));
 const grpMode = (id, items) => items.length ? items.some(grpShaped) : isGrp(id);   // was der Dienst schickt, zählt mehr als der Stand am Gerät
+const mcJson = () => JSON.stringify(Object.fromEntries(MC), (k, v) => k === "words" ? undefined : v);   // Wort-Zeitpunkte der Sprachnachrichten nicht im Browser: zu groß, kommen beim Laden frisch
 function cacheMsgs() {
   if (!S.id) return;
   const msgs = S.msgs.filter((m) => !m.pending).slice(-MC_MSGS);
   MC.delete(S.id); MC.set(S.id, { msgs, more: S.more || msgs.length < S.msgs.length, oldest: msgs.length < S.msgs.length ? null : S.oldest });
   while (MC.size > MC_CHATS) MC.delete(MC.keys().next().value);
   clearTimeout(mcT);
-  mcT = setTimeout(() => { try { localStorage.setItem(MC_KEY, JSON.stringify(Object.fromEntries(MC))); } catch { /* voll: dann nur im Speicher */ } }, 800);
+  mcT = setTimeout(() => { try { localStorage.setItem(MC_KEY, mcJson()); } catch { /* voll: dann nur im Speicher */ } }, 800);
 }
 // Neue Nachrichten schon vorher holen: Kommt etwas Neues (Live-Meldung, Liste zeigt eine neuere Vorschau als der Speicher), lädt die App
 // die neueste Seite dieses Chats im Hintergrund in den Speicher – tippt man dann auf die Meldung oder den Chat, ist alles schon da.
@@ -245,7 +246,7 @@ function pfPump() {
       MC.delete(id); MC.set(id, { msgs, more: deep ? old.more || msgs.length < all.length : d.more || msgs.length < all.length, oldest: msgs.length < all.length ? null : deep ? old.oldest : d.oldest });
       while (MC.size > MC_CHATS) MC.delete(MC.keys().next().value);
       clearTimeout(mcT);
-      mcT = setTimeout(() => { try { localStorage.setItem(MC_KEY, JSON.stringify(Object.fromEntries(MC))); } catch { /* voll */ } }, 800);
+      mcT = setTimeout(() => { try { localStorage.setItem(MC_KEY, mcJson()); } catch { /* voll */ } }, 800);
     }).catch(() => {}).finally(() => { pfRun--; const again = PF.get(id) === "again"; PF.delete(id); if (again) prefetchChat(id); pfPump(); });
   }
 }
@@ -2123,7 +2124,7 @@ function fileHtml(f, clips = null) {
     return `<div class="voice ${vs.cls}" data-src="${src}" data-mime="${esc(f.mime)}" data-dur="${f.duration || 0}"><button class="play" data-a="play" aria-label="${vs.playing ? "Pause" : "Abspielen"}"><span class="ms">${vs.playing ? "pause" : "play_arrow"}</span></button>
       <div class="wave" role="slider" aria-label="Position in der Sprachnachricht" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(vs.p * 100)}">${bs.map((h, i) => `<i${barOn(i, bs.length, vs.p) ? ' class="on"' : ""} style="height:${h.toFixed(0)}%"></i>`).join("")}<b class="knob" style="left:${(vs.p * 100).toFixed(2)}%"></b></div>
       <span class="dur">${vs.time}</span><button class="spd" data-a="speed" aria-label="Tempo">${speedTxt()}</button>
-      <button class="vtbtn ${t ? "has" : ""} ${busy ? "busy" : ""}" data-a="vtext" data-src="${src}" aria-label="Als Text" title="Als Text anzeigen – gedrückt halten: neu umwandeln"${busy ? " disabled" : ""}><span class="ms">${busy ? "progress_activity" : "notes"}</span></button></div>${open && t ? `<div class="vtext">${esc(t)}</div>` : busy ? `<div class="vtext vwait"><span class="ms" aria-hidden="true">progress_activity</span>${!PREFS.stt_cf && PREFS.stt_local ? "Wird lokal umgewandelt – kann etwa eine Minute dauern …" : "Wird umgewandelt …"}</div>` : ""}`;
+      <button class="vtbtn ${t ? "has" : ""} ${busy ? "busy" : ""}" data-a="vtext" data-src="${src}" aria-label="Als Text" title="Als Text anzeigen – gedrückt halten: neu umwandeln"${busy ? " disabled" : ""}><span class="ms">${busy ? "progress_activity" : "notes"}</span></button></div>${open && t ? `<div class="vtext" data-src="${src}">${vtextHtml(f, t)}</div>` : busy ? `<div class="vtext vwait"><span class="ms" aria-hidden="true">progress_activity</span>${!PREFS.stt_cf && PREFS.stt_local ? "Wird lokal umgewandelt – kann etwa eine Minute dauern …" : "Wird umgewandelt …"}</div>` : ""}`;
   }
   if (f.kind === "video") {
     const r = f.w && f.h ? ` style="aspect-ratio:${f.w}/${f.h}"` : "";
@@ -2564,6 +2565,7 @@ $("#conv").addEventListener("click", (e) => {
   if (a.dataset.a === "embed") return playEmbed(a);
   if (a.dataset.a === "speed") return cycleSpeed(a);
   if (a.dataset.a === "vtext") return voiceText(a);
+  if (a.dataset.a === "vword") return seekWord(a);
   if (a.dataset.a === "album") { const m = bubbleMsg(a); return m && albumView(m.id); }
   if (a.dataset.a === "igcap") { if (e.target.closest("a")) return; const id = a.dataset.id; IGOPEN.has(id) ? IGOPEN.delete(id) : IGOPEN.add(id); return drawMsgs(); }   // Tipp auf die Beschreibung: ganz/gekürzt (Links darin öffnen sich normal)
   if (a.dataset.a === "zoom") return a.dataset.src ? gallery(a.dataset.src) : lightbox(a.src);
@@ -2574,6 +2576,48 @@ const audio = new Audio();
 audio.preload = "none";
 let cur$ = null, speed = 1;   // cur$ = Adresse der laufenden Nachricht
 const voiceEl = (src) => [...document.querySelectorAll(".voice")].find((v) => v.dataset.src === src);
+// Mitlesen beim Abhören: Der Text steht als einzelne Wörter da, das gerade gesprochene leuchtet (hiWords). Zeitpunkte kommen von Cloudflare (f.words /
+// S.vwords: [[Start s, Ende s, "Wort"], …]); ohne sie (Beeper, ältere Umwandlungen) wird geschätzt: die Länge der Nachricht nach Buchstaben auf die
+// Wörter verteilt (data-p = Anteil). Ein Wort antippen springt dorthin.
+function vtextHtml(f, t) {
+  if (/^\(.*\)$/.test(t)) return esc(t);   // „(kein Text erkannt)“
+  const words = f.src in S.voice ? S.vwords[f.src] : S.vwords[f.src] || f.words;   // in dieser Sitzung (neu) umgewandelt: nur dessen Wörter
+  if (words?.length) return words.map(([a, b, w]) => `<span class="w" data-a="vword" data-s="${+a}" data-e="${+b}">${esc(w)}</span>`).join(" ");
+  const parts = t.split(/(\s+)/), total = parts.reduce((n, x) => n + (x.trim() ? x.length + 1 : 0), 0) || 1;
+  let at = 0;
+  return parts.map((x) => { if (!x.trim()) return esc(x); const p = at / total; at += x.length + 1; return `<span class="w" data-a="vword" data-p="${p.toFixed(4)}">${esc(x)}</span>`; }).join("");
+}
+const HI = { el: null, raf: 0 };
+function hiWords() {   // das gerade gesprochene Wort der laufenden (oder pausierten) Sprachnachricht markieren – nur das eine Element ändert sich
+  const v = cur$ && voiceEl(cur$), box = v?.nextElementSibling?.classList.contains("vtext") ? v.nextElementSibling : null;
+  let hit = null;
+  if (box) {
+    const d = isFinite(audio.duration) && audio.duration > 0 ? audio.duration : +v.dataset.dur || 0;
+    const t = SCRUB.src === cur$ ? SCRUB.p * d : audio.currentTime || 0;
+    if (!audio.ended && (t > 0 || !audio.paused)) {
+      for (const w of box.querySelectorAll(".w")) {
+        const start = w.dataset.s !== undefined ? +w.dataset.s : +w.dataset.p * d;
+        if (start > t + 0.03) break;
+        hit = w;
+      }
+      if (hit?.dataset.e !== undefined && t > +hit.dataset.e + 1.5) hit = null;   // längere Pause nach dem Wort: nichts leuchtet
+    }
+  }
+  if (hit === HI.el) return;
+  HI.el?.classList.remove("now");
+  hit?.classList.add("now");
+  HI.el = hit;
+}
+function hiLoop() { hiWords(); HI.raf = audio.paused ? 0 : requestAnimationFrame(hiLoop); }   // timeupdate kommt nur ~4× pro Sekunde – zu grob fürs Mitlesen
+function seekWord(w) {   // Wort im Text antippen: Sprachnachricht springt dorthin und spielt
+  const box = w.closest(".vtext"), v = box && voiceEl(box.dataset.src); if (!v) return;
+  const d = v.dataset.src === cur$ && isFinite(audio.duration) && audio.duration > 0 ? audio.duration : +v.dataset.dur || 0;
+  const p = w.dataset.s !== undefined ? (d ? +w.dataset.s / d : 0) : +w.dataset.p;
+  if (getSelection?.().toString()) return;   // Text wird gerade markiert (kopieren): nicht springen
+  const wasOther = v.dataset.src !== cur$;
+  seekTo(v, Math.min(0.999, Math.max(0, p)));
+  if (!wasOther && audio.paused) audio.play().catch(() => {});
+}
 // Verschieben: Wellenbild antippen oder ziehen (wie in WhatsApp). Beim Ziehen zeigen Balken, Griff und Zeit die Stelle, losgelassen wird dorthin gesprungen –
 // läuft die Nachricht, spielt sie von dort weiter. Senkrechtes Wischen scrollt weiter den Chat (touch-action: pan-y), das bricht das Verschieben ab.
 // SCRUB merkt sich die Adresse (nicht das Element): wird der Chat währenddessen neu gezeichnet, zieht man am neuen Player weiter.
@@ -2598,9 +2642,10 @@ function paint() {   // Zustand der Player bei jedem Tick (nur was sich ändert,
     const du = v.querySelector(".dur"); if (du && du.textContent !== s.time) du.textContent = s.time;
     const sp = v.querySelector(".spd"); if (sp && sp.textContent !== speedTxt()) sp.textContent = speedTxt();
   });
+  hiWords();
 }
 audio.addEventListener("timeupdate", paint);
-audio.addEventListener("play", paint);
+audio.addEventListener("play", () => { paint(); if (!HI.raf) HI.raf = requestAnimationFrame(hiLoop); });
 audio.addEventListener("pause", paint);
 audio.addEventListener("ended", () => { audio.pause(); audio.currentTime = 0; paint(); });
 audio.addEventListener("seeked", paint);
@@ -2655,7 +2700,7 @@ async function transcript(src, mime, chat, redo = false) {
     let r;
     try { r = await api(`/transcript?src=${encodeURIComponent(src)}&mime=${encodeURIComponent(mime)}${first && chat ? `&chat=${encodeURIComponent(chat)}` : ""}${first && redo ? "&redo=true" : ""}`); }
     catch (e) { if (first) throw e; r = { pending: true }; }   // Netz kurz weg (App im Hintergrund): weiter warten, der Dienst rechnet ja
-    if (!r.pending) return r.text;
+    if (!r.pending) { if (r.words?.length) S.vwords[src] = r.words; else delete S.vwords[src]; return r.text; }
     if (Date.now() > until) throw new Error("Das Umwandeln dauert gerade zu lange – gleich noch einmal versuchen");
     await new Promise((ok) => setTimeout(ok, 3000));
     if (S.id !== chat || document.hidden) return null;   // Chat verlassen: nicht weiter nachfragen, das Ende kommt als Ereignis

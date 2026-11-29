@@ -60,6 +60,32 @@ def _cf_text(body: dict) -> str:
         return ""
 
 
+def cf_words(body: dict, limit: int = 5000) -> list[list]:
+    """Wörter mit Zeitpunkten aus der Antwort von Workers AI → [[Start s, Ende s, "Wort"], …]. Whisper large-v3-turbo liefert sie in
+    segments[].words[], Deepgram in results.channels[0].alternatives[0].words[]. Andere Modelle: leer."""
+    r = body.get("result") if isinstance(body.get("result"), dict) else body
+    raw: list = []
+    if isinstance(r, dict) and isinstance(r.get("segments"), list):
+        raw = [w for seg in r["segments"] if isinstance(seg, dict) for w in seg.get("words") or []]
+    elif isinstance(r, dict):
+        try:
+            raw = r["results"]["channels"][0]["alternatives"][0]["words"] or []
+        except (KeyError, IndexError, TypeError):
+            raw = []
+    out = []
+    for w in raw[:limit]:
+        if not isinstance(w, dict):
+            continue
+        word = str(w.get("punctuated_word") or w.get("word") or "").strip()
+        try:
+            start, end = round(float(w.get("start")), 2), round(float(w.get("end")), 2)
+        except (TypeError, ValueError):
+            continue
+        if word:
+            out.append([start, max(start, end), word])
+    return out
+
+
 def clean_heard(text: str) -> str:
     text = " ".join((text or "").split())
     if not re.search(r"\w", text) or HALLUCINATION.search(text):
@@ -97,8 +123,8 @@ async def transcribe(settings, model: str, pcm16k: bytes, language: str = "de", 
 
 
 async def transcribe_file(settings, model: str, audio: bytes, ctype: str = "audio/wav", timeout: float = 180,
-                          transport: httpx.AsyncBaseTransport | None = None) -> tuple[str, str]:
-    """Ganze Audiodatei (z. B. Sprachnachricht aus IDA Chats) -> (Text, Sprache) über Cloudflare Workers AI. Sprache erkennt das Modell selbst;
+                          transport: httpx.AsyncBaseTransport | None = None) -> tuple[str, str, list[list]]:
+    """Ganze Audiodatei (z. B. Sprachnachricht aus IDA Chats) -> (Text, Sprache, Wörter mit Zeitpunkten, siehe cf_words) über Cloudflare Workers AI. Sprache erkennt das Modell selbst;
     anders als bei Stella kein Filter gegen erfundene Sätze (eine echte Nachricht darf „ZDF“ enthalten)."""
     account, token = settings.cf_ai_account, settings.cf_ai_token
     if not (account and token):
@@ -128,7 +154,7 @@ async def transcribe_file(settings, model: str, audio: bytes, ctype: str = "audi
         lang = str(info.get("language") or "")
     elif isinstance(res, dict) and isinstance(res.get("language"), str):
         lang = res["language"]
-    return " ".join(_cf_text(body).split()), lang[:8]
+    return " ".join(_cf_text(body).split()), lang[:8], cf_words(body)
 
 
 SMART_TURN = "@cf/pipecat-ai/smart-turn-v2"

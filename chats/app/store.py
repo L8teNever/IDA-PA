@@ -29,12 +29,16 @@ def db() -> sqlite3.Connection:
         _db.execute("CREATE TABLE IF NOT EXISTS edits (chat TEXT, id TEXT, n INTEGER, text TEXT, PRIMARY KEY (chat, id, n))")
         # Sprachnachrichten als Text (Beeper oder lokales Whisper): einmal umgewandelt, bleibt der Text hier im Volume liegen
         _db.execute("CREATE TABLE IF NOT EXISTS transcripts (src TEXT PRIMARY KEY, text TEXT NOT NULL, engine TEXT DEFAULT '', lang TEXT DEFAULT '', at REAL)")
+        # Wörter mit Zeitpunkten (JSON [[Start s, Ende s, "Wort"], …], von Cloudflare): hebt beim Abspielen das gesprochene Wort hervor; leer = keine
+        if "words" not in {r[1] for r in _db.execute("PRAGMA table_info(transcripts)")}:
+            _db.execute("ALTER TABLE transcripts ADD COLUMN words TEXT DEFAULT ''")
         _db.commit()
     return _db
 
 
 def remember(chat: str, items: list[dict]) -> None:
-    rows = [(chat, str(m["id"]), m.get("at") or "", m.get("text") or "", json.dumps(m.get("files") or [], ensure_ascii=False))
+    rows = [(chat, str(m["id"]), m.get("at") or "", m.get("text") or "",   # Wort-Zeitpunkte nicht doppelt merken: die stehen schon in transcripts
+             json.dumps([{k: v for k, v in f.items() if k != "words"} if isinstance(f, dict) else f for f in m.get("files") or []], ensure_ascii=False))
             for m in items if m.get("id") and (m.get("text") or m.get("files"))]
     if rows:
         with _lock:
@@ -98,14 +102,46 @@ def transcripts(srcs: list[str]) -> dict[str, str]:
     return out
 
 
-def save_transcript(src: str, text: str, engine: str, lang: str = "", force: bool = False) -> None:
-    """Text sichern. Ein vorhandener Text bleibt; nur ein leerer wird ersetzt (z. B. wenn Beeper den Text später nachliefert).
-    force (neu umwandeln): der neue Text ersetzt immer."""
+MAX_WORDS = 5000
+
+
+def clean_words(words: object) -> list[list]:
+    """[[Start s, Ende s, "Wort"], …] prüfen und kürzen; alles andere fällt raus."""
+    out: list[list] = []
+    for w in words[:MAX_WORDS] if isinstance(words, list) else []:
+        try:
+            a, b, t = float(w[0]), float(w[1]), str(w[2]).strip()[:80]
+        except (TypeError, ValueError, IndexError, KeyError):
+            continue
+        if t and a >= 0:
+            out.append([round(a, 2), round(max(a, b), 2), t])
+    return out
+
+
+def save_transcript(src: str, text: str, engine: str, lang: str = "", force: bool = False, words: list | None = None) -> None:
+    """Text sichern (mit den Wort-Zeitpunkten, wenn es welche gibt). Ein vorhandener Text bleibt; nur ein leerer wird ersetzt (z. B. wenn Beeper
+    den Text später nachliefert). force (neu umwandeln): der neue Text ersetzt immer – Text und Wörter immer zusammen, damit sie zueinander passen."""
+    w = clean_words(words)
     with _lock:
-        db().execute("INSERT INTO transcripts (src, text, engine, lang, at) VALUES (?,?,?,?,?) ON CONFLICT (src) DO UPDATE SET "
-                     "text=excluded.text, engine=excluded.engine, lang=excluded.lang, at=excluded.at" + ("" if force else " WHERE transcripts.text = ''"),
-                     (tkey(src), (text or "").strip()[:MAX_TRANSCRIPT], engine, lang, time.time()))
+        db().execute("INSERT INTO transcripts (src, text, engine, lang, at, words) VALUES (?,?,?,?,?,?) ON CONFLICT (src) DO UPDATE SET "
+                     "text=excluded.text, engine=excluded.engine, lang=excluded.lang, at=excluded.at, words=excluded.words" + ("" if force else " WHERE transcripts.text = ''"),
+                     (tkey(src), (text or "").strip()[:MAX_TRANSCRIPT], engine, lang, time.time(), json.dumps(w, ensure_ascii=False, separators=(",", ":")) if w else ""))
         db().commit()
+
+
+def transcript_words(srcs: list[str]) -> dict[str, list]:
+    """{Schlüssel: Wörter mit Zeitpunkten} – nur für Sprachnachrichten, zu denen es welche gibt."""
+    keys = list({tkey(s) for s in srcs if s})
+    out: dict[str, list] = {}
+    with _lock:
+        for i in range(0, len(keys), 400):
+            part = keys[i:i + 400]
+            for k, w in db().execute(f"SELECT src, words FROM transcripts WHERE words != '' AND src IN ({','.join('?' * len(part))})", part):
+                try:
+                    out[k] = json.loads(w)
+                except ValueError:
+                    pass
+    return out
 
 
 def count_transcripts() -> int:
@@ -120,10 +156,13 @@ def sync_transcripts(items: list[dict]) -> None:
     if not files:
         return
     got = transcripts([f["src"] for f in files])
+    words = transcript_words([f["src"] for f in files])
     for f in files:
         saved = got.get(tkey(f["src"]))
         if saved:
             f["transcript"] = saved
+            if (w := words.get(tkey(f["src"]))):
+                f["words"] = w   # die Seite hebt damit beim Abspielen das gesprochene Wort hervor
         elif f.get("transcript"):
             save_transcript(f["src"], f["transcript"], "beeper")
 
