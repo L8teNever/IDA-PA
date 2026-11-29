@@ -31,11 +31,23 @@ class FakeIda:
         self.received: list[dict] = []
         self.headers: list[dict] = []
         self.deleted: list[str] = []
+        self.board_chats: list[tuple] = []
         self.answer_text = "Hier ist Idas Antwort zur Seite."
         outer = self
 
         class H(BaseHTTPRequestHandler):
             def do_GET(self):
+                if self.path.startswith("/api/v1/chats/bchat1"):   # Board-Chat: Verlauf
+                    body = {"id": "bchat1", "model": "m1", "running": False, "messages": [
+                        {"id": "s", "role": "system", "text": "Chat zum Smart Board", "at": "2026-11-29T10:00:00"},
+                        {"id": "u", "role": "user", "text": "Was steht an?", "parts": [], "at": "2026-11-29T10:01:00"},
+                        {"id": "a", "role": "assistant", "text": "Die PA.", "parts": [{"t": "tool", "name": "board_lesen"}, {"t": "text", "text": "Die PA."}],
+                         "meta": {}, "at": "2026-11-29T10:01:05"}]}
+                    self.send_response(200)
+                    self.send_header("content-type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps(body).encode("utf-8"))
+                    return
                 self.send_response(200)
                 self.send_header("content-type", "application/json")
                 self.end_headers()
@@ -52,6 +64,14 @@ class FakeIda:
                 n = int(self.headers.get("content-length", 0))
                 body = json.loads(self.rfile.read(n) or b"{}")
                 outer.received.append(body)
+                if self.path.startswith("/api/v1/kontext/board/"):
+                    outer.board_chats.append((self.path.rsplit("/", 1)[-1], body.get("title")))
+                    self.send_response(200)
+                    self.send_header("content-type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"chat_id": "bchat1", "model": "m1", "url": "https://ida.example.com/chat/bchat1",
+                                                 "live_url": "https://ida.example.com/live?k=bchat1"}).encode("utf-8"))
+                    return
                 if self.path == "/api/v1/chat":
                     self.send_response(200)
                     self.send_header("content-type", "application/x-ndjson")

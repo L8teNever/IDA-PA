@@ -64,6 +64,7 @@ class Settings(BaseSettings):
 
     # IDA Chats (Dienst chats, siehe docs/CHATS.md): interne Adresse; leer = chats_*-Tools aus (Ida liest dann nur über die Beeper-Tools)
     chats_url: str = ""
+    chats_public_url: str = ""   # z. B. https://chats.kulbarts.com: Link „In IDA Chats öffnen“ an Nachrichten, die Ida zeigt
 
     # Wiki (eigener Dienst, siehe docs/WIKI.md): Adresse, Geheimnis und öffentliche URL; leer = Wiki-Funktionen aus
     wiki_url: str = ""

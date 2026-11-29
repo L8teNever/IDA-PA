@@ -153,3 +153,22 @@ def test_ida_kinds_optionen_und_dateien(client, fida):
     assert client.get(f"{API}/avatar/ida").status_code == 200
     assert client.delete(f"{API}/avatar/ida").json()["ok"]
 
+
+
+def test_verweise_aus_idas_antwort():
+    """chats_zeigen in Idas Antwort → refs an der Nachricht (Zitat-Karten im Ida-Chat); Fehler und fremde Werkzeuge zählen nicht."""
+    import json as _json
+    from app import ida
+    v = {"chat": "s1", "ansicht": "w1", "nachricht": "8", "von": "Luka", "app": "Snapchat", "zeit": "2026-11-29 21:30", "text": "x" * 900,
+         "link": "https://chats.example.com/chat/s1?m=8", "geheim": "nicht übernehmen"}
+    parts = [{"t": "text", "text": "Hier:"},
+             {"name": "mcp__ida__chats_zeigen", "out": _json.dumps({"verweis": v})},
+             {"name": "mcp__ida__chats_zeigen", "error": True, "out": "{}"},
+             {"name": "mcp__ida__chats_lesen", "out": _json.dumps({"verweis": v})},
+             {"name": "chats_zeigen", "out": "kein json"}]
+    refs = ida.chat_refs(parts)
+    assert len(refs) == 1
+    r = refs[0]
+    assert r["chat"] == "s1" and r["nachricht"] == "8" and r["app"] == "Snapchat" and len(r["text"]) == 600
+    assert "geheim" not in r and "link" not in r   # die Seite springt selbst, kein fremder Link
+    assert ida.chat_refs(None) == [] and ida.chat_refs("x") == []

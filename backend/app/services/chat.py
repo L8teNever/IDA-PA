@@ -29,7 +29,7 @@ from ..db import session_scope, utcnow
 from ..models import Account, Agent, Chat, ChatMessage, CodeProject, Skill
 from . import code as code_area
 from . import files as file_svc
-from . import autoroute, chat_queue, providers, runs
+from . import autoroute, chat_queue, context_links, providers, runs
 from .code import approvals, git, github
 from .claude import runner
 from .errors import Invalid, NotFound
@@ -43,6 +43,7 @@ KEEP_FINISHED = 120  # seconds a finished run stays followable (a browser that c
 def chat_dict(c: Chat) -> dict:
     return {"id": c.id, "agent_id": c.agent_id, "title": c.title, "model": c.model, "account_id": c.account_id,
             "kind": c.kind, "project_id": c.project_id, "permission_mode": c.permission_mode,
+            "context": bool(c.context or c.context_event or c.context_board),   # Kontext-Chat (aus einem Kontext-Link): die Seite zeigt Hinweis und Live-Knopf
             "created_at": c.created_at.isoformat(), "updated_at": c.updated_at.isoformat()}
 
 
@@ -337,7 +338,7 @@ async def _prepare(*, chat_id, agent_id, text, model, account_id, skill_id, file
         session = chat.session_id if chat.session_account == acc.id else None
         fork = bool(session and session.startswith(FORK))  # branched thread: its first answer forks the original's session
         state = {"chat_id": chat.id, "agent_id": agent.id, "model": run_model, "session": session[len(FORK):] if fork else session, "fork": fork,
-                 "history": _transcript(history), "code": code, "route": route}
+                 "history": _transcript(history), "code": code, "route": route, "extra": "" if code else await context_links.chat_extra(chat)}
         order = [acc] + ([a for a in await providers.accounts_for(db, run_model) if a.id != acc.id] if agent.fallback else [])
     # text files go into the message itself; pictures and PDFs go to the model as they are
     prompt = text
@@ -396,6 +397,7 @@ async def _answer(state: dict, order: list[Account], text: str, skill_id: str | 
             skill = await db.get(Skill, skill_id) if skill_id else None
             p = await runs.prepare(db, agent, prompt, model=state["model"], account=acc, interactive=True, forced_skill=skill,
                                    session_id=resume, fork=bool(resume and state.get("fork")), persist=True, effort=effort, code=state.get("code"), chat_id=state["chat_id"],
+                                   extra=state.get("extra") or "",
                                    advisor=advisor if getattr(acc, "provider", "claude") == "claude" else None)
         p.spec.attachments = list(attachments or [])
         if state.get("code"):  # tools the user allowed for good in this thread

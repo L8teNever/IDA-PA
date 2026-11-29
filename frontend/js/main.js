@@ -21,6 +21,7 @@ import { codePage, projectPage, threadPage } from "./pages/code.js";
 import { trackerPage } from "./pages/tracker.js";
 import { codeUrl, kalenderUrl } from "./store.js";
 import { tapPage, timerPage } from "./pages/tap.js";
+import { kontextPage } from "./pages/kontext.js";
 
 router.add("/", homePage);
 router.add("/a/:id", agentPage);
@@ -40,6 +41,7 @@ router.add("/tracker", trackerPage);
 router.add("/tracker/:id/timer", timerPage);
 router.add("/tracker/:id", trackerPage); // also /tracker/neu
 router.add("/t/:token", tapPage);
+router.add("/k/:token", kontextPage); // Kontext-Link (z. B. an einem Termin): Chat mit Ida, die alles zum Thema weiß
 router.add("/live", livePage);
 // mit eigener Code-App (code_url) führen alte Links dorthin, sonst bleibt der Code-Bereich hier in IDA
 router.add("/code", (p) => (codeUrl() ? location.replace(codeUrl()) : codePage(p)));

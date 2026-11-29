@@ -14,7 +14,9 @@ async function request(method, path, body) {
   if (!r.ok) {
     const d = data?.detail;
     const msg = Array.isArray(d) ? d.map((x) => `${x.loc?.slice(-1)[0] ?? ""}: ${x.msg}`).join(", ") : d || `Fehler ${r.status}`;
-    throw new ApiError(msg, r.status);
+    const e = new ApiError(msg, r.status);
+    if (data?.chat_id) e.chatId = data.chat_id;   // z. B. abgelaufener Kontext-Link: der Chat von damals
+    throw e;
   }
   return data;
 }

@@ -664,6 +664,73 @@ def drop_files(srcs: list[str]) -> None:
         db().commit()
 
 
+# ---------------- Von Agenten gesendet (Routinen, Ida): beim Empfänger ganz normal, in der App als „Gesendet von …“ ----------------
+AGENT_MATCH_S = 600   # so weit darf Beepers Zeitstempel vom Senden abweichen (Senden über Netzwerke dauert manchmal)
+AGENT_KEEP_S = 2 * 86400   # nie zugeordnete Einträge (Senden fehlgeschlagen) fliegen nach 2 Tagen raus
+
+
+def _agent() -> sqlite3.Connection:
+    d = db()
+    d.execute("CREATE TABLE IF NOT EXISTS agent_sent (n INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, sent REAL, by TEXT, id TEXT DEFAULT '')")
+    return d
+
+
+def _norm(t: str) -> str:
+    return re.sub(r"\s+", " ", str(t or "")).strip()
+
+
+def note_agent_send(chat: str, text: str, by: str) -> None:
+    """Merkt sich vor dem Senden: in diesem Chat schickt gleich der Agent `by` diesen Text. Beeper liefert beim Senden keine
+    endgültige ID, deshalb ordnet mark_agent_sent die Nachricht später über Chat, Text und Zeit zu."""
+    with _lock:
+        d = _agent()
+        d.execute("DELETE FROM agent_sent WHERE id='' AND sent < ?", (time.time() - AGENT_KEEP_S,))
+        d.execute("INSERT INTO agent_sent (chat, text, sent, by) VALUES (?,?,?,?)", (chat, _norm(text), time.time(), by.strip()[:60]))
+        d.commit()
+
+
+def _ts(at: str) -> float | None:
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(str(at).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def mark_agent_sent(chat: str, items: list[dict]) -> None:
+    """Eigene Nachrichten, die ein Agent geschickt hat, bekommen „by“ (Name des Agenten). Einmal zugeordnet, gilt die echte ID."""
+    if not chat or not any(m.get("mine") for m in items):
+        return
+    with _lock:
+        rows = _agent().execute("SELECT n, text, sent, by, id FROM agent_sent WHERE chat=?", (chat,)).fetchall()
+    if not rows:
+        return
+    by_id = {r[4]: r[3] for r in rows if r[4]}
+    open_ = [list(r) for r in rows if not r[4]]
+    done: list[tuple[str, int]] = []
+    for m in items:
+        if not m.get("mine") or not m.get("id"):
+            continue
+        mid = str(m["id"])
+        if mid in by_id:
+            m["by"] = by_id[mid]
+            continue
+        t, at = _norm(m.get("text") or ""), _ts(m.get("at") or "")
+        if not t or at is None:
+            continue
+        hit = min((r for r in open_ if r[1] == t and abs(at - r[2]) <= AGENT_MATCH_S), key=lambda r: abs(at - r[2]), default=None)
+        if hit:
+            m["by"] = hit[3]
+            by_id[mid] = hit[3]
+            open_.remove(hit)
+            done.append((mid, hit[0]))
+    if done:
+        with _lock:
+            d = _agent()
+            d.executemany("UPDATE agent_sent SET id=? WHERE n=?", done)
+            d.commit()
+
+
 # ---------------- Gelöschte Chats (keep.py): in der App ausgeblendet, bis etwas Neueres kommt ----------------
 def _hidden() -> sqlite3.Connection:
     d = db()

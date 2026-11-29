@@ -409,12 +409,18 @@ rohen Beeper-Tools, weil hier gilt, was du in der App eingestellt hast:
 | `chats_lesen` | Verlauf (älteste zuerst, `aelter` = Cursor `weiter`); jede Nachricht mit `app`, `von` („Simon“ = du), `zeit` in Europe/Berlin, Anhänge, vorhandenem Text der Sprachnachricht (sonst `ohne_text`). Optional `app` = nur eine App der Zusammenführung. | Ida |
 | `chats_suchen` | Suche in einem Chat (bei Zusammenführung in allen Apps), optional `art` = image/video/link/file. | Ida |
 | `chats_sprachnachricht` | Wandelt eine Sprachnachricht über `GET /api/v1/transcript` um, also mit der Einstellung der App (Cloudflare oder lokal), und sichert den Text in `chats.db`. Fragt bei `pending` nach (bis ~100 s). `neu=true` = neu umwandeln. | Ida |
-| `chats_senden` | Text senden – nur im Gespräch (`main_live`) und nur mit `bestaetigt=true`; ohne kommt `BESTAETIGUNG_NOETIG` mit Empfänger und App. | Ida im Chat |
+| `chats_zeigen` | Zeigt eine Nachricht als Zitat-Karte in Idas Antwort (Absender, App, Zeit, Text bzw. Anhang, optional `titel`). In der IDA-App an der Stelle der Antwort, an der Ida sie zeigt (`refHtml` in `frontend/js/pages/chat.js`, Link „In IDA Chats öffnen“ = `CHATS_PUBLIC_URL/chat/<Teil-Chat>?m=<ID>`); im Ida-Chat hier unter Idas Nachricht (`ida.chat_refs` → `refs`, `refHtml`/`gotoMsg` in `app.js`), Antippen springt zur Nachricht. | Ida |
+| `chats_merken` | Lesezeichen setzen (`PUT /bookmarks/{Teil-Chat}/{ID}` mit Kopie der Nachricht, optional `notiz`) oder mit `entfernen` wegnehmen. Andere Geräte sehen es beim nächsten Start bzw. Zurückholen der App. | Ida |
+| `chats_senden` | Text senden, nur mit `bestaetigt=true`; ohne kommt `BESTAETIGUNG_NOETIG` mit Empfänger und App. Schickt den Namen des Agenten mit (`als_agent=false` lässt ihn weg). | Ida im Chat, jeder Agent in Routinen/geplanten Aufgaben |
+
+**Von Agenten gesendet:** `POST /chats/{id}/send` nimmt optional `by` (Name des Agenten). Beim Empfänger kommt nur der Text an. IDA Chats merkt sich Chat, Text und Zeit (Tabelle `agent_sent`) und ordnet die eigene Nachricht beim Laden zu (gleicher Text, höchstens 10 Min Abstand, danach über die echte ID). Die Nachricht trägt dann `by`, die Seite zeigt sie in einer grünen Blase mit „Gesendet von …“. Nie zugeordnete Einträge fallen nach 2 Tagen weg.
 
 - **Lesen markiert nichts gelesen:** Die Tools rufen nur `GET …/messages`, nie `POST …/read`.
 - **Welche App beim Senden in zusammengeführten Chats:** `app` (z. B. `whatsapp`, `sms`) → App der Nachricht bei `antwort_auf` →
   in der App eingestellte Sende-App (`send` der Zusammenführung) → App, über die die Person zuletzt geschrieben hat → erste.
   Nachrichten-IDs in Zusammenführungen sind `teilchat~id`; beim Antworten geht es in den Teil-Chat mit der nackten ID.
+- **Direkt zu einer Nachricht:** `…/chat/<id>?m=<ID>` öffnet den Chat (auch einen Teil-Chat einer Zusammenführung) und lädt den Verlauf nach, bis die Nachricht da ist (`gotoMsg`); der Parameter verschwindet danach aus der Adresse.
+- **Karten bleiben klein:** Text höchstens 350 Zeichen, weil IDA Werkzeug-Ergebnisse auf 2000 Zeichen kürzt.
 - **Keine Pfade für Ida:** Die `file:///`-Quellen der Sprachnachrichten merkt sich das Tool selbst (aus `chats_lesen`).
 - Der Proxy vor Beeper arbeitet Anfragen nacheinander ab – deshalb kleine Seiten (höchstens 100 Nachrichten, 50 Chats).
 

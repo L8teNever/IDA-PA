@@ -81,9 +81,11 @@ class FakeChats:
                     return self._json({"text": "Ich bin in zehn Minuten da", "words": [[0, 0.3, "Ich"]]})
                 if p.endswith("/send") and self.command == "POST":
                     return self._json({"ok": True})
+                if p.startswith("/bookmarks/") and self.command in ("PUT", "DELETE"):
+                    return self._json({"ok": True})
                 return self._json({"detail": "Chat nicht gefunden"}, 404)
 
-            do_GET = do_POST = _handle
+            do_GET = do_POST = do_PUT = do_DELETE = _handle
 
             def log_message(self, *a):
                 pass
@@ -164,18 +166,45 @@ def test_senden_nur_mit_bestaetigung_und_ueber_die_richtige_app(client, chats):
     r = result(chat(client, text='TOOL chats_senden {"chat": "w1", "text": "Bin gleich da", "app": "whatsapp", "bestaetigt": true}'))
     assert r["ok"] is True and r["gesendet"]["app"] == "WhatsApp"
     sent = [x for x in chats.requests if x["path"].endswith("/send")]
-    assert sent[-1]["path"] == "/api/v1/chats/w1/send" and sent[-1]["body"] == {"text": "Bin gleich da"}
-    r = result(chat(client, text='TOOL chats_senden {"chat": "w1", "text": "Jo", "antwort_auf": "s1~9", "bestaetigt": true}'))
+    assert sent[-1]["path"] == "/api/v1/chats/w1/send" and sent[-1]["body"] == {"text": "Bin gleich da", "by": "Ida"}   # in IDA Chats „Gesendet von Ida“
+    assert "Gesendet von Ida" in r["markiert"]
+    r = result(chat(client, text='TOOL chats_senden {"chat": "w1", "text": "Jo", "antwort_auf": "s1~9", "bestaetigt": true, "als_agent": false}'))
     sent = [x for x in chats.requests if x["path"].endswith("/send")]
-    assert sent[-1]["path"] == "/api/v1/chats/s1/send" and sent[-1]["body"] == {"text": "Jo", "reply_to": "9"}
+    assert sent[-1]["path"] == "/api/v1/chats/s1/send" and sent[-1]["body"] == {"text": "Jo", "reply_to": "9"}   # wie Simons eigene
     out = said(chat(client, text='TOOL chats_senden {"chat": "w1", "text": "x", "app": "signal", "bestaetigt": true}'))
     assert "kein signal" in out.lower()
 
 
-def test_ohne_chats_dienst_keine_tools_und_senden_nur_im_gespraech(client, chats):
+def test_ohne_chats_dienst_keine_tools_und_senden_nur_im_gespraech_oder_in_routinen(client, chats):
     from app.config import get_settings
-    from app.services.mcp import hub
+    from app.services.mcp import chats_tools, hub
+    from app.services.mcp.identity import Identity
     spec = {n: who for who, n, _, _ in hub._spec(["ida"])}
-    assert spec["chats_lesen"] == hub.MAIN and spec["chats_senden"] == hub.MAIN_LIVE
+    assert spec["chats_lesen"] == hub.MAIN and spec["chats_senden"] == chats_tools.SEND
+    ok = lambda **kw: hub._allowed(chats_tools.SEND, "chats_senden", Identity(**kw))  # noqa: E731
+    assert ok(agent_id="ida", is_main=True, interactive=True)        # Ida im Gespräch mit Simon
+    assert ok(agent_id="lena", is_main=False)                         # Routine/geplante Aufgabe eines Agenten
+    assert not ok(agent_id="lena", is_main=False, interactive=True)   # Sub-Agent im Chat: nein
+    assert not ok(agent_id="ida", is_main=True, interactive=True, code=True, chat_id="c")   # Code-Thread: nein
     get_settings().chats_url = ""
     assert not any(n.startswith("chats_") for _, n, _, _ in hub._spec(["ida"]))
+
+
+def test_zeigen_und_merken(client, chats, monkeypatch):
+    from app.config import get_settings
+    monkeypatch.setattr(get_settings(), "chats_public_url", "https://chats.example.com")
+    chat(client, text='TOOL chats_lesen {"chat": "w1"}')
+    r = result(chat(client, text='TOOL chats_zeigen {"chat": "w1", "nachricht": "s1~8", "titel": "Wann er kommt"}'))
+    v = r["verweis"]
+    assert v["chat"] == "s1" and v["ansicht"] == "w1" and v["nachricht"] == "8" and v["app"] == "Snapchat" and v["von"] == "Luka"
+    assert v["anhang"] == "Sprachnachricht/Audio" and v["titel"] == "Wann er kommt" and v["link"] == "https://chats.example.com/chat/s1?m=8"
+    r = result(chat(client, text='TOOL chats_zeigen {"chat": "w1", "nachricht": "w1~5"}'))
+    assert r["verweis"]["von"] == "Simon" and r["verweis"]["text"] == "Kommst du?" and r["verweis"]["app"] == "WhatsApp"
+    r = result(chat(client, text='TOOL chats_merken {"chat": "w1", "nachricht": "w1~5", "notiz": "Treffen"}'))
+    assert r["ok"] is True and r["gemerkt"]["notiz"] == "Treffen"
+    put = next(x for x in chats.requests if x["method"] == "PUT")
+    assert put["path"] == "/api/v1/bookmarks/w1/5" and put["body"]["note"] == "Treffen"
+    assert put["body"]["msg"]["id"] == "5" and put["body"]["msg"]["text"] == "Kommst du?" and "chat" not in put["body"]["msg"]   # Kopie wie im Einzelchat
+    chat(client, text='TOOL chats_merken {"chat": "w1", "nachricht": "w1~5", "entfernen": true}')
+    assert any(x["method"] == "DELETE" and x["path"] == "/api/v1/bookmarks/w1/5" for x in chats.requests)
+    assert "kenne ich nicht" in said(chat(client, text='TOOL chats_zeigen {"chat": "w1", "nachricht": "w1~999"}'))

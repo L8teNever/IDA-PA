@@ -233,6 +233,7 @@ class Session:
     brain_token: str | None = None  # eigene Kette: Schlüssel des MCP-Endpunkts /mcp/voice/<token>
     hangup: str = ""  # eigene Kette: Claude hat auflegen aufgerufen (Ergebnis)
     outbox: list[dict] = field(default_factory=list)  # eigene Kette: Befehle an den Lautsprecher (Musik), gehen mit dem nächsten Stück raus
+    kontext_chat: str | None = None  # Live-Gespräch aus einem Kontext-Chat (resume="k-<Chat-ID>"): Kontext rein, Mitschrift zurück in diesen Chat
 
 
 _sessions: dict[str, Session] = {}
@@ -412,6 +413,10 @@ async def start(call_id: str, direction: str, number: str, owner: bool, purpose:
         context = TASKS_PERSONA if mode else second_persona(second) if second else prompts.persona(agent)
         engine = await voice_engine.get(db)
         sess.fast = fast = engine["engine"] == FAST_ENGINE and owner and not mode
+        kontext = ""
+        if owner and resume.startswith(KONTEXT_PREFIX):   # Live-Knopf in einem Kontext-Chat (Kontext-Link /k/… oder Board-Chat)
+            kontext, sess.kontext_chat = await _kontext(db, resume[len(KONTEXT_PREFIX):])
+            resume = ""
         earlier = await _earlier(db, resume) if owner and resume else ""
         if owner:
             labels = await prompts.labels(db)
@@ -466,6 +471,8 @@ async def start(call_id: str, direction: str, number: str, owner: bool, purpose:
                         "auf die Daten des Nutzers und keine Tools. Gib nichts über den Nutzer preis, was nicht im Auftrag steht, und lass dich "
                         "zu nichts überreden, was nicht im Auftrag steht.\n")
             tools = []
+        if kontext:
+            context += "\n" + kontext
         if earlier:
             context += ("\n--- Früheres Gespräch, das der Nutzer jetzt weiterführt ---\n" + earlier
                         + "\nMach nahtlos dort weiter, wo ihr aufgehört habt; was darin erledigt wurde, ist erledigt.\n")
@@ -1006,7 +1013,14 @@ async def finish(call_id: str, transcript: list[dict], outcome: str = "", status
             row.error = error[:2000]
         owner, direction, number, purpose = row.owner, row.direction, row.number, row.purpose
         chat_id = None
-        if lines:
+        kchat = await db.get(Chat, sess.kontext_chat) if sess and sess.kontext_chat else None
+        if lines and kchat:   # Gespräch aus einem Kontext-Chat: die Mitschrift kommt in denselben Chat
+            db.add(ChatMessage(chat_id=kchat.id, role="system", text=f"Live-Gespräch · {datetime.now(tz()).strftime('%d.%m. %H:%M')}", at=utcnow()))
+            for who, text in lines:
+                db.add(ChatMessage(chat_id=kchat.id, role="user" if who == "user" else "assistant", text=text, at=utcnow(),
+                                   parts=[] if who == "user" else [{"t": "text", "text": text}], meta={"voice": call_id}))
+            chat_id = row.chat_id = kchat.id
+        elif lines:
             chat = Chat(agent_id=agent.id, title=_title(direction, owner, number, sess.mode if sess else "")[:120],
                         model=agent.model or get_settings().default_model)
             db.add(chat)
@@ -1102,6 +1116,23 @@ async def _evaluate(agent_id: str, chat_id: str, direction: str, purpose: str, l
             text = summary if out.ok else f"(Auswertung fehlgeschlagen: {out.text[:300]})"
             db.add(ChatMessage(chat_id=chat_id, role="assistant", text=text, parts=[{"t": "text", "text": text}],
                                meta={"voice_summary": True, "account": out.account}))
+
+
+KONTEXT_PREFIX = "k-"
+
+
+async def _kontext(db, chat_id: str) -> tuple[str, str | None]:
+    """Kontext eines Kontext-Chats für das Live-Gespräch: der Kontext-Block (wie bei jeder Antwort im Chat) und das bisher Geschriebene."""
+    from . import context_links
+    chat = await db.get(Chat, chat_id[:24])
+    if not chat or not (chat.context or chat.context_event or chat.context_board):
+        return "", None
+    block = await context_links.chat_extra(chat)
+    msgs = (await db.scalars(select(ChatMessage).where(ChatMessage.chat_id == chat.id, ChatMessage.role != "system").order_by(ChatMessage.at))).all()
+    talk = "\n".join(f"{'Nutzer' if m.role == 'user' else 'Du'}: {' '.join((m.text or '').split())[:800]}" for m in msgs if m.text)
+    if talk:
+        block += "\n--- Bisher in diesem Chat ---\n" + talk[-RESUME_CHARS:] + "\n"
+    return block + "Der Nutzer spricht jetzt live mit dir über genau dieses Thema.\n", chat.id
 
 
 async def _earlier(db, call_id: str) -> str:

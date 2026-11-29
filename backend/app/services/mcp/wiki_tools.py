@@ -69,6 +69,19 @@ def spec() -> list[tuple[str, str, str, dict]]:
               "path": path, "to_path": E, "title": E, "body": E, "heading": E, "old_text": E, "new_text": E,
               "mode": {"type": "string", "enum": ["append", "replace", "prepend"]},
               "summary": {**E, "description": "Kurz warum / was geändert wird (für die Freigabe-Karte)"}}, ("action", "path"))),
+        (ALL, "board_liste", "Simons Smart Boards im Wiki (Übersichtsseiten, die du zu einem Thema befüllst): id, Titel, Stand, Vorschau.", obj({})),
+        (ALL, "board_lesen", "Liest ein Smart Board komplett (Auftrag, Modell, Inhalt als Markdown, Dateien).", obj({"id": E}, ("id",))),
+        (ALL, "board_erstellen",
+         "Legt ein neues Smart Board an. Danach befüllt es sich im Hintergrund selbst (eigener Lauf, dauert ein paar Minuten). "
+         "auftrag = Thema/Prompt, was das Board bündeln soll; modell optional (sonst Standard).",
+         obj({"titel": E, "auftrag": E, "modell": E}, ("auftrag",))),
+        (ALL, "board_aendern",
+         "Ändert ein Smart Board: Titel, Auftrag, Modell oder den Inhalt. inhalt ersetzt das ganze Board (Markdown; jede „## Überschrift“ wird "
+         "eine Karte), ergaenzen hängt Markdown unten an. Gesetzte Haken („- [x]“) von Simon nicht wegwerfen.",
+         obj({"id": E, "titel": E, "auftrag": E, "modell": E, "inhalt": E, "ergaenzen": E}, ("id",))),
+        (ALL, "board_aktualisieren",
+         "Lässt ein Smart Board neu befüllen (sucht Neues und Geändertes seit dem letzten Stand, läuft im Hintergrund).", obj({"id": E}, ("id",))),
+        (ALL, "board_loeschen", "Löscht ein Smart Board samt Dateien. Nur, wenn Simon das ausdrücklich will.", obj({"id": E}, ("id",))),
     ]
 
 
@@ -187,11 +200,59 @@ async def call(db, me, name: str, a: dict) -> dict:
             return {"ok": True, "folder": out.get("folder") or folder}
         if name == "wiki_private_write":
             return await _private_write(me, a)
+        if name.startswith("board_"):
+            return await _board(by, name, a)
     except wc.WikiOffline as e:
         return {"error": str(e), "hinweis": "Das Wiki ist gerade nicht erreichbar – später erneut versuchen."}
     except (Invalid, NotFound) as e:
         return {"error": str(e)}
     return {"error": f"Unbekanntes Wiki-Tool: {name}"}
+
+
+def _board_id(a: dict) -> str:
+    bid = str(a.get("id") or "").strip()
+    if not bid or "/" in bid:
+        raise Invalid("id fehlt (aus board_liste)")
+    return bid
+
+
+async def _board(by: str, name: str, a: dict) -> dict:
+    base = "/api/v1/boards"
+    if name == "board_liste":
+        r = await wc.request("GET", base, by=by)
+        return {"boards": [{k: x.get(k) for k in ("id", "title", "status", "last_run_at", "preview")} for x in r.get("boards") or []]}
+    if name == "board_lesen":
+        b = await wc.request("GET", f"{base}/{_board_id(a)}", by=by)
+        b["files"] = [f.get("name") for f in b.get("files") or []]
+        return b
+    if name == "board_erstellen":
+        b = await wc.request("POST", base, by=by, json={"title": a.get("titel") or "", "prompt": a.get("auftrag") or "", "model": a.get("modell") or None},
+                             timeout=30)
+        return {"ok": True, "id": b["id"], "titel": b["title"], "hinweis": "Das Board befüllt sich jetzt im Hintergrund.",
+                "url": f"{wc.public_url()}/?ansicht=boards" if wc.public_url() else None}
+    if name == "board_aendern":
+        bid = _board_id(a)
+        patch = {k: v for k, v in {"title": a.get("titel"), "prompt": a.get("auftrag")}.items() if v}
+        if a.get("modell") is not None:
+            patch["model"] = a.get("modell") or None
+        if a.get("inhalt") is not None:
+            patch["content"] = str(a["inhalt"])
+        if a.get("ergaenzen"):
+            old = patch.get("content")
+            if old is None:
+                old = (await wc.request("GET", f"{base}/{bid}", by=by)).get("content") or ""
+            patch["content"] = old.rstrip() + "\n\n" + str(a["ergaenzen"]).strip() + "\n"
+        if not patch:
+            raise Invalid("Nichts zu ändern: titel, auftrag, modell, inhalt oder ergaenzen angeben")
+        b = await wc.request("PATCH", f"{base}/{bid}", by=by, json=patch)
+        return {"ok": True, "id": b["id"], "titel": b["title"], "geaendert": sorted(patch)}
+    if name == "board_aktualisieren":
+        r = await wc.request("POST", f"{base}/{_board_id(a)}/refresh", by=by)
+        return {"ok": True, "gestartet": bool(r.get("started")), **({} if r.get("started") else {"hinweis": "Läuft schon."})}
+    if name == "board_loeschen":
+        await wc.request("DELETE", f"{base}/{_board_id(a)}", by=by)
+        return {"ok": True, "geloescht": True}
+    return {"error": f"Unbekanntes Board-Tool: {name}"}
 
 
 def _private_path(raw) -> str:

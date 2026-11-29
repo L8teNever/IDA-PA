@@ -24,6 +24,10 @@ class Chat(Timestamps, Base):
     permission_mode: Mapped[str] = mapped_column(String(8), default="ask", server_default="ask")  # ask | edits | full
     # angepinnt: steht oben in der Liste (Chats bzw. Threads des Projekts); früher angepinnt = weiter oben
     pinned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # Kontext-Chat (aus einem Kontext-Link /k/…): Ida bekommt diesen Text bei jeder Antwort mit, bei einem Termin auch dessen aktuellen Stand
+    context: Mapped[str] = mapped_column(Text, default="", server_default="")
+    context_event: Mapped[str | None] = mapped_column(String(64), default=None)
+    context_board: Mapped[str | None] = mapped_column(String(32), default=None)   # Smart Board im Wiki: wird bei jeder Antwort frisch geholt
 
     messages: Mapped[list["ChatMessage"]] = relationship(back_populates="chat", cascade="all, delete-orphan", order_by="ChatMessage.at", lazy="raise")
 

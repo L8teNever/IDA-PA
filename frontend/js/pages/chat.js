@@ -8,6 +8,7 @@ import { approvalHtml, bindCodeBar, codeBar, refreshBar } from "../ui/codebar.js
 import { mountCodePanes } from "../ui/codepanes.js";
 import { $, esc, fmtDateTime, md, toast } from "../ui/dom.js";
 import { userHtml } from "../ui/quote.js";
+import { liveFor } from "../ui/live.js";
 import { flashMood, moodForTool, setLive } from "../ui/mascot.js";
 import { setAgent, setView } from "../ui/shell.js";
 
@@ -85,6 +86,14 @@ export async function openChat(id) {
   setView("chat", { agentStage: project ? "code" : stageOf(a) });
   const box = $("messages");
   box.innerHTML = `<div class="chat-day">${esc(c.title)} · ${fmtDateTime(c.created_at)}</div>`;
+  if (c.context) { // Kontext-Chat (Kontext-Link /k/… oder Smart Board): Hinweis + Live-Gespräch mit demselben Wissen
+    const bar = document.createElement("div");
+    bar.className = "ctx-bar";
+    bar.innerHTML = `<span class="ms">${c.context_board ? "dashboard" : "link"}</span><span>${c.context_board ? "Ida kennt hier das Smart Board in seinem aktuellen Stand." : "Ida kennt hier alles zu diesem Thema."}</span>
+      ${state.boot?.voice ? `<button type="button" class="es-btn" data-ctx-live><span class="ms">graphic_eq</span>Live sprechen</button>` : ""}`;
+    bar.querySelector("[data-ctx-live]")?.addEventListener("click", () => liveFor(c.id));
+    box.appendChild(bar);
+  }
   if (project) { showCodeBar(); $("input").placeholder = `Was soll ${a.name} in ${project.name} machen?`; }
   for (const m of c.messages) {
     if (m.role === "user") addUser(m.text, m.meta?.skill, m.meta?.files, m.meta?.from_agent);
@@ -165,6 +174,24 @@ function shownHtml(f, ready) {
     <a href="${url}" download="${esc(f.name)}" title="Herunterladen" aria-label="Herunterladen"><span class="ms">download</span></a></div>${body}</div>`;
 }
 
+// Was die KI mit chats_zeigen zeigt: eine Nachricht aus IDA Chats als Zitat-Karte (Absender, App, Zeit, Text) – an der Stelle der Antwort, an der sie
+// darauf verweist. Antippen öffnet die Nachricht in IDA Chats (…/chat/<id>?m=<Nachricht>, dort springt der Verlauf hin).
+const NET_COLOR = { WhatsApp: "#25d366", Instagram: "#e1306c", Snapchat: "#fffc00", Telegram: "#2aabee", Signal: "#3a76f0", Discord: "#5865f2",
+  SMS: "#1a73e8", Messenger: "#0084ff", WebUntis: "#f39200", iMessage: "#34c759", Slack: "#e01e5a", LinkedIn: "#0a66c2" };
+function shownRef(p) {
+  if (!/(^|_)chats_zeigen$/.test(p.name || "") || p.error || p.out === undefined) return null;
+  try { return JSON.parse(p.out).verweis || null; } catch { return null; }
+}
+export function refHtml(r) {
+  const who = r.von === "Simon" ? "Du" : r.von || r.name || "", where = r.name && r.name !== r.von ? r.name : "";
+  const icon = { Bild: "image", Video: "movie", "Sprachnachricht/Audio": "mic", Datei: "description", Sticker: "sticky_note_2", GIF: "gif_box" }[r.anhang] || "";
+  const body = r.geloescht ? `<i>Nachricht gelöscht</i>` : `${icon ? `<span class="ms">${icon}</span>` : ""}${esc(r.text || r.anhang || "")}`;
+  const tag = r.link ? "a" : "div", attrs = r.link ? ` href="${esc(r.link)}" target="_blank" rel="noopener" title="In IDA Chats öffnen"` : "";
+  return `<${tag} class="chatref" style="--net:${NET_COLOR[r.app] || "var(--accent)"}"${attrs}>${r.titel ? `<span class="chatref-title">${esc(r.titel)}</span>` : ""}
+    <span class="chatref-head"><b>${esc(who)}</b>${where ? `<span>${esc(where)}</span>` : ""}${r.app ? `<span class="chatref-app">${esc(r.app)}</span>` : ""}<small>${esc(r.zeit || "")}</small>${r.link ? '<span class="ms">open_in_new</span>' : ""}</span>
+    <span class="chatref-text">${body}</span></${tag}>`;
+}
+
 // "12 s" / "1 Min 05 s"
 export function fmtDur(ms) {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -198,7 +225,7 @@ document.addEventListener("click", (e) => {
 });
 const EFFORT_NAMES = { low: "Niedrig", medium: "Mittel", high: "Hoch", xhigh: "Extra", max: "Max" };
 function renderBot(el, parts, text, meta) {
-  const html = (parts || []).map((p) => (p.t === "text" ? `<div class="md-text">${md(p.text)}</div>` : p.t === "approval" ? approvalHtml(p) : isAsk(p) ? askHtml(p, ctx.agentId) : shownFile(p) ? shownHtml(shownFile(p), !!meta?.id) : toolHtml(p))).join("");
+  const html = (parts || []).map((p) => (p.t === "text" ? `<div class="md-text">${md(p.text)}</div>` : p.t === "approval" ? approvalHtml(p) : isAsk(p) ? askHtml(p, ctx.agentId) : shownFile(p) ? shownHtml(shownFile(p), !!meta?.id) : shownRef(p) ? refHtml(shownRef(p)) : toolHtml(p))).join("");
   el.innerHTML = html || (text ? `<div class="md-text">${md(text)}</div>` : "");
   watchAsks();
   if (meta?.stopped) el.insertAdjacentHTML("beforeend", `<div class="msg-stopped"><span class="ms">stop_circle</span>Gestoppt</div>`);

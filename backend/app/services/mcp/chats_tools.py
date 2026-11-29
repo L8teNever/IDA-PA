@@ -3,13 +3,16 @@
 Besser als die rohen Beeper-Tools: zusammengeführte Chats (eine Person über WhatsApp, Instagram, Snapchat …) kommen als ein Verlauf,
 jede Nachricht trägt ihre App, eigene Namen gelten, und Sprachnachrichten werden auf demselben Weg wie in der App umgewandelt
 (Cloudflare oder lokales Whisper, je nach Einstellung) und dort gesichert. Lesen löst keine Lesebestätigung aus.
-Senden nur im Gespräch mit Simon und nur mit bestaetigt=true (er hat Empfänger und Text gesehen und Ja gesagt).
+Senden nur mit bestaetigt=true: im Gespräch mit Simon nach seinem Ja, in Routinen/geplanten Aufgaben, wenn der Auftrag genau dieses Senden
+vorsieht (Simon hat ihn eingerichtet). Gesendetes trägt den Namen des Agenten: beim Empfänger kommt die Nachricht ganz normal an, in IDA
+Chats steht sie in einer eigenen Blase mit „Gesendet von …“.
 
 Der Proxy vor Beeper bearbeitet Anfragen nacheinander – deshalb kleine Seiten und keine Rundgänge über viele Chats.
 """
 import asyncio
 import re
 import time
+from urllib.parse import quote
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -17,7 +20,8 @@ from ...config import get_settings
 from .. import chats_client as cc
 from ..errors import Invalid, NotFound
 
-MAIN, MAIN_LIVE = "main", "main_live"   # wie in hub.py: lesen nur Ida, senden nur im Gespräch
+MAIN, MAIN_LIVE = "main", "main_live"   # wie in hub.py: lesen nur Ida
+SEND = "chats_send"   # senden: Ida im Gespräch mit Simon oder jeder Agent in Routinen/geplanten Aufgaben (hub._allowed)
 E = {"type": "string"}
 OWN = "Simon"
 
@@ -32,6 +36,8 @@ KIND = {"audio": "Sprachnachricht/Audio", "image": "Bild", "video": "Video", "fi
 
 # Sprachnachrichten aus chats_lesen: Nachrichten-ID → (Teil-Chat, src, mime). So braucht Ida keine file:///-Pfade.
 _voice: dict[str, tuple[str, str, str]] = {}
+# Nachrichten aus chats_lesen/chats_suchen: id → (Chat der Ansicht, Teil-Chat, echte ID, Zeile für Ida, Nachricht wie IDA Chats sie liefert) – für chats_zeigen/chats_merken
+_seen: dict[str, tuple[str, str, str, dict, dict]] = {}
 _nets: dict[str, str] = {}   # Chat-ID → App-Schlüssel (aus Liste/Zusammenführungen gelernt)
 _titles: dict[str, str] = {}   # Chat-ID → Name (Einzel-/Gruppenchat, aus Liste/Chat-Info)
 _groups: set[str] = set()   # Chat-IDs echter Gruppenchats (aus Liste/Chat-Info)
@@ -89,21 +95,33 @@ def spec() -> list[tuple[str, str, str, dict]]:
          obj({"chat": chat, "nachricht": {**E, "description": "id der Nachricht aus chats_lesen"},
               "neu": {"type": "boolean", "description": "true = neu umwandeln, auch wenn es schon einen Text gibt (z. B. war er falsch)"}},
              ("chat", "nachricht"))),
-        (MAIN_LIVE, "chats_senden", "Schickt eine Textnachricht in einen Chat. NUR wenn Simon Empfänger und genauen Text gesehen und ausdrücklich Ja "
-                                    "gesagt hat – dann bestaetigt=true. Ohne bestaetigt kommt nur, an wen und über welche App es gehen würde. Bei "
-                                    "zusammengeführten Chats geht es über die eingestellte App bzw. die, über die die Person zuletzt geschrieben hat; "
-                                    "mit app eine bestimmte wählen.",
+        (MAIN, "chats_zeigen", "Zeigt Simon eine Nachricht aus seinen Chats als Karte hier im Chat (Absender, App, Zeit, Text, Link zum Öffnen in IDA Chats). "
+                               "Nimm das immer, wenn du auf eine bestimmte Nachricht verweist („die hier meinte ich“), statt sie abzuschreiben; mehrere "
+                               "Nachrichten = mehrmals aufrufen. Nachricht vorher mit chats_lesen oder chats_suchen laden.",
+         obj({"chat": chat, "nachricht": {**E, "description": "id der Nachricht aus chats_lesen/chats_suchen"},
+              "titel": {**E, "description": "optional: kurze Überschrift über der Karte, z. B. „Termin“"}}, ("chat", "nachricht"))),
+        (MAIN, "chats_merken", "Merkt eine Nachricht in IDA Chats als Lesezeichen (wie „Merken“ in der App), optional mit Notiz – die Suche findet sie "
+                               "dann auch über die Notiz. entfernen=true nimmt das Lesezeichen wieder weg.",
+         obj({"chat": chat, "nachricht": {**E, "description": "id der Nachricht aus chats_lesen/chats_suchen"},
+              "notiz": {**E, "description": "optional, z. B. „Arbeitszeiten“ (höchstens 500 Zeichen)"},
+              "entfernen": {"type": "boolean"}}, ("chat", "nachricht"))),
+        (SEND, "chats_senden", "Schickt eine Textnachricht in einen Chat. Im Gespräch NUR wenn Simon Empfänger und genauen Text gesehen und "
+                               "ausdrücklich Ja gesagt hat – dann bestaetigt=true. In einer Routine/geplanten Aufgabe nur, wenn der Auftrag genau dieses "
+                               "Senden vorsieht. Ohne bestaetigt kommt nur, an wen und über welche App es gehen würde. Bei zusammengeführten Chats geht "
+                               "es über die eingestellte App bzw. die, über die die Person zuletzt geschrieben hat; mit app eine bestimmte wählen. "
+                               "Der Empfänger bekommt nur den Text; Simon sieht in IDA Chats „Gesendet von <dein Name>“.",
          obj({"chat": chat, "text": {**E, "description": "genau der Text, den Simon freigegeben hat"},
               "antwort_auf": {**E, "description": "optional: id einer Nachricht aus chats_lesen, auf die geantwortet wird"},
               "app": {**E, "description": "optional: über diese App senden (whatsapp, instagram, snapchat, sms …)"},
-              "bestaetigt": {"type": "boolean", "description": "true nur nach Simons ausdrücklichem Ja zu genau diesem Text"}},
+              "bestaetigt": {"type": "boolean", "description": "true nur nach Simons ausdrücklichem Ja zu genau diesem Text (bzw. wenn der Auftrag der Routine es vorsieht)"},
+              "als_agent": {"type": "boolean", "description": "Standard true: in IDA Chats als von dir gesendet markiert. false nur, wenn Simon will, dass es wie seine eigene Nachricht aussieht"}},
              ("chat", "text"))),
     ]
 
 
 async def call(db, me, name: str, a: dict) -> dict:
     try:
-        return await _run(name, a)
+        return await _run(name, a, await _sender(db, me) if name == "chats_senden" else "")
     except cc.ChatsOffline as e:
         return {"error": str(e)}
     except (Invalid, NotFound, ValueError) as e:
@@ -149,7 +167,14 @@ def _member_apps(g: dict) -> list[dict]:
     return [{"chat": str(m["id"]), "app": app_name(m.get("network") or ""), "name": m.get("title") or ""} for m in g.get("chats") or []]
 
 
-async def _run(name: str, a: dict) -> dict:
+async def _sender(db, me) -> str:
+    """Name des sendenden Agenten (Lena, Ida …) für „Gesendet von …“ in IDA Chats."""
+    from ...models import Agent
+    agent = await db.get(Agent, me.agent_id) if me and me.agent_id else None
+    return (agent.name if agent else (me.agent_id if me else "")) or "Ida"
+
+
+async def _run(name: str, a: dict, by: str = "") -> dict:
     if name == "chats_liste":
         return await _list(a)
     chat = str(a.get("chat") or "").strip()
@@ -164,7 +189,11 @@ async def _run(name: str, a: dict) -> dict:
     if name == "chats_sprachnachricht":
         return await _voice_text(chat, a)
     if name == "chats_senden":
-        return await _send(chat, a)
+        return await _send(chat, a, by)
+    if name == "chats_zeigen":
+        return await _show(chat, a)
+    if name == "chats_merken":
+        return await _bookmark(chat, a)
     return {"error": f"Unbekanntes Tool: {name}"}
 
 
@@ -248,6 +277,11 @@ async def _shape(chat: str, g: dict | None, m: dict, title: str) -> dict:
         files.append(x)
     if files:
         row["anhaenge"] = files
+    raw = {k: v for k, v in m.items() if k not in ("chat", "mid")}
+    raw["id"] = str(m.get("mid") or (mid.split("~", 1)[1] if "~" in mid else mid))
+    _seen[mid] = (chat, part, raw["id"], {**row, "app": row.get("app") or app_name(await _net_of(part))}, raw)
+    while len(_seen) > 3000:
+        _seen.pop(next(iter(_seen)))
     return row
 
 
@@ -348,7 +382,7 @@ async def _voice_text(chat: str, a: dict) -> dict:
     return {"nachricht": mid, "fertig": True, "text": text[:8000]}
 
 
-async def _send(chat: str, a: dict) -> dict:
+async def _send(chat: str, a: dict, by: str = "") -> dict:
     text = str(a.get("text") or "").strip()
     if not text:
         raise Invalid("text fehlt")
@@ -393,5 +427,59 @@ async def _send(chat: str, a: dict) -> dict:
     body: dict = {"text": text}
     if reply:
         body["reply_to"] = reply
+    if by and a.get("als_agent", True) is not False:
+        body["by"] = by[:60]
     await cc.request("POST", f"/chats/{target}/send", json=body, timeout=60)
-    return {"ok": True, "gesendet": {**where, "text": text}}
+    out: dict = {"ok": True, "gesendet": {**where, "text": text}}
+    if body.get("by"):
+        out["markiert"] = f"In IDA Chats als „Gesendet von {body['by']}“ markiert, beim Empfänger normal"
+    return out
+
+
+async def _find(chat: str, mid: str) -> tuple[str, str, str, dict, dict]:
+    """Eine Nachricht aus chats_lesen/chats_suchen wiederfinden (sonst die neueste Seite des Chats einmal laden)."""
+    mid = mid.strip()
+    hit = _seen.get(mid)
+    if not hit:
+        await _read(chat, {"anzahl": 100})
+        hit = _seen.get(mid)
+    if not hit:
+        raise NotFound("Diese Nachricht kenne ich nicht – erst mit chats_lesen oder chats_suchen laden (bei älteren mit aelter)")
+    return hit
+
+
+def chats_link(part: str, real: str) -> str:
+    base = get_settings().chats_public_url.rstrip("/")
+    return f"{base}/chat/{quote(part, safe='')}?m={quote(real, safe='')}" if base else ""
+
+
+async def _show(chat: str, a: dict) -> dict:
+    view, part, real, row, _ = await _find(chat, str(a.get("nachricht") or ""))
+    title = await _title(view, await _group(view))
+    ref = {"chat": part, "ansicht": view, "nachricht": real, "name": title, "von": row.get("von") or "", "app": row.get("app") or "",
+           "zeit": row.get("zeit") or "", "text": str(row.get("text") or "")[:350], "link": chats_link(part, real)}
+    if a.get("titel"):
+        ref["titel"] = str(a["titel"])[:80]
+    files = row.get("anhaenge") or []
+    if files:
+        f = files[0]
+        ref["anhang"] = f.get("art") or "Datei"
+        if f.get("text") and not ref["text"]:
+            ref["text"] = str(f["text"])[:350]   # Sprachnachricht: ihr Text
+    if row.get("geloescht"):
+        ref["geloescht"] = True
+    return {"verweis": ref, "hinweis": "Simon sieht die Nachricht jetzt als Karte im Chat. Nicht nochmal abschreiben, nur kurz einordnen."}
+
+
+async def _bookmark(chat: str, a: dict) -> dict:
+    view, part, real, row, raw = await _find(chat, str(a.get("nachricht") or ""))
+    path = f"/bookmarks/{quote(part, safe='')}/{quote(real, safe='')}"
+    if a.get("entfernen"):
+        await cc.request("DELETE", path)
+        return {"ok": True, "entfernt": True, "nachricht": str(a.get("nachricht"))}
+    body: dict = {"msg": raw}
+    if a.get("notiz") is not None:
+        body["note"] = str(a["notiz"])[:500]
+    await cc.request("PUT", path, json=body)
+    return {"ok": True, "gemerkt": {"von": row.get("von"), "app": row.get("app"), "zeit": row.get("zeit"), "notiz": body.get("note") or ""},
+            "link": chats_link(part, real)}

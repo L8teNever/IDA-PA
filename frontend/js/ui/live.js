@@ -36,6 +36,7 @@ registerProcessor("down16k", Down16k);`;
 
 const RING = 2 * Math.PI * 88; // same ring as the tracker timer
 let cur = null; // the running conversation
+let kontext = ""; // Chat-ID eines Kontext-Chats: Stella bekommt dessen Kontext, die Mitschrift landet dort
 let gestureCtx = null; // AudioContext made in the tap on the live button (iPhone only allows sound after a tap)
 
 const voiceAgent = () => agentById(state.boot?.voice_agent) || { name: "Stella", palette: "pink" };
@@ -52,7 +53,8 @@ function rms(int16) {
 }
 
 // ---------- page ----------
-export async function livePage() {
+export async function livePage(_params, query = {}) {
+  if (query.k !== undefined) kontext = /^[\w-]{1,22}$/.test(query.k || "") ? query.k : "";   // /live?k=<Chat-ID>: Gespräch aus einem Kontext-Chat
   const a = voiceAgent();
   setView("page");
   document.body.classList.add("live-view");
@@ -83,7 +85,7 @@ export async function livePage() {
     $("lvBtns").innerHTML = `<button class="es-btn primary" id="lvGo"><span class="ms">graphic_eq</span>Gespräch starten</button>
       <button class="es-btn" id="lvBack"><span class="ms">close</span>Zurück</button>`;
     $("lvBuddyWrap").dataset.state = "idle";
-    $("lvGo").onclick = () => { prime(); livePage(); };
+    $("lvGo").onclick = () => { prime(); livePage(null, { k: kontext }); };
     $("lvBack").onclick = leave;
     return;
   }
@@ -221,7 +223,7 @@ async function start(a) {
     const url = URL.createObjectURL(new Blob([WORKLET], { type: "text/javascript" }));
     await c.ctx.audioWorklet.addModule(url);
     URL.revokeObjectURL(url);
-    c.ws = new WebSocket(ticket.url);
+    c.ws = new WebSocket(ticket.url + (kontext ? `&resume=k-${encodeURIComponent(kontext)}` : ""));
     c.ws.binaryType = "arraybuffer";
     c.ws.onmessage = (e) => {
       if (typeof e.data !== "string") return play(c, e.data);
@@ -298,8 +300,15 @@ function ended(c, problem) {
   $("lvBtns").innerHTML = `
     <a class="es-btn primary" href="/a/${esc(state.boot?.voice_agent || "stella")}"><span class="ms">forum</span>Zu ${esc(c.name)}</a>
     <button class="es-btn" id="lvAgain"><span class="ms">graphic_eq</span>Nochmal</button>
-    <a class="es-btn" href="/"><span class="ms">home</span>Startseite</a>`;
-  $("lvAgain").onclick = () => { prime(); livePage(); };
+    ${kontext ? `<a class="es-btn" href="/chat/${esc(kontext)}"><span class="ms">forum</span>Zum Chat</a>` : `<a class="es-btn" href="/"><span class="ms">home</span>Startseite</a>`}`;
+  $("lvAgain").onclick = () => { prime(); livePage(null, { k: kontext }); };
+}
+
+// Live-Knopf in einem Kontext-Chat: Gespräch, das den Kontext dieses Chats kennt
+export function liveFor(chatId) {
+  prime(); // im Tippen selbst – bevor irgendwas awaited wird
+  kontext = chatId;
+  navigate(`/live?k=${encodeURIComponent(chatId)}`);
 }
 
 // ---------- button in the input field ----------
@@ -310,6 +319,7 @@ export function initLive() {
   b.onclick = (e) => {
     e.preventDefault();
     prime(); // in the tap itself – before anything is awaited
+    kontext = "";
     navigate("/live");
   };
   // Esc hangs up; leaving the page ends the talk too (see tick)

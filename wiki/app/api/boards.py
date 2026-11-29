@@ -1,4 +1,10 @@
-"""Smart Boards (nur Wiki-Oberfläche): Thema + Modell eingeben, Ida befüllt das Board, „Neu laden“ aktualisiert es."""
+"""Smart Boards: Thema + Modell eingeben, Ida befüllt das Board, „Neu laden“ aktualisiert es.
+
+Bedienen dürfen die Wiki-Oberfläche und IDA-Agents (board_*-Tools); externe MCP-Clients nicht.
+Board-Chat (/boards/<id>/chat): ein dauerhafter Chat mit Ida in IDA, der das Board in seinem aktuellen Stand kennt –
+das Wiki reicht nur durch (IDA legt ihn über POST /api/v1/kontext/board/<id> an und holt das Board bei jeder Antwort frisch).
+"""
+import json
 import mimetypes
 import re
 import shutil
@@ -7,7 +13,7 @@ from urllib.parse import quote
 
 import httpx
 from fastapi import APIRouter, Depends, File, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
@@ -34,9 +40,14 @@ class BoardPatch(BaseModel):
     model: str | None = Field(None, max_length=80)
 
 
+class ChatIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=20_000)
+    model: str | None = Field(None, max_length=80)
+
+
 def _user(c: Caller) -> None:
-    if c.kind != "user":
-        raise Forbidden("Nur für die Wiki-Oberfläche verfügbar.")
+    if c.kind not in ("user", "ida"):
+        raise Forbidden("Nur für die Wiki-Oberfläche und Ida verfügbar.")
 
 
 def _dir(board_id: str) -> Path:
@@ -213,3 +224,105 @@ async def remove_file(board_id: str, name: str, c: Caller = Depends(caller)):
     _user(c)
     _file(board_id, name).unlink()
     return {"files": _files(board_id)}
+
+
+# ---------------- Board-Chat: dauerhafter Chat mit Ida, der das Board kennt (läuft in IDA, das Wiki reicht durch) ----------------
+
+def _ida() -> str:
+    base = get_settings().ida_chat_url.rstrip("/")
+    if not base:
+        raise Invalid("Die Verbindung zu Ida (IDA_CHAT_URL) ist nicht eingerichtet.")
+    return base
+
+
+async def _board_chat(board_id: str) -> dict:
+    async with session_scope() as db:
+        b = await db.get(Board, board_id)
+        if not b:
+            raise NotFound("Board nicht gefunden")
+        title = b.title
+    try:
+        async with httpx.AsyncClient(base_url=_ida(), timeout=15) as cl:
+            r = await cl.post(f"/api/v1/kontext/board/{board_id}", json={"title": title})
+        r.raise_for_status()
+        return r.json()
+    except (httpx.HTTPError, ValueError) as e:
+        raise Invalid("Ida ist gerade nicht erreichbar") from e
+
+
+def _msg(m: dict) -> dict | None:
+    if m.get("role") == "system":
+        return {"role": "system", "text": m.get("text") or "", "at": m.get("at")}
+    if m.get("role") not in ("user", "assistant"):
+        return None
+    parts = m.get("parts") or []
+    tools = [p.get("name") for p in parts if isinstance(p, dict) and p.get("t") == "tool" and p.get("name")]
+    return {"id": m.get("id"), "role": m["role"], "text": m.get("text") or "", "tools": tools[:20], "at": m.get("at"),
+            "voice": bool((m.get("meta") or {}).get("voice"))}
+
+
+@router.get("/{board_id}/chat")
+async def chat_get(board_id: str, c: Caller = Depends(caller)):
+    """Chat zum Board (beim ersten Mal in IDA angelegt) mit Verlauf, Modell und Links zu IDA (öffnen, live sprechen)."""
+    _user(c)
+    info = await _board_chat(board_id)
+    try:
+        async with httpx.AsyncClient(base_url=_ida(), timeout=15) as cl:
+            r = await cl.get(f"/api/v1/chats/{info['chat_id']}")
+        r.raise_for_status()
+        chat = r.json()
+    except (httpx.HTTPError, ValueError) as e:
+        raise Invalid("Ida ist gerade nicht erreichbar") from e
+    msgs = [x for x in (_msg(m) for m in chat.get("messages") or []) if x]
+    return {"chat_id": info["chat_id"], "model": chat.get("model") or info.get("model"), "running": bool(chat.get("running")),
+            "url": info.get("url"), "live_url": info.get("live_url"), "messages": msgs[-200:]}
+
+
+def _relay(method: str, path: str, body: dict | None = None) -> StreamingResponse:
+    """NDJSON von IDA 1:1 durchreichen (Antwort wird geschrieben, Werkzeuge, fertig)."""
+    async def lines():
+        try:
+            async with httpx.AsyncClient(base_url=_ida(), timeout=httpx.Timeout(connect=10, read=900, write=60, pool=10)) as cl:
+                async with cl.stream(method, path, json=body) as r:
+                    if r.status_code >= 400:
+                        detail = (await r.aread()).decode("utf-8", "replace")
+                        try:
+                            detail = json.loads(detail).get("detail") or detail
+                        except (ValueError, AttributeError):
+                            pass
+                        yield (json.dumps({"done": {"ok": False, "error": str(detail)[:400]}}, ensure_ascii=False) + "\n").encode()
+                        return
+                    async for chunk in r.aiter_raw():
+                        yield chunk
+        except httpx.HTTPError:
+            yield b'{"done": {"ok": false, "error": "Ida ist gerade nicht erreichbar"}}\n'
+
+    return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"cache-control": "no-cache", "x-accel-buffering": "no"})
+
+
+@router.post("/{board_id}/chat")
+async def chat_send(board_id: str, body: ChatIn, c: Caller = Depends(caller)):
+    """Nachricht an Ida im Board-Chat; die Antwort kommt als NDJSON wie in IDA. model wechselt das Modell des Chats."""
+    _user(c)
+    info = await _board_chat(board_id)
+    return _relay("POST", "/api/v1/chat", {"chat_id": info["chat_id"], "text": body.text.strip(), "model": body.model or None})
+
+
+@router.get("/{board_id}/chat/live")
+async def chat_live(board_id: str, after: int = 0, c: Caller = Depends(caller)):
+    """Einer laufenden Antwort wieder folgen (Seite neu geöffnet, Handy war im Standby)."""
+    _user(c)
+    info = await _board_chat(board_id)
+    return _relay("GET", f"/api/v1/chats/{info['chat_id']}/live?after={max(0, after)}")
+
+
+@router.post("/{board_id}/chat/stop")
+async def chat_stop(board_id: str, c: Caller = Depends(caller)):
+    _user(c)
+    info = await _board_chat(board_id)
+    try:
+        async with httpx.AsyncClient(base_url=_ida(), timeout=10) as cl:
+            r = await cl.post(f"/api/v1/chats/{info['chat_id']}/stop")
+        return r.json()
+    except (httpx.HTTPError, ValueError) as e:
+        raise Invalid("Ida ist gerade nicht erreichbar") from e

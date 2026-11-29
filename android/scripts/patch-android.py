@@ -19,11 +19,20 @@ def fail(msg):
 # ---- Manifest: Rechte, Dienst für FCM, Start-Einrichtung ----
 mf = APP / "src/main/AndroidManifest.xml"
 m = mf.read_text()
-for perm in ("RECORD_AUDIO", "MODIFY_AUDIO_SETTINGS", "CAMERA", "POST_NOTIFICATIONS", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_MEDIA_VISUAL_USER_SELECTED"):
+# CALL_PHONE: Telefon-Anruf direkt (sonst nur die Telefon-App mit Nummer); READ_CONTACTS: WhatsApp-Anruf über den Kontakt-Eintrag „Sprachanruf“
+# (Calls.kt). Ohne Eintrag hier fragt Android nie nach – der WhatsApp-Anruf blieb dann ohne jede Reaktion.
+for perm in ("RECORD_AUDIO", "MODIFY_AUDIO_SETTINGS", "CAMERA", "POST_NOTIFICATIONS", "READ_MEDIA_IMAGES", "READ_MEDIA_VIDEO", "READ_MEDIA_VISUAL_USER_SELECTED",
+             "CALL_PHONE", "READ_CONTACTS"):
     if f'android.permission.{perm}"' not in m:
         m = m.replace("<application", f'<uses-permission android:name="android.permission.{perm}" />\n    <application', 1)
 if "READ_EXTERNAL_STORAGE" not in m:   # Fotos für das Plus-Menü: ab Android 13 gelten die READ_MEDIA_*-Rechte, davor dieses
     m = m.replace("<application", '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n    <application', 1)
+if "<queries>" not in m:   # Android 11+: WhatsApp muss für die App sichtbar sein (Anruf über Calls.kt, Links „In App öffnen“)
+    m = m.replace("<application", '''<queries>
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+    </queries>
+    <application''', 1)
 if "PushService" not in m:
     if "</application>" not in m:
         fail("kein </application> im Manifest")

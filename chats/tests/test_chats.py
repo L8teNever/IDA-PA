@@ -42,6 +42,24 @@ def test_senden_und_antworten(client, fake):
     assert client.post(f"{API}/chats/1/send", json={"text": "   "}).status_code == 400
 
 
+def test_von_agent_gesendet_wird_markiert(client, fake, monkeypatch):
+    """Routine/Ida schickt mit „by“: beim Empfänger normal (gleicher Beeper-Aufruf), in der App „Gesendet von …“."""
+    from datetime import datetime
+    from app import store
+    sent = datetime.fromisoformat("2026-11-12T10:37:30+00:00").timestamp()   # Beepers Zeitstempel der Nachricht „Hi“: 10:38:00
+    monkeypatch.setattr(store.time, "time", lambda: sent)
+    assert client.post(f"{API}/chats/1/send", json={"text": "Hi", "by": "Lena"}).json()["ok"]
+    assert fake.last("send_message") == {"chatID": "1", "text": "Hi"}   # nichts vom Agenten im Text
+    store.note_agent_send("1", "Hi", "Ida")   # zweiter gleicher Text, der nie ankam: darf die erste Zuordnung nicht stören
+    monkeypatch.undo()
+    items = {m["id"]: m for m in client.get(f"{API}/chats/1/messages").json()["items"]}
+    assert items["8"]["by"] == "Lena" and "by" not in items["9"]   # nur die eigene Nachricht mit gleichem Text
+    items = {m["id"]: m for m in client.get(f"{API}/chats/1/messages").json()["items"]}
+    assert items["8"]["by"] == "Lena"   # einmal zugeordnet: über die echte ID
+    store.note_agent_send("2", "Hi", "Ida")   # anderer Chat, weit weg von der Zeit: keine Markierung
+    assert "by" not in {m["id"]: m for m in client.get(f"{API}/chats/2/messages").json()["items"]}.get("8", {})
+
+
 def test_bild_und_sprachnachricht(client, fake):
     r = client.get(f"{API}/image", params={"src": "mxc://x/img"})
     assert r.status_code == 200 and r.headers["content-type"] == "image/png" and r.content[:4] == b"\x89PNG"

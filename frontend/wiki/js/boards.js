@@ -4,6 +4,7 @@
 import * as api from "./api.js";
 import { esc, renderMarkdown } from "./markdown.js";
 import { openModal } from "./sheets.js";
+import { closeBoardChat, openBoardChat } from "./boardchat.js";
 
 const bs = { list: [], cache: new Map(), loading: false, current: null, sel: localStorage.getItem("wiki.board") || "", models: null, connected: true, timer: 0 };
 
@@ -116,6 +117,7 @@ export async function mountBoards(root) {
 // Board wählen: ein schon geladenes Board erscheint sofort und wird im Hintergrund aufgefrischt;
 // ein noch nicht geladenes zeigt gleich eine Ladeanimation.
 async function select(root, id) {
+  if (id !== bs.sel) closeBoardChat();
   bs.sel = id;
   localStorage.setItem("wiki.board", id);
   const cached = id ? bs.cache.get(id) : null;
@@ -229,6 +231,7 @@ function view(b) {
       <div class="board-title"><h3>${esc(b.title)}</h3>
         <small>${esc(modelName(b.model))} · aktualisiert ${esc(ago(b.last_run_at))}${running ? " · läuft …" : ""}</small></div>
       <div class="board-actions">
+        <button type="button" class="btn-tonal sm" data-board-chat title="Mit Ida über dieses Board schreiben"><span class="ms">forum</span> Chat</button>
         <button type="button" class="icon-btn" data-board-edit title="Thema oder Modell ändern"><span class="ms">edit</span></button>
         <button type="button" class="icon-btn" data-board-del title="Board löschen"><span class="ms">delete</span></button>
       </div>
@@ -344,8 +347,22 @@ async function onClick(e, root) {
     } catch (err) {
       alert(err.message);
     }
-  } else if (e.target.closest("[data-board-edit]")) openForm(root, b);
+  } else if (e.target.closest("[data-board-chat]")) openChat(root, b);
+  else if (e.target.closest("[data-board-edit]")) openForm(root, b);
   else if (e.target.closest("[data-board-del]")) remove(root, b);
+}
+
+// Chat mit Ida zum Board (Seitenleiste rechts, am Handy ganzer Bildschirm)
+async function openChat(root, b) {
+  if (!bs.models) {
+    try { bs.models = await api.get("/api/v1/boards/models"); } catch { bs.models = { models: [], model_names: {} }; }
+  }
+  openBoardChat(b, {
+    models: bs.models,
+    modelName,
+    // Ida hat im Chat Werkzeuge benutzt (z. B. board_aendern / board_aktualisieren): Board neu holen
+    onAnswer: () => { if (bs.sel === b.id) select(root, b.id); },
+  });
 }
 
 // Board löschen (aus der Kopfzeile oder direkt aus der Liste); bleibt bei einem Fehler stehen
@@ -358,6 +375,7 @@ async function remove(root, b) {
   }
   bs.list = bs.list.filter((x) => x.id !== b.id);
   bs.cache.delete(b.id);
+  closeBoardChat();
   if (bs.sel === b.id) await select(root, bs.list[0]?.id || "");
   else drawList(root);
 }

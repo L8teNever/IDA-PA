@@ -137,6 +137,25 @@ def _file_entry(f: dict) -> dict | None:
             "duration": 0, "w": None, "h": None, "transcript": "", "sticker": False, "gif": mime == "image/gif", "poster": ""}
 
 
+REF_KEYS = ("chat", "ansicht", "nachricht", "name", "von", "app", "zeit", "text", "titel", "anhang", "geloescht")
+
+
+def chat_refs(parts) -> list[dict]:
+    """Nachrichten, auf die Ida mit chats_zeigen verweist (aus den Werkzeug-Teilen ihrer Antwort) – die Seite zeichnet sie als Zitat-Karten,
+    Antippen springt zur Nachricht. Nur die bekannten Felder, gekürzt."""
+    out = []
+    for p in parts if isinstance(parts, list) else []:
+        if not isinstance(p, dict) or not str(p.get("name") or "").endswith("chats_zeigen") or p.get("error") or not p.get("out"):
+            continue
+        try:
+            r = json.loads(p["out"]).get("verweis")
+        except (ValueError, TypeError, AttributeError):
+            continue
+        if isinstance(r, dict) and r.get("chat") and r.get("nachricht"):
+            out.append({k: (str(r[k])[:600] if isinstance(r[k], str) else bool(r[k])) for k in REF_KEYS if r.get(k) not in (None, "")})
+    return out[:10]
+
+
 def _msg(mid: str, at: str, text: str, mine: bool, sender: str, **extra) -> dict:
     """Gleiche Form wie api.message(), damit die Seite Ida-Nachrichten wie alle anderen zeichnet."""
     return {"id": mid, "at": at, "mine": mine, "sender": sender, "sender_id": "" if mine else IDA, "type": "TEXT", "text": text,
@@ -174,7 +193,8 @@ async def history() -> tuple[list[dict], bool]:
         raw_files = ((m.get("meta") or {}).get("files") or []) if isinstance(m.get("meta"), dict) else []
         files = [x for f in raw_files if isinstance(f, dict) and (x := _file_entry(f))]
         raw_text = (m.get("text") or "").strip()
-        if not raw_text and not files:
+        refs = [] if mine else chat_refs(m.get("parts"))
+        if not raw_text and not files and not refs:
             continue
         if mine:
             text = _clean_user_text(raw_text)
@@ -186,7 +206,8 @@ async def history() -> tuple[list[dict], bool]:
             text, opts = _extract_options(plain(raw_text))
             kind = last_kind
         out.append(_msg(f"c{m['id']}", _z(m.get("at")), text, mine, "" if mine else name,
-                        ida_kind=kind, files=files, type="MEDIA" if files else "TEXT", **({"options": opts} if opts else {})))
+                        ida_kind=kind, files=files, type="MEDIA" if files else "TEXT", **({"options": opts} if opts else {}),
+                        **({"refs": refs} if refs else {})))
     return out, bool(d.get("running"))
 
 

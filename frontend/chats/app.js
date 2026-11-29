@@ -188,6 +188,8 @@ function route() {
 }
 function routeNow() {
   let id = readUrl();
+  const want = id && new URLSearchParams(location.search).get("m");   // …/chat/<id>?m=<Nachricht>: dorthin springen (einmal)
+  if (want) { history.replaceState(history.state, "", location.pathname); setTimeout(() => gotoMsg(id, want), 0); }
   const g = id && grpOf(id); if (g && g.id !== id) { history.replaceState(history.state, "", urlFor(g.id)); id = g.id; }
   document.body.classList.toggle("reading", !!id);
   if (id === S.id) return drawList();
@@ -1445,6 +1447,38 @@ async function openHit(m, el) {
   else { closeSrch(); if ($("#info")) closeInfo(); }
   setTimeout(() => { const b = find(); if (!b) return; b.scrollIntoView({ block: "center" }); b.classList.add("flash"); setTimeout(() => b.classList.remove("flash"), 1600); }, 260);
 }
+// Nachricht, auf die Ida verweist (chats_zeigen): Zitat-Karte im Ida-Chat, Antippen springt dorthin. Gleiche Felder wie in der IDA-App.
+let NET_OF_NAME = null;   // „Snapchat“ → snapchat (erst beim ersten Zeichnen: NET_NAME steht weiter unten)
+function refHtml(r) {
+  const who = r.von === "Simon" ? "Du" : clean(r.von || r.name || ""), where = r.name && r.name !== r.von ? clean(r.name) : "";
+  const icon = { Bild: "image", Video: "movie", "Sprachnachricht/Audio": "mic", Datei: "description", Sticker: "sticky_note_2", GIF: "gif_box" }[r.anhang] || "";
+  NET_OF_NAME ||= Object.fromEntries(Object.entries(NET_NAME).map(([k, v]) => [v, k]));
+  const body = r.geloescht ? "<i>Nachricht gelöscht</i>" : `${icon ? `<span class="ms">${icon}</span>` : ""}${esc(r.text || r.anhang || "")}`;
+  return `<button type="button" class="iref" data-a="iref" data-chat="${esc(r.chat)}" data-m="${esc(r.nachricht)}" data-net="${esc(NET_OF_NAME[r.app] || "")}" title="Zur Nachricht springen">
+    ${r.titel ? `<span class="iref-title">${esc(r.titel)}</span>` : ""}<span class="iref-head"><b>${esc(who)}</b>${where ? `<span class="iref-where">${esc(where)}</span>` : ""}${r.app ? `<span class="iref-app">${esc(r.app)}</span>` : ""}<small>${esc(r.zeit || "")}</small></span>
+    <span class="iref-text">${body}</span></button>`;
+}
+// Zu einer Nachricht springen, auch in einem anderen Chat (Karte von Ida, Link …/chat/<id>?m=<Nachricht>): Chat öffnen, Verlauf nachladen, bis sie da ist.
+async function gotoMsg(chat, mid) {
+  if (!chat || !mid) return;
+  const g = grpOf(chat), view = g?.id || chat, wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  if (S.id !== view) go(view);
+  for (let i = 0; i < 100 && (S.id !== view || !S.msgs.length); i++) await wait(100);   // bis die erste Seite da ist
+  if (S.id !== view) return;
+  const key = cur()?.merged && !String(mid).includes("~") ? `${chat}~${mid}` : mid;
+  const have = () => S.msgs.some((x) => x.id === key);
+  if (!have() && S.more) toast("Suche die Nachricht im Verlauf …");
+  let n = 0, still = 0;
+  while (!have() && S.more && S.id === view && n++ < 200 && still < 6) {
+    while (olderBusy) await wait(80);
+    const before = S.oldest;
+    await loadMsgs({ older: true });
+    still = S.oldest === before ? still + 1 : 0;
+  }
+  if (S.id !== view) return;
+  if (!have()) return toast(S.more ? "Die Nachricht liegt zu weit zurück" : "Die Nachricht ist im Verlauf nicht mehr da");
+  setTimeout(() => { const b = document.getElementById(`m-${key}`); if (!b) return; b.scrollIntoView({ block: "center" }); b.classList.add("flash"); setTimeout(() => b.classList.remove("flash"), 1600); }, 260);
+}
 function rowMenu(c) {
   closeMenu();
   const on = PINS.some((p) => p.id === c.id), own = ownChat(c.id), ida = isIda(c.id), d = document.createElement("div");
@@ -1940,7 +1974,12 @@ function callWa(num, again = false) {
   if (r === "ok") return toast("WhatsApp ruft an …");
   if (r === "ask" && !again) {   // erst Kontakte erlauben: die Antwort kommt nicht als Ereignis, also kurz nachfragen und dann anrufen
     toast("Erlaube den Zugriff auf Kontakte, dann ruft WhatsApp an");
-    let n = 0; const t = setInterval(() => { if (++n > 40) return clearInterval(t); if (NATIVE.contactsState?.() === "yes") { clearInterval(t); callWa(num, true); } }, 750);
+    // Kommt das Recht nicht (abgelehnt, „nicht mehr fragen“, ältere App ohne das Recht im Manifest – dann fragt Android gar nicht):
+    // nach 12 s wenigstens den WhatsApp-Chat öffnen, statt still aufzugeben
+    let n = 0; const t = setInterval(() => {
+      if (NATIVE.contactsState?.() === "yes") { clearInterval(t); return callWa(num, true); }
+      if (++n >= 16) { clearInterval(t); toast("Ohne Zugriff auf Kontakte geht kein direkter WhatsApp-Anruf – Chat geöffnet"); chat(); }
+    }, 750);
     return;
   }
   toast(r === "nocontact" ? "Für einen direkten WhatsApp-Anruf muss die Nummer in deinen Kontakten stehen – Chat geöffnet" : r === "nowa" ? "WhatsApp ließ sich nicht starten – Chat geöffnet" : "WhatsApp-Chat geöffnet – dort auf Anrufen tippen");
@@ -2077,7 +2116,7 @@ async function loadMsgs({ first = false, quiet = false, older = false } = {}) {
     const keep = new Map(S.msgs.map((m) => [m.id, m]));
     for (const m of d.items) keep.set(m.id, m);
     for (const m of OUTBOX) if (m.chatId === S.id && !m.cancelled) keep.set(m.id, m);   // nach Chatwechsel wieder da
-    const sig = (l) => l.map((m) => `${m.id}|${m.text}|${m.edited ? 1 : 0}${m.edit_failed ? 1 : 0}${(m.prev || []).length}|${(m.read_by || []).length}|${(m.reactions || []).map((r) => r.key + r.n).join()}|${m.deleted}${m.was ? 1 : 0}|${m.pending ? 1 : 0}|${(m.options || []).join(",")}`).join(";");
+    const sig = (l) => l.map((m) => `${m.id}|${m.text}|${m.edited ? 1 : 0}${m.edit_failed ? 1 : 0}${(m.prev || []).length}|${(m.read_by || []).length}|${(m.reactions || []).map((r) => r.key + r.n).join()}|${m.deleted}${m.was ? 1 : 0}|${m.pending ? 1 : 0}|${(m.options || []).join(",")}|${(m.refs || []).length}`).join(";");
     const before = refit ? "" : sig(S.msgs);   // Speicher passte nicht: auf jeden Fall neu zeichnen
     const landed = (m) => m.pendingFile ? m.sentAt && d.items.some((x) => x.mine && x.files.length && Date.parse(x.at) >= Date.parse(m.at) - 10000)
       : m.pendingFwd ? d.items.some((x) => x.mine && x.ida_kind === "forward" && Date.parse(x.at) >= Date.parse(m.at) - 15000)
@@ -2405,20 +2444,23 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   const links = m.deleted ? "" : story ? storyHtml(m, story) : prof ? profileHtml(m, prof) : igOn ? igHtml(m, ig, igFile) : share ? lpHtml(prev.find((l) => lk(l.url) === lk(sole)) || { url: sole }, share) : prev.map((l) => lpHtml(l)).join("");
   const ikind = isIda(S.id) ? (m.ida_kind || (m.notice ? "notice" : "chat")) : "";
   const itag = ikind === "notice" ? `<span class="ikind-tag"><span class="ms">notifications</span>${esc(m.sender && m.sender !== "Ida" ? `Mitteilung · ${clean(m.sender)}` : "Mitteilung von Ida")}</span>`
-    : ikind === "forward" ? `<span class="ikind-tag"><span class="ms">forward</span>${m.mine ? "Weitergeleitet an Ida" : "Antwort zur Weiterleitung"}</span>` : "";
+    : ikind === "forward" ? `<span class="ikind-tag"><span class="ms">forward</span>${m.mine ? "Weitergeleitet an Ida" : "Antwort zur Weiterleitung"}</span>`
+    // von einer Routine oder Ida gesendet: der Empfänger sieht eine ganz normale Nachricht, hier steht dabei, wer sie geschickt hat
+    : m.mine && m.by && !m.deleted ? `<span class="ikind-tag"><span class="ms">smart_toy</span>Gesendet von ${esc(m.by)}</span>` : "";
   const fwdLoad = m.pendingFwd ? `<div class="fwd-wait"><span class="ms spin">progress_activity</span>Wird an Ida geschickt …</div>` : "";
+  const refs = !m.mine && m.refs?.length ? m.refs.map(refHtml).join("") : "";
   const opts = !m.mine && m.options?.length ? `<div class="ida-opts">${m.options.map((o) => `<button type="button" class="ida-opt" data-a="ida-opt" data-opt="${esc(o)}">${esc(o)}</button>`).join("")}</div>` : "";
   const group = "";
   const name = head && cur()?.type === "group" && !m.mine && clean(m.sender) ? `<div class="gname" style="color:${whoColor(m.sender_id || m.sender)}">${esc(clean(m.sender))}</div>` : "";
   const quote = "";
-  const more = opts;
+  const more = refs + opts;
   const rx = m.reactions?.length ? `<div class="rx">${m.reactions.map((r) => `<span class="${r.mine ? "mine" : ""}" data-a="rx" data-id="${esc(m.id)}" data-k="${esc(r.key)}">${esc(r.key)}${r.n > 1 ? ` ${r.n}` : ""}</span>`).join("")}</div>` : "";
   const tools = m.pending || m.deleted || (m.story && !storyLive(m)) ? "" : `<button class="rep" data-a="reply" data-id="${esc(m.id)}" aria-label="Antworten" title="Antworten"><span class="ms">reply</span></button>`;
   const face = cur()?.type === "group" && !m.mine ? (tail ? avatar(clean(m.sender), cid(m), m.sender_id) : '<span class="av gap"></span>') : "";
   const prog = m.pendingFile ? `<div class="prog"><i style="width:${Math.round((m.progress || 0) * 100)}%"></i></div>` : "";
   const mc = cur()?.merged, net = mc ? netKey((mc.find((x) => x.id === (m.chat || target())) || {}).network) : null;
   const rh = m.reply_to && !m.deleted && rmode !== "cont";
-  return `${name}${rh ? replyHead(m, net, rmode === "adj" || rmode === "adjx" ? rmode : "") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}${dupBadge(m)}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""} ${holdB(m, true)}"${m.abort ? ` style="--hd:-${holdT(m)}ms"` : ""}>${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, (visual && !split) || stkOnly(m))}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${editFail(m)}${seenBtn(m)}${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? fmtTime.format(new Date(m.at)) : ""}</span></div>`;
+  return `${name}${rh ? replyHead(m, net, rmode === "adj" || rmode === "adjx" ? rmode : "") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}${dupBadge(m)}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""} ${holdB(m, true)}"${m.abort ? ` style="--hd:-${holdT(m)}ms"` : ""}>${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${m.mine && m.by && !m.deleted ? "agent" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, (visual && !split) || stkOnly(m))}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${editFail(m)}${seenBtn(m)}${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? fmtTime.format(new Date(m.at)) : ""}</span></div>`;
 }
 const NETS = [["ida", "ida"], ["untis", "untis"], ["snapchat", "snapchat"], ["instagram", "instagram"], ["whatsapp", "whatsapp"], ["signal", "signal"], ["telegram", "telegram"], ["discord", "discord"],
   ["messenger", "messenger"], ["facebook", "messenger"], ["gmessages", "gmessages"], ["google messages", "gmessages"], ["googlechat", "googlechat"], ["google chat", "googlechat"],
@@ -2542,6 +2584,7 @@ $("#conv").addEventListener("click", (e) => {
   if (a.dataset.a === "openapp") return openApp(a.dataset.chat || null);
   if (a.dataset.a === "reply") return setReply(S.msgs.find((m) => m.id === a.dataset.id));
   if (a.dataset.a === "undo") return OUTBOX.find((m) => m.id === a.dataset.id)?.abort?.();
+  if (a.dataset.a === "iref") return gotoMsg(a.dataset.chat, a.dataset.m);
   if (a.dataset.a === "ida-opt") {
     const m = bubbleMsg(a); if (m) m.options = [];
     return send(a.dataset.opt);

@@ -6,6 +6,7 @@
 
 import * as api from "./api.js";
 import { mountBoards, renderBoardList, renderBoardsStage } from "./boards.js";
+import { closeBoardChat } from "./boardchat.js";
 import { getAllPages, getMeta, getPage, putPages } from "./db.js";
 import { mountGraph } from "./graph.js";
 import { buildPageIndex, esc, formatBytes, renderMarkdown, renderUnifiedDiff, toggleCheckboxAtLine } from "./markdown.js";
@@ -653,6 +654,7 @@ export async function startWikiApp(rootEl) {
   }
 
   async function bindStageHydration() {
+    if (state.view !== "boards") closeBoardChat(); // Board-Chat gehört zur Board-Ansicht
     if (state.view === "page" && state.currentPage) {
       if (state.editing) {
         bindLiveEditor();

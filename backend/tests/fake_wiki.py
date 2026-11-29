@@ -58,6 +58,23 @@ class FakeWiki:
                 if p == "/pages/patch" and self.command == "POST":
                     b = body or {}
                     return self._json({"page": {"id": "pg1", "path": b.get("ref"), "title": "Seite", "revision": 2}})
+                if p == "/boards" and self.command == "GET":
+                    return self._json({"boards": [{"id": "b1", "title": "Projektarbeit", "status": "idle", "last_run_at": None, "preview": "Stand"}]})
+                if p == "/boards" and self.command == "POST":
+                    b = body or {}
+                    return self._json({"id": "b2", "title": b.get("title") or b.get("prompt", "")[:60], "status": "running"})
+                if p.startswith("/boards/b1"):
+                    if p.endswith("/refresh"):
+                        return self._json({"ok": True, "started": True})
+                    if self.command == "DELETE":
+                        return self._json({"ok": True})
+                    b = {"id": "b1", "title": "Projektarbeit", "prompt": "Alles zur PA", "model": None, "status": "idle", "last_run_at": None,
+                         "content": "## Fristen {rot}\n- [ ] **Themenblatt** bis 12.12.", "files": [{"name": "plan.pdf"}]}
+                    if self.command == "PATCH":
+                        b.update({k: v for k, v in {"title": (body or {}).get("title"), "content": (body or {}).get("content")}.items() if v})
+                    return self._json(b)
+                if p.startswith("/boards/"):
+                    return self._json({"detail": "Board nicht gefunden"}, 404)
                 if p == "/memory/context":
                     return self._json({"text": "### Über mich\nFake-Kontext aus dem Wiki.", "core_count": 1, "matched_count": 0})
                 if p == "/internal/proposals" and self.command == "POST":

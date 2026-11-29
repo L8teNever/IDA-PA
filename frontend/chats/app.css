@@ -1150,12 +1150,29 @@ body.setts .ldock { display: none; }
 .b.me[data-ikind="forward"] .ikind-tag { background: rgba(56, 30, 114, .14); color: #381e72; }
 .b:not(.me)[data-ikind="forward"] { background: color-mix(in srgb, #d0bcff 18%, var(--surface-high)); border-left: 3px solid #d0bcff; }
 .b:not(.me)[data-ikind="forward"] .ikind-tag { background: rgba(208, 188, 255, .18); color: #d0bcff; }
+/* Von einem Agenten gesendet (Routine, Ida): eigene Blase mit „Gesendet von …“ – beim Empfänger kommt die Nachricht ganz normal an */
+.b.me.agent { background: color-mix(in srgb, #6dd58c 22%, var(--surface-high)); color: var(--on-surface, inherit); border-right: 3px solid #6dd58c; }
+.b.me.agent .ikind-tag { background: rgba(109, 213, 140, .18); color: #6dd58c; }
 /* Ladezustand beim Weiterleiten an Ida */
 .b.pfwd { opacity: .88; }
 .b .fwd-wait { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 12px; font-weight: 500; opacity: .85; }
 .b .fwd-wait .ms { font-size: 16px; animation: spin .8s linear infinite; }
 
 /* Schnell-Antwortknöpfe unter Idas Nachrichten (z. B. Termin eintragen) */
+/* Nachricht, auf die Ida verweist: Zitat-Karte mit Streifen in der Farbe der App (--nc aus [data-net]) */
+.iref { display: block; width: 100%; text-align: left; font: inherit; color: inherit; margin-top: 8px; padding: 8px 11px 9px 13px; border-radius: 12px;
+  border: 1px solid rgba(255,255,255,.08); background: color-mix(in srgb, var(--nc, var(--accent)) 8%, rgba(255,255,255,.04));
+  box-shadow: inset 3px 0 0 var(--nc, var(--accent)); cursor: pointer; }
+.iref:active { transform: scale(.99); }
+.iref-title { display: block; font-size: 10.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; opacity: .6; margin-bottom: 2px; }
+.iref-head { display: flex; align-items: center; gap: 6px; font-size: 12.5px; min-width: 0; }
+.iref-head b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.iref-where { opacity: .6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.iref-app { flex: none; font-size: 10.5px; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--nc, var(--accent)) 24%, transparent); }
+.iref-head small { margin-left: auto; flex: none; opacity: .55; font-size: 11px; }
+.iref-text { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; margin-top: 3px; font-size: 13.5px; line-height: 1.38; white-space: pre-wrap; overflow-wrap: anywhere; }
+.iref-text .ms { font-size: 15px; vertical-align: -3px; margin-right: 4px; opacity: .7; }
+body.light .iref { border-color: rgba(0,0,0,.08); background: color-mix(in srgb, var(--nc, var(--accent)) 10%, rgba(0,0,0,.03)); }
 .ida-opts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,.1); }
 .ida-opt { border: 1px solid rgba(168, 199, 250, .45); background: rgba(168, 199, 250, .14); color: var(--on-surface); font: inherit; font-size: 13px; font-weight: 600;
   padding: 6px 12px; border-radius: 16px; cursor: pointer; transition: background-color .15s, transform .12s; }

@@ -832,6 +832,10 @@ def shape_messages(d: dict, chat_id: str = "") -> dict:
     if chat_id:
         items = keep_deleted(chat_id, items)
         try:
+            store.mark_agent_sent(chat_id, items)   # von Routinen/Ida gesendet: die Seite zeigt „Gesendet von …“
+        except Exception as e:  # noqa: BLE001 – darf das Laden nie verhindern
+            log.warning("Agent-Markierung nicht lesbar: %s", e)
+        try:
             from . import stats
             stats.record_messages(chat_id, items)
         except Exception as e:  # noqa: BLE001 – Statistik-Speicher darf das Laden nie verhindern
@@ -1484,6 +1488,7 @@ class Send(BaseModel):
     text: str = Field(min_length=1, max_length=8000)
     reply_to: str | None = None
     mentions: list[Mention] = Field(default_factory=list, max_length=50)   # beim Tippen per @ ausgewählt
+    by: str = Field("", max_length=60)   # Name des Agenten (Routine, Ida): beim Empfänger normal, in der App „Gesendet von …“
 
 
 def with_mentions(text: str, mentions: list[Mention]) -> str:
@@ -1508,6 +1513,8 @@ async def send(chat_id: str, body: Send):
         await igstories.reply(chat_id, body.reply_to or "", text)
         stats.on_chat_activity(chat_id)
         return {"ok": True, "info": "Story-Antwort"}
+    if body.by.strip():
+        store.note_agent_send(chat_id, text, body.by)
     rich = with_mentions(text, body.mentions) if body.mentions else text
     if rich != text:   # mit Erwähnung: über die REST-API (nimmt Markdown an)
         check_ids(chat_id)
