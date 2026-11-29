@@ -165,6 +165,35 @@ def test_sprachnachricht_nicht_umgewandelt_wird_nicht_gesendet(client, fake, mon
     assert r.status_code == 200 and att["type"] == "voice-note" and att["mimeType"] == "audio/ogg; codecs=opus"
 
 
+def test_upload_abgelehnt_steht_im_log(client, fake, monkeypatch, caplog):
+    """Lehnt Beeper (bzw. der Proxy davor) die Datei ab – z. B. 413 bei zu großem Body –, sieht man es in der App und im Log."""
+    import httpx
+    from app import api
+
+    def antwort(req):
+        if req.url.path == "/v1/assets/upload":
+            return httpx.Response(413, text="Maximum request body size 1048576 exceeded, actual body size 1097728")
+        return httpx.Response(200, json={"pendingMessageID": "p7"})
+    monkeypatch.setattr(api, "_rest", httpx.AsyncClient(transport=httpx.MockTransport(antwort)))
+    with caplog.at_level("WARNING", logger="ida.chats"):
+        r = client.post(f"{API}/chats/1/upload", files={"file": ("foto.jpg", b"\xff\xd8\xff" * 1000, "image/jpeg")}, data={"text": "geheim"})
+    assert r.status_code == 502 and "Maximum request body size" in r.json()["detail"]
+    zeile = next(x.getMessage() for x in caplog.records if "nicht gesendet" in x.getMessage())
+    assert "HTTP 413" in zeile and "image an 1 (image/jpeg, 3000 Bytes)" in zeile
+    assert "geheim" not in zeile and "foto.jpg" not in zeile   # weder Text noch Dateiname im Log
+
+    def senden_kaputt(req):
+        if req.url.path == "/v1/assets/upload":
+            return httpx.Response(200, json={"uploadID": "up1"})
+        return httpx.Response(500, json={"message": "kaputt"})
+    monkeypatch.setattr(api, "_rest", httpx.AsyncClient(transport=httpx.MockTransport(senden_kaputt)))
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="ida.chats"):
+        r = client.post(f"{API}/chats/1/upload", files={"file": ("a.pdf", b"%PDF", "application/pdf")})
+    assert r.status_code == 502
+    assert any("hochgeladen, aber nicht verschickt" in x.getMessage() and "kaputt" in x.getMessage() for x in caplog.records)
+
+
 def test_to_ogg_mit_echtem_ffmpeg(caplog):
     import asyncio
     import shutil

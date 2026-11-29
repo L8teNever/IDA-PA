@@ -353,3 +353,27 @@ def test_history_sync_pages_overlap_and_stale_cursor():
     calls.clear()
     got, last = run({"5", "4"}, False, "alt")
     assert calls == ["", "alt", "c1", "c2"] and got == ["5", "4", "3", "2", "1"] and last[0] is True
+
+
+def test_veralteter_rust_build_wird_erkannt(tmp_path, monkeypatch, caplog):
+    """Ein Build in rust/target, der älter als der Rust-Code ist, darf nicht still mit alter Logik rechnen."""
+    import os
+    from app import stats_rs
+
+    (tmp_path / "src").mkdir()
+    src = tmp_path / "src" / "lib.rs"; src.write_text("fn main() {}")
+    out = tmp_path / "target" / "release"; out.mkdir(parents=True)
+    alt = out / "ida_stats_worker"; alt.write_text("x")
+    os.utime(alt, (1_000, 1_000)); os.utime(src, (2_000, 2_000))
+    fertig = tmp_path / "ida_stats_worker"; fertig.write_text("x"); os.utime(fertig, (1_000, 1_000))   # Docker: liegt außerhalb von target
+    monkeypatch.setattr(stats_rs, "_RUST_DIR", tmp_path)
+
+    monkeypatch.setattr(stats_rs, "_cargo_bin", lambda: "/usr/bin/cargo")
+    assert stats_rs._fresh(alt) is False          # mit cargo: neu bauen
+    assert stats_rs._fresh(fertig) is True
+    monkeypatch.setattr(stats_rs, "_cargo_bin", lambda: None)
+    with caplog.at_level("WARNING", logger="ida.chats.stats.rs"):
+        assert stats_rs._fresh(alt) is True       # ohne cargo: weiter nutzbar, aber laut
+    assert any("älter als rust/src" in r.getMessage() for r in caplog.records)
+    os.utime(alt, (3_000, 3_000))
+    assert stats_rs._fresh(alt) is True

@@ -53,12 +53,16 @@ Browser (chats.example.com, Cloudflare Access) ──> chats :8000 ──MCP─�
   eine Vorschau mit Bildunterschrift, bis 10 Dateien, je höchstens 95 MB (Cloudflare-Grenze). Bei leerem Feld wird aus Senden ein Mikrofon:
   Antippen nimmt auf (Wellenform, Zeit, Pause, Verwerfen, höchstens 15 Minuten). `POST /api/v1/chats/{id}/upload` lädt die Datei per
   `POST /v1/assets/upload` zu Beeper und schickt sie mit `POST /v1/chats/{id}/messages` (`attachment.uploadID`, Typ `voice-note` für
-  Sprachnachrichten). Aufnahmen wandelt ffmpeg im Image vorher in Ogg/Opus (mono, 32 kbit/s) – das Format, das WhatsApp & Co. als Sprachnachricht erwarten.
+  Sprachnachrichten). Aufnahmen wandelt ffmpeg im Image vorher in Ogg/Opus (mono, 48 kbit/s) – das Format, das WhatsApp & Co. als Sprachnachricht erwarten.
   Das geschieht über Dateien statt Pipes (ffmpeg kann so in der Aufnahme springen). Klappt die Umwandlung nicht, schreibt der Dienst den Grund ins Log
   (`Sprachnachricht: ffmpeg fehlgeschlagen …`) und sendet **nichts** – die App meldet „bitte nochmal aufnehmen“, statt dass beim Empfänger (WhatsApp)
   eine Sprachnachricht mit Häkchen ankommt, die sich nicht abspielen lässt. Nur eine Aufnahme, die schon Ogg ist, geht ohne Umwandlung raus.
   Der Typ der Sprachnachricht lautet immer `audio/ogg; codecs=opus` (wie bei Beepers eigenen): Mit nacktem `audio/ogg` kam sie bei WhatsApp mit Häkchen an,
   ließ sich dort aber nicht abspielen (17.11.2026 an einer Nachricht an einen WhatsApp-Kontakt gesehen).
+  Scheitert ein Anhang, steht es im Log (`Anhang … nicht gesendet` bzw. `… hochgeladen, aber nicht verschickt`, mit Typ, Größe und HTTP-Code, ohne Text und Dateiname).
+  **413 „Maximum request body size 1048576 exceeded“:** Das kommt nicht von Beeper, sondern vom Proxy vor Beeper Desktop auf dem Windows-Rechner
+  (`C:\Users\Docker\beeper-mcp-proxy\proxy.py`, aiohttp, Port 23374, Scheduled Task `BeeperAuthProxy`). aiohttp nimmt ohne `client_max_size` nur 1 MB an –
+  so scheiterten bis 29.11.2026 Handyfotos, Videos und Sprachnachrichten ab etwa 3 Minuten. Seitdem steht dort `web.Application(client_max_size=200 * 1024 * 1024)`.
 * **Reaktionen:** langes Drücken → Reaktionsleiste; `POST`/`DELETE /api/v1/chats/{id}/messages/{msg}/react` → Beeper `…/reactions`. Anzeige als kleine Pille, die unten über den Rand der Blase ragt (fremde links, eigene rechts).
 * **Bearbeiten:** langes Drücken auf eine eigene Textnachricht → „Bearbeiten“; `PUT /api/v1/chats/{id}/messages/{msg}` → Beeper `PUT …/messages/{msg}`.
   Ob das Netzwerk bearbeiten kann, steht in den `capabilities` des Chats (fehlt `edit`, z. B. Snapchat → `chat_caps()`/`caps_edit()`, 1 h gemerkt). Dann gibt es den Knopf nicht

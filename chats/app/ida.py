@@ -344,8 +344,10 @@ async def ida_upload(file: UploadFile = File(...), caption: str = Form(""), repl
     try:
         r = await client().post("/api/v1/uploads", params={"any": "true"}, files={"file": (fname, data, ctype)}, timeout=60)
     except httpx.HTTPError as e:
+        log.warning("Datei an Ida nicht gesendet (%s, %d Bytes): IDA nicht erreichbar (%s)", ctype, len(data), e.__class__.__name__)
         raise HTTPException(502, f"Ida nicht erreichbar: {e.__class__.__name__}") from e
     if r.status_code >= 400:
+        log.warning("Datei an Ida nicht gesendet (%s, %d Bytes): HTTP %s %s", ctype, len(data), r.status_code, r.text[:200])
         raise HTTPException(502 if r.status_code >= 500 else r.status_code, f"Ida-Upload: {r.text[:200]}")
     info = r.json()
     text = caption.strip() or f"Datei: {fname}"

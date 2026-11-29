@@ -2528,6 +2528,7 @@ async def upload(chat_id: str, file: UploadFile = File(...), text: str = Form(""
             mime = VOICE_MIME   # schon Ogg/Opus (Firefox): nur den Typ richtig setzen
         else:
             # Rohes WebM/MP4 als Sprachnachricht würde bei WhatsApp & Co. ankommen (Häkchen!), sich aber nicht abspielen lassen
+            log.warning("Sprachnachricht an %s nicht gesendet: ließ sich nicht umwandeln (%s, %d Bytes)", chat_id, mime, len(data))
             raise HTTPException(422, "Die Aufnahme ließ sich nicht umwandeln – bitte nochmal aufnehmen")
     kind_ = "sticker" if sticker and mime.startswith("image/") else att_type(mime, voice)   # Favoriten-Sticker: kommt als Sticker an, nicht als Foto
     out = await send_attachment(chat_id, data, name, mime, kind_, duration=duration, text=text, reply_to=reply_to)
@@ -2542,14 +2543,21 @@ async def send_attachment(chat_id: str, data: bytes, name: str, mime: str, kind_
     if _rest is None:
         _rest = httpx.AsyncClient(timeout=20)
     tok = get_settings().beeper_mcp_token
+    what = f"{kind_} an {chat_id} ({mime}, {len(data)} Bytes)"   # fürs Log: ohne Text und Dateiname
     try:
         r = await _rest.post(rest_base() + "/v1/assets/upload", files={"file": (name, data, mime)}, data={"fileName": name, "mimeType": mime},
                              headers={"authorization": f"Bearer {tok}"} if tok else {}, timeout=300)
     except httpx.HTTPError as e:
+        log.warning("Anhang %s nicht gesendet: Beeper beim Hochladen nicht erreichbar (%s)", what, e.__class__.__name__)
         raise HTTPException(502, "Beeper nicht erreichbar") from e
-    up = r.json() if r.status_code == 200 else {}
-    if not up.get("uploadID"):
-        raise HTTPException(502, f"Beeper: Hochladen ging nicht ({(up.get('error') or r.text)[:150]})")
+    try:
+        up = r.json() if r.status_code == 200 else {}
+    except ValueError:
+        up = {}
+    if not isinstance(up, dict) or not up.get("uploadID"):
+        err = (up.get("error") if isinstance(up, dict) else "") or r.text
+        log.warning("Anhang %s nicht gesendet: Hochladen zu Beeper ging nicht (HTTP %s): %s", what, r.status_code, str(err)[:200])
+        raise HTTPException(502, f"Beeper: Hochladen ging nicht ({str(err)[:150]})")
     att: dict = {"uploadID": up["uploadID"], "type": kind_, "mimeType": mime, "fileName": name}
     if duration and 0 < duration < 36000:
         att["duration"] = round(duration, 2)
@@ -2558,7 +2566,11 @@ async def send_attachment(chat_id: str, data: bytes, name: str, mime: str, kind_
         body["text"] = text.strip()[:8000]
     if reply_to:
         body["replyToMessageID"] = reply_to
-    res = await rest_call("POST", f"/v1/chats/{quote(chat_id, safe='')}/messages", body)
+    try:
+        res = await rest_call("POST", f"/v1/chats/{quote(chat_id, safe='')}/messages", body)
+    except HTTPException as e:
+        log.warning("Anhang %s hochgeladen, aber nicht verschickt (HTTP %s): %s", what, e.status_code, e.detail)
+        raise
     from . import stats
     if text.strip() or not SNAP_FILE.match(name):
         stats.on_chat_activity(chat_id)

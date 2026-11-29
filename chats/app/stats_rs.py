@@ -19,7 +19,23 @@ _WORKER: subprocess.Popen | None = None
 _BACKEND_KIND = ""  # "cdylib" | "worker"
 
 
-def _find_cdylib() -> Path | None:
+def _src_mtime() -> float:
+    return max((f.stat().st_mtime for f in (_RUST_DIR / "src").rglob("*.rs")), default=0.0)
+
+
+def _fresh(p: Path) -> bool:
+    """Ein lokaler Build in rust/target, der älter ist als der Rust-Code, rechnet mit alter Logik (still falsche Statistik/Tests).
+    Mit cargo wird er dann neu gebaut; ohne cargo bleibt er nutzbar, aber mit Warnung. Fertige Dateien außerhalb von target (Docker) gelten immer."""
+    if _RUST_DIR / "target" not in p.parents or p.stat().st_mtime >= _src_mtime():
+        return True
+    if _cargo_bin():
+        log.info("Rust-Statistik: %s ist älter als rust/src, baue neu", p.name)
+        return False
+    log.warning("Rust-Statistik: %s ist älter als rust/src und cargo fehlt – rechnet evtl. mit alter Logik", p.name)
+    return True
+
+
+def _find_cdylib(stale: bool = False) -> Path | None:
     env = os.environ.get("IDA_STATS_LIB", "").strip()
     cands = [
         *([] if not env else [Path(env)]),
@@ -27,12 +43,12 @@ def _find_cdylib() -> Path | None:
         _RUST_DIR / "target" / "release" / "libida_stats.so",
     ]
     for p in cands:
-        if p.is_file():
+        if p.is_file() and (stale or _fresh(p)):
             return p
     return None
 
 
-def _find_worker() -> Path | None:
+def _find_worker(stale: bool = False) -> Path | None:
     env = os.environ.get("IDA_STATS_WORKER", "").strip()
     cands = [
         *([] if not env else [Path(env)]),
@@ -41,7 +57,7 @@ def _find_worker() -> Path | None:
         _RUST_DIR / "target" / "release" / "ida_stats_worker",
     ]
     for p in cands:
-        if p.is_file():
+        if p.is_file() and (stale or _fresh(p)):
             return p
     return None
 
@@ -88,7 +104,7 @@ def _load_cdylib():
     global _LIB, _BACKEND_KIND
     if _LIB is not None:
         return _LIB
-    p = _find_cdylib() or _try_build_cdylib()
+    p = _find_cdylib() or _try_build_cdylib() or _find_cdylib(stale=True)   # Neubau gescheitert: lieber alt als gar nicht
     if not p:
         return None
     lib = ctypes.CDLL(str(p))
@@ -107,7 +123,7 @@ def _ensure_worker() -> subprocess.Popen:
     global _WORKER, _BACKEND_KIND
     if _WORKER is not None and _WORKER.poll() is None:
         return _WORKER
-    p = _find_worker() or _try_build_worker()
+    p = _find_worker() or _try_build_worker() or _find_worker(stale=True)
     if not p:
         raise RuntimeError("Weder libida_stats.so noch ida_stats_worker verfügbar")
     _WORKER = subprocess.Popen([str(p)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
