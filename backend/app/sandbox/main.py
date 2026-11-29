@@ -198,6 +198,7 @@ def create_app(boxes: Sandboxes | None = None) -> FastAPI:
             raise HTTPException(403, "Kein Zugriff")
 
     @app.get("/health")
+    @app.get("/api/v1/health", include_in_schema=False)   # der HEALTHCHECK im gemeinsamen Image fragt hier
     async def health():
         return {"ok": True}
 

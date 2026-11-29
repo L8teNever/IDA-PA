@@ -8,6 +8,7 @@ Senden nur im Gespräch mit Simon und nur mit bestaetigt=true (er hat Empfänger
 Der Proxy vor Beeper bearbeitet Anfragen nacheinander – deshalb kleine Seiten und keine Rundgänge über viele Chats.
 """
 import asyncio
+import re
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -32,6 +33,9 @@ KIND = {"audio": "Sprachnachricht/Audio", "image": "Bild", "video": "Video", "fi
 # Sprachnachrichten aus chats_lesen: Nachrichten-ID → (Teil-Chat, src, mime). So braucht Ida keine file:///-Pfade.
 _voice: dict[str, tuple[str, str, str]] = {}
 _nets: dict[str, str] = {}   # Chat-ID → App-Schlüssel (aus Liste/Zusammenführungen gelernt)
+_titles: dict[str, str] = {}   # Chat-ID → Name (Einzel-/Gruppenchat, aus Liste/Chat-Info)
+_groups: set[str] = set()   # Chat-IDs echter Gruppenchats (aus Liste/Chat-Info)
+RAW_ID = re.compile(r"^@([a-z]+)_(?:lid-)?(\d*)[^:]*:")   # Beeper-Nutzer-ID ohne Namen, z. B. @whatsapp_4917…:beeper.local
 _ctx: dict = {"at": 0.0, "merges": [], "names": {}}
 CTX_TTL = 60
 
@@ -136,6 +140,8 @@ async def _net_of(chat_id: str) -> str:
         return ""   # z. B. gesicherter Chat ohne Beeper dahinter: dann eben ohne App
     c = next((x for x in about.get("chats") or [] if str(x.get("id")) == chat_id), None)
     _nets[chat_id] = net_key((c or {}).get("network") or "")
+    if (c or {}).get("type") == "group":
+        _groups.add(chat_id)
     return _nets[chat_id]
 
 
@@ -172,6 +178,10 @@ async def _list(a: dict) -> dict:
         cid = str(c.get("id"))
         if c.get("network"):
             _nets[cid] = net_key(c["network"])
+        if c.get("type") == "group":
+            _groups.add(cid)
+        if c.get("title"):
+            _titles[cid] = str(c["title"])
         g = of_group.get(cid)
         key = f"g:{g['id']}" if g else cid
         if key in seen:
@@ -179,7 +189,7 @@ async def _list(a: dict) -> dict:
         seen.add(key)
         last = c.get("last") or {}
         row = {"chat": str(g["id"]) if g else cid,
-               "name": (g and (g.get("name") or names.get(str(g["id"])))) or names.get(cid) or c.get("title") or "",
+               "name": (await _title(str(g["id"]), g)) if g else (names.get(cid) or c.get("title") or ""),
                "app": app_name(c.get("network") or ""), "typ": "gruppe" if c.get("type") == "group" else "einzeln",
                "zuletzt": when(c.get("at") or "")}
         if g:
@@ -202,7 +212,7 @@ async def _shape(chat: str, g: dict | None, m: dict, title: str) -> dict:
     mid = str(m.get("id"))
     if g and "~" not in mid:
         mid = f"{part}~{mid}"
-    row: dict = {"id": mid, "zeit": when(m.get("at") or ""), "von": OWN if m.get("mine") else (m.get("sender") or title),
+    row: dict = {"id": mid, "zeit": when(m.get("at") or ""), "von": OWN if m.get("mine") else _who(str(m.get("sender") or ""), title, part),
                  "app": app_name(await _net_of(part)) if (g or part != chat) else None}
     if row["app"] is None:
         row.pop("app")
@@ -241,11 +251,40 @@ async def _shape(chat: str, g: dict | None, m: dict, title: str) -> dict:
     return row
 
 
+def _who(sender: str, title: str, part: str) -> str:
+    """Absender ohne Namen kommt von Beeper als rohe ID: im Einzelchat ist das die Person des Chats, in Gruppen die Nummer."""
+    raw = RAW_ID.match(sender)
+    if sender and not raw:
+        return sender
+    if part not in _groups:
+        return title or sender
+    num = raw.group(2) if raw else ""
+    return f"+{num}" if len(num) >= 8 else "Unbekannt"
+
+
+def _clean(t: str) -> str:
+    return re.sub(r"^[\W_]+", "", t or "").strip()   # „| Luka“, „! Luca“ → „Luka“, „Luca“ (Sortier-Zeichen in Kontaktnamen)
+
+
 async def _title(chat: str, g: dict | None) -> str:
     _, names = await _context()
     if g:
-        return g.get("name") or names.get(chat) or next((m.get("title") for m in g.get("chats") or [] if m.get("title")), "") or ""
-    return names.get(chat) or ""
+        if g.get("name") or names.get(chat):
+            return g.get("name") or names[chat]
+        titles = [_clean(m.get("title") or "") for m in g.get("chats") or []]
+        return max(titles, key=lambda t: (sum(ch.isalpha() for ch in t) > 0, -len(t)), default="") if titles else ""
+    if names.get(chat):
+        return names[chat]
+    if chat not in _titles:
+        try:
+            about = await cc.request("GET", f"/chats/{chat}/about")
+            c = next((x for x in about.get("chats") or [] if str(x.get("id")) == chat), None) or {}
+            _titles[chat] = str(c.get("title") or "")
+            if c.get("type") == "group":
+                _groups.add(chat)
+        except (Invalid, NotFound, cc.ChatsOffline):
+            _titles[chat] = ""
+    return _titles.get(chat, "")
 
 
 async def _read(chat: str, a: dict) -> dict:

@@ -58,7 +58,7 @@ class FakeChats:
                          "last": {"text": "Morgen?", "mine": True}}]})
                 if p == "/chats/w1/messages":   # Zusammenführung: Teil-Chats gemischt, nicht nach Zeit sortiert
                     return self._json({"more": True, "oldest": "CUR", "items": [
-                        {"id": "s1~9", "chat": "s1", "mid": "9", "at": "2026-11-29T21:00:00.000Z", "mine": False, "sender": "Luka", "text": "Bin da", "files": []},
+                        {"id": "s1~9", "chat": "s1", "mid": "9", "at": "2026-11-29T21:00:00.000Z", "mine": False, "sender": "@snapchat_123abc:beeper.local", "text": "Bin da", "files": []},
                         {"id": "w1~5", "chat": "w1", "mid": "5", "at": "2026-11-29T20:00:00.000Z", "mine": True, "sender": "l8tenever", "text": "Kommst du?",
                          "files": [], "reactions": [{"key": "👍", "n": 1}]},
                         {"id": "s1~8", "chat": "s1", "mid": "8", "at": "2026-11-29T20:30:00.000Z", "mine": False, "sender": "Luka", "type": "VOICE", "text": "",
@@ -66,7 +66,12 @@ class FakeChats:
                 if p == "/chats/57/messages":
                     return self._json({"more": False, "items": [{"id": "1", "at": "2026-11-29T19:00:00.000Z", "mine": True, "sender": "l8tenever", "text": "Morgen?"}]})
                 if p == "/chats/57/about":
-                    return self._json({"chats": [{"id": "57", "network": "WhatsApp"}]})
+                    return self._json({"chats": [{"id": "57", "network": "WhatsApp", "title": "Jasmin", "type": "single"}]})
+                if p == "/chats/g9/about":
+                    return self._json({"chats": [{"id": "g9", "network": "WhatsApp", "title": "Klasse 2T", "type": "group"}]})
+                if p == "/chats/g9/messages":
+                    return self._json({"more": False, "items": [{"id": "1", "at": "2026-11-29T19:00:00.000Z", "mine": False, "sender": "@whatsapp_4917612345678:beeper.local", "text": "Hi"},
+                                                                {"id": "2", "at": "2026-11-29T19:01:00.000Z", "mine": False, "sender": "Mia", "text": "Jo"}]})
                 if p == "/chats/w1/search":
                     return self._json({"items": [{"id": "5", "chat": "w1", "at": "2026-11-29T20:00:00.000Z", "mine": True, "text": "Kommst du?"}]})
                 if p == "/transcript":
@@ -118,6 +123,7 @@ def test_lesen_zeigt_app_je_nachricht_sortiert_und_ohne_gelesen(client, chats):
     assert [m["id"] for m in rows] == ["w1~5", "s1~8", "s1~9"]   # nach Zeit
     assert [m["app"] for m in rows] == ["WhatsApp", "Snapchat", "Snapchat"]
     assert rows[0]["von"] == "Simon" and rows[0]["reaktionen"] == ["👍"] and rows[0]["zeit"] == "2026-11-29 21:00"
+    assert rows[2]["von"] == "Luka Meier"   # rohe Beeper-ID im Einzelchat → Name der Person
     assert rows[1]["anhaenge"] == [{"art": "Sprachnachricht/Audio", "dauer_s": 12, "ohne_text": True}]
     assert "file:///" not in json.dumps(r)   # Ida bekommt keine Pfade
     assert r["weiter"] == "CUR" and len(r["zusammengefuehrt"]) == 2
@@ -125,7 +131,18 @@ def test_lesen_zeigt_app_je_nachricht_sortiert_und_ohne_gelesen(client, chats):
     nur = result(chat(client, text='TOOL chats_lesen {"chat": "w1", "app": "whatsapp"}'))
     assert [m["id"] for m in nur["nachrichten"]] == ["w1~5"]
     einzeln = result(chat(client, text='TOOL chats_lesen {"chat": "57"}'))
-    assert einzeln["app"] == "WhatsApp" and "app" not in einzeln["nachrichten"][0]
+    assert einzeln["app"] == "WhatsApp" and "app" not in einzeln["nachrichten"][0] and einzeln["name"] == "Jasmin"
+    gruppe = result(chat(client, text='TOOL chats_lesen {"chat": "g9"}'))
+    assert gruppe["name"] == "Klasse 2T" and [m["von"] for m in gruppe["nachrichten"]] == ["+4917612345678", "Mia"]   # in Gruppen nicht der Gruppenname
+
+
+def test_name_ohne_sortierzeichen(client, chats):
+    from app.services.mcp import chats_tools
+    import asyncio
+    import time
+    assert chats_tools._clean("| Luka") == "Luka" and chats_tools._clean("! Luca") == "Luca"
+    chats_tools._ctx.update(at=time.monotonic(), names={})   # ohne eigenen Namen: der sauberste Name der Teil-Chats
+    assert asyncio.run(chats_tools._title("w1", {"chats": [{"title": "| Luka"}, {"title": "zero_lugge"}]})) == "Luka"
 
 
 def test_sprachnachricht_ueber_ida_chats_umwandeln(client, chats):
