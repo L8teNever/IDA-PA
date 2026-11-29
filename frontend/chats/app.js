@@ -2587,6 +2587,46 @@ function vtextHtml(f, t) {
   let at = 0;
   return parts.map((x) => { if (!x.trim()) return esc(x); const p = at / total; at += x.length + 1; return `<span class="w" data-a="vword" data-p="${p.toFixed(4)}">${esc(x)}</span>`; }).join("");
 }
+// Ohne echte Zeitpunkte: Pausen aus der Aufnahme selbst. Die Datei wird einmal dekodiert (Web Audio), die Lautstärke in 20-ms-Stücken gemessen;
+// leise Stellen ab 0,3 s gelten als Pause. Die geschätzten Anteile (data-p) verteilen sich dann nur auf die gesprochene Zeit – macht jemand eine Pause,
+// bleibt die Markierung stehen. Geht das Dekodieren nicht (alter Browser, Format), bleibt es bei der gleichmäßigen Schätzung.
+const VAD = new Map();   // src → {segs: [[Start s, Ende s], …], speech: Summe s, dur} | "wait" | "fail"
+function speechSegs(buf) {
+  const ch = buf.getChannelData(0), rate = buf.sampleRate, hop = Math.max(1, Math.round(rate * 0.02)), rms = [];
+  for (let i = 0; i + hop <= ch.length; i += hop) { let q = 0; for (let j = i; j < i + hop; j++) q += ch[j] * ch[j]; rms.push(Math.sqrt(q / hop)); }
+  if (rms.length < 5) return null;
+  const sorted = [...rms].sort((a, b) => a - b), lo = sorted[Math.floor(sorted.length * 0.1)], hi = sorted[Math.floor(sorted.length * 0.95)];
+  if (!(hi > lo * 1.5)) return null;   // kein Unterschied zwischen leise und laut (Rauschen, Musik): lieber nichts erkennen
+  const thr = lo + (hi - lo) * 0.15, fr = hop / rate, segs = [];
+  let a = -1, quiet = 0;
+  rms.forEach((v, i) => {
+    if (v > thr) { if (a < 0) a = i; quiet = 0; }
+    else if (a >= 0 && ++quiet * fr >= 0.3) { segs.push([a * fr, (i - quiet + 1) * fr]); a = -1; quiet = 0; }
+  });
+  if (a >= 0) segs.push([a * fr, rms.length * fr]);
+  const out = segs.filter(([x, y]) => y - x >= 0.08);   // Knackser sind kein Sprechen
+  const speech = out.reduce((n, [x, y]) => n + y - x, 0);
+  return out.length && speech > 0.3 ? { segs: out, speech, dur: buf.duration } : null;
+}
+function vadLoad(src, mime) {
+  if (VAD.has(src)) return;
+  const AC = window.OfflineAudioContext || window.webkitOfflineAudioContext; if (!AC) { VAD.set(src, "fail"); return; }
+  VAD.set(src, "wait");
+  fetch(mediaUrl({ src, mime }), { credentials: "same-origin" }).then((r) => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+    .then((ab) => new AC(1, 2, 16000).decodeAudioData(ab))
+    .then((buf) => { VAD.set(src, speechSegs(buf) || "fail"); hiWords(); })
+    .catch(() => VAD.set(src, "fail"));
+}
+function vadTime(v, p) {   // Anteil am Text (0…1) → Zeitpunkt in der Aufnahme, Pausen übersprungen
+  let left = p * v.speech;
+  for (const [a, b] of v.segs) { if (left <= b - a) return a + left; left -= b - a; }
+  return v.segs[v.segs.length - 1][1];
+}
+function wordStart(w, d, src) {   // Beginn eines Worts in s: echt (data-s), nach Pausen verteilt oder gleichmäßig geschätzt
+  if (w.dataset.s !== undefined) return +w.dataset.s;
+  const v = VAD.get(src);
+  return v && typeof v === "object" ? vadTime(v, +w.dataset.p) * (d && v.dur ? d / v.dur : 1) : +w.dataset.p * d;
+}
 const HI = { el: null, raf: 0 };
 function hiWords() {   // das gerade gesprochene Wort der laufenden (oder pausierten) Sprachnachricht markieren – nur das eine Element ändert sich
   const v = cur$ && voiceEl(cur$), box = v?.nextElementSibling?.classList.contains("vtext") ? v.nextElementSibling : null;
@@ -2594,9 +2634,10 @@ function hiWords() {   // das gerade gesprochene Wort der laufenden (oder pausie
   if (box) {
     const d = isFinite(audio.duration) && audio.duration > 0 ? audio.duration : +v.dataset.dur || 0;
     const t = SCRUB.src === cur$ ? SCRUB.p * d : audio.currentTime || 0;
+    if (box.querySelector(".w[data-p]")) vadLoad(cur$, v.dataset.mime || "");   // geschätzte Wörter: Pausen aus der Aufnahme holen (einmal)
     if (!audio.ended && (t > 0 || !audio.paused)) {
       for (const w of box.querySelectorAll(".w")) {
-        const start = w.dataset.s !== undefined ? +w.dataset.s : +w.dataset.p * d;
+        const start = wordStart(w, d, cur$);
         if (start > t + 0.03) break;
         hit = w;
       }
@@ -2612,7 +2653,7 @@ function hiLoop() { hiWords(); HI.raf = audio.paused ? 0 : requestAnimationFrame
 function seekWord(w) {   // Wort im Text antippen: Sprachnachricht springt dorthin und spielt
   const box = w.closest(".vtext"), v = box && voiceEl(box.dataset.src); if (!v) return;
   const d = v.dataset.src === cur$ && isFinite(audio.duration) && audio.duration > 0 ? audio.duration : +v.dataset.dur || 0;
-  const p = w.dataset.s !== undefined ? (d ? +w.dataset.s / d : 0) : +w.dataset.p;
+  const p = d ? wordStart(w, d, v.dataset.src) / d : +w.dataset.p || 0;
   if (getSelection?.().toString()) return;   // Text wird gerade markiert (kopieren): nicht springen
   const wasOther = v.dataset.src !== cur$;
   seekTo(v, Math.min(0.999, Math.max(0, p)));
