@@ -1489,6 +1489,7 @@ class Send(BaseModel):
     reply_to: str | None = None
     mentions: list[Mention] = Field(default_factory=list, max_length=50)   # beim Tippen per @ ausgewählt
     by: str = Field("", max_length=60)   # Name des Agenten (Routine, Ida): beim Empfänger normal, in der App „Gesendet von …“
+    want_id: bool = False   # auf die echte ID der neuen Nachricht warten (~7 s) und zurückgeben (chats_senden); mit `by` immer
 
 
 def with_mentions(text: str, mentions: list[Mention]) -> str:
@@ -1513,18 +1514,75 @@ async def send(chat_id: str, body: Send):
         await igstories.reply(chat_id, body.reply_to or "", text)
         stats.on_chat_activity(chat_id)
         return {"ok": True, "info": "Story-Antwort"}
+    key, t0, find = "", time.time(), bool(body.want_id or body.by.strip())
+    before = await _own_ids(chat_id) if find else None   # was schon da war, ist sicher nicht die neue Nachricht
     if body.by.strip():
-        store.note_agent_send(chat_id, text, body.by)
+        key = store.note_agent_send(chat_id, text, body.by)
     rich = with_mentions(text, body.mentions) if body.mentions else text
     if rich != text:   # mit Erwähnung: über die REST-API (nimmt Markdown an)
         check_ids(chat_id)
         out = await rest_call("POST", f"/v1/chats/{quote(chat_id, safe='')}/messages",
                               {"text": rich, **({"replyToMessageID": body.reply_to} if body.reply_to else {})})
-        stats.on_chat_activity(chat_id)
-        return {"ok": True, "info": str(out)[:300]}
-    out = await call(beeper().text, "send_message", {"chatID": chat_id, "text": text, "replyToMessageID": body.reply_to})
+        info = str(out)[:300]
+    else:
+        info = (await call(beeper().text, "send_message", {"chatID": chat_id, "text": text, "replyToMessageID": body.reply_to}))[:300]
     stats.on_chat_activity(chat_id)
-    return {"ok": True, "info": out[:300]}
+    res: dict = {"ok": True, "info": info}
+    # Die neue Nachricht bekommt (wie jede) ihre echte Beeper-ID; die geben wir zurück, damit der normale Link /chat/…?m=… gilt.
+    # Mit `by` hängt „Gesendet von …“ sofort fest an dieser ID statt später über Text und Zeit.
+    if find and (mid := await _bind_sent(chat_id, key, text, t0, before, SENT_WAIT)):
+        res["id"] = mid
+    elif key:   # dauert beim Netzwerk länger: im Hintergrund weiter zuordnen (sonst greift beim Laden Text und Zeit)
+        t = asyncio.get_running_loop().create_task(_bind_sent(chat_id, key, text, t0, before, SENT_WAIT_BG))
+        _bg.add(t)
+        t.add_done_callback(_bg.discard)
+    return res
+
+
+_bg: set[asyncio.Task] = set()   # laufende Zuordnungen im Hintergrund (sonst räumt Python sie vorzeitig weg)
+
+
+SENT_WAIT = (0.4, 0.8, 1.2, 2.0, 3.0)   # direkt nach dem Senden (~7 s), solange wartet der Agent auf die echte ID
+SENT_WAIT_BG = (5.0, 10.0, 15.0, 30.0, 60.0, 120.0)   # danach im Hintergrund (~4 min)
+
+
+async def _own_ids(chat_id: str) -> set[str] | None:
+    """IDs der eigenen Nachrichten auf der neuesten Seite; None = ließ sich nicht laden (dann nur über die Zeit)."""
+    try:
+        d = await fetch_messages(chat_id, "", "", with_snaps=False)
+    except Exception as e:  # noqa: BLE001 – darf das Senden nie verhindern
+        log.info("Eigene Nachrichten vor dem Senden nicht lesbar (%s): %s", chat_id, e)
+        return None
+    return {str(m.get("id")) for m in d.get("items") or [] if m.get("isSender") and m.get("id")}
+
+
+async def _bind_sent(chat_id: str, key: str, text: str, t0: float, before: set[str] | None, waits: tuple[float, ...]) -> str:
+    """Findet die gerade gesendete Nachricht (eigene, gleicher Text, neu seit dem Senden) und gibt ihre echte ID zurück, leer = (noch)
+    nicht gefunden. Mit `key` (Sendung eines Agenten) wird sie daran gebunden; bei mehreren Treffern die zeitlich nächste."""
+    want = store._norm(text)
+    for w in waits:
+        await asyncio.sleep(w)
+        try:
+            d = await fetch_messages(chat_id, "", "", with_snaps=False)
+        except Exception as e:  # noqa: BLE001
+            log.info("Gesendete Nachricht nicht prüfbar (%s): %s", chat_id, e)
+            continue
+        taken = store.agent_bound(chat_id) if key else set()
+        hits = []
+        for m in d.get("items") or []:
+            mid = str(m.get("id") or "")
+            if not mid or not m.get("isSender") or mid in taken or (before is not None and mid in before):
+                continue
+            at = store._ts(m.get("timestamp") or "")
+            if store._norm(m.get("text") or "") != want or at is None or not (t0 - 60 <= at <= t0 + store.AGENT_MATCH_S):
+                continue
+            hits.append((abs(at - t0), mid))
+        for _, mid in sorted(hits):
+            if not key or store.bind_agent_sent(key, mid):
+                return mid
+        if key and (row := store.agent_sent(key)) and row["id"]:   # schon anders zugeordnet (z. B. beim Laden des Chats)
+            return row["id"]
+    return ""
 
 
 class FixCtx(BaseModel):

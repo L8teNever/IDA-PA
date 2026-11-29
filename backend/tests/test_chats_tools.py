@@ -80,7 +80,7 @@ class FakeChats:
                         return self._json({"text": "", "pending": True})
                     return self._json({"text": "Ich bin in zehn Minuten da", "words": [[0, 0.3, "Ich"]]})
                 if p.endswith("/send") and self.command == "POST":
-                    return self._json({"ok": True})
+                    return self._json({"ok": True, "id": "77"})
                 if p.startswith("/bookmarks/") and self.command in ("PUT", "DELETE"):
                     return self._json({"ok": True})
                 return self._json({"detail": "Chat nicht gefunden"}, 404)
@@ -166,11 +166,12 @@ def test_senden_nur_mit_bestaetigung_und_ueber_die_richtige_app(client, chats):
     r = result(chat(client, text='TOOL chats_senden {"chat": "w1", "text": "Bin gleich da", "app": "whatsapp", "bestaetigt": true}'))
     assert r["ok"] is True and r["gesendet"]["app"] == "WhatsApp"
     sent = [x for x in chats.requests if x["path"].endswith("/send")]
-    assert sent[-1]["path"] == "/api/v1/chats/w1/send" and sent[-1]["body"] == {"text": "Bin gleich da", "by": "Ida"}   # in IDA Chats „Gesendet von Ida“
+    assert sent[-1]["path"] == "/api/v1/chats/w1/send" and sent[-1]["body"] == {"text": "Bin gleich da", "want_id": True, "by": "Ida"}   # in IDA Chats „Gesendet von Ida“
     assert "Gesendet von Ida" in r["markiert"]
+    assert r["nachricht"] == "w1~77" and "send_id" not in r   # echte ID wie bei chats_lesen, kein eigener Link je Sendung
     r = result(chat(client, text='TOOL chats_senden {"chat": "w1", "text": "Jo", "antwort_auf": "s1~9", "bestaetigt": true, "als_agent": false}'))
     sent = [x for x in chats.requests if x["path"].endswith("/send")]
-    assert sent[-1]["path"] == "/api/v1/chats/s1/send" and sent[-1]["body"] == {"text": "Jo", "reply_to": "9"}   # wie Simons eigene
+    assert sent[-1]["path"] == "/api/v1/chats/s1/send" and sent[-1]["body"] == {"text": "Jo", "want_id": True, "reply_to": "9"}   # wie Simons eigene
     out = said(chat(client, text='TOOL chats_senden {"chat": "w1", "text": "x", "app": "signal", "bestaetigt": true}'))
     assert "kein signal" in out.lower()
 

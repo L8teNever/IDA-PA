@@ -424,15 +424,20 @@ async def _send(chat: str, a: dict, by: str = "") -> dict:
     if not a.get("bestaetigt"):
         return {"BESTAETIGUNG_NOETIG": True, "wuerde_senden": {**where, "text": text},
                 "hinweis": "Nichts gesendet. Erst Simon Empfänger, App und Text zeigen; nach seinem Ja nochmal mit bestaetigt=true."}
-    body: dict = {"text": text}
+    body: dict = {"text": text, "want_id": True}   # echte ID zurück: dann gilt der normale Link auf die Nachricht
     if reply:
         body["reply_to"] = reply
     if by and a.get("als_agent", True) is not False:
         body["by"] = by[:60]
-    await cc.request("POST", f"/chats/{target}/send", json=body, timeout=60)
+    res = await cc.request("POST", f"/chats/{target}/send", json=body, timeout=60)
     out: dict = {"ok": True, "gesendet": {**where, "text": text}}
     if body.get("by"):
         out["markiert"] = f"In IDA Chats als „Gesendet von {body['by']}“ markiert, beim Empfänger normal"
+    res = res if isinstance(res, dict) else {}
+    if res.get("id"):   # echte ID der neuen Nachricht, wie bei chats_lesen; der Link ist der normale Nachrichten-Link
+        out["nachricht"] = f"{target}~{res['id']}" if g else str(res["id"])
+        if link := chats_link(target, str(res["id"])):
+            out["link"] = link
     return out
 
 

@@ -669,9 +669,20 @@ AGENT_MATCH_S = 600   # so weit darf Beepers Zeitstempel vom Senden abweichen (S
 AGENT_KEEP_S = 2 * 86400   # nie zugeordnete Einträge (Senden fehlgeschlagen) fliegen nach 2 Tagen raus
 
 
+_agent_db: sqlite3.Connection | None = None   # Tabelle für diese Verbindung schon angelegt/erweitert
+
+
 def _agent() -> sqlite3.Connection:
+    global _agent_db
     d = db()
-    d.execute("CREATE TABLE IF NOT EXISTS agent_sent (n INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, sent REAL, by TEXT, id TEXT DEFAULT '')")
+    if _agent_db is not d:
+        d.execute("CREATE TABLE IF NOT EXISTS agent_sent (n INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT, text TEXT, sent REAL, by TEXT, id TEXT DEFAULT '')")
+        cols = {r[1] for r in d.execute("PRAGMA table_info(agent_sent)")}
+        if "key" not in cols:   # eigene ID je Sendung (seit 30.11.2026); ältere Einträge behalten ''
+            d.execute("ALTER TABLE agent_sent ADD COLUMN key TEXT DEFAULT ''")
+        d.execute("CREATE INDEX IF NOT EXISTS agent_sent_key ON agent_sent (key)")
+        d.commit()
+        _agent_db = d
     return d
 
 
@@ -679,14 +690,48 @@ def _norm(t: str) -> str:
     return re.sub(r"\s+", " ", str(t or "")).strip()
 
 
-def note_agent_send(chat: str, text: str, by: str) -> None:
-    """Merkt sich vor dem Senden: in diesem Chat schickt gleich der Agent `by` diesen Text. Beeper liefert beim Senden keine
-    endgültige ID, deshalb ordnet mark_agent_sent die Nachricht später über Chat, Text und Zeit zu."""
+def note_agent_send(chat: str, text: str, by: str) -> str:
+    """Merkt sich vor dem Senden: in diesem Chat schickt gleich der Agent `by` diesen Text. Gibt einen internen Schlüssel der Sendung zurück
+    (`s…`, nur zum Binden, nicht nach außen). Beeper liefert beim Senden keine endgültige ID: api.send bindet die
+    Sendung gleich danach an die echte Nachricht (bind_agent_sent), mark_agent_sent ordnet beim Laden über Text und Zeit zu,
+    falls das nicht geklappt hat."""
+    import secrets
+    key = "s" + secrets.token_hex(8)
     with _lock:
         d = _agent()
         d.execute("DELETE FROM agent_sent WHERE id='' AND sent < ?", (time.time() - AGENT_KEEP_S,))
-        d.execute("INSERT INTO agent_sent (chat, text, sent, by) VALUES (?,?,?,?)", (chat, _norm(text), time.time(), by.strip()[:60]))
+        d.execute("INSERT INTO agent_sent (chat, text, sent, by, key) VALUES (?,?,?,?,?)", (chat, _norm(text), time.time(), by.strip()[:60], key))
         d.commit()
+    return key
+
+
+def bind_agent_sent(key: str, mid: str) -> bool:
+    """Sendung `key` gehört zur Beeper-Nachricht `mid`. Nur einmal und nur, wenn die Nachricht noch keiner anderen Sendung gehört."""
+    if not key or not mid:
+        return False
+    with _lock:
+        d = _agent()
+        row = d.execute("SELECT chat, id FROM agent_sent WHERE key=?", (key,)).fetchone()
+        if not row or row[1]:
+            return bool(row and row[1] == mid)
+        if d.execute("SELECT 1 FROM agent_sent WHERE chat=? AND id=?", (row[0], mid)).fetchone():
+            return False
+        d.execute("UPDATE agent_sent SET id=? WHERE key=?", (mid, key))
+        d.commit()
+    return True
+
+
+def agent_sent(key: str) -> dict | None:
+    """Eine Sendung über ihre eigene ID: Chat, echte Nachrichten-ID (leer, solange noch nicht zugeordnet), Agent, Zeit."""
+    with _lock:
+        row = _agent().execute("SELECT chat, id, by, sent, text FROM agent_sent WHERE key=?", (key,)).fetchone()
+    return {"key": key, "chat": row[0], "id": row[1], "by": row[2], "sent": row[3], "text": row[4]} if row else None
+
+
+def agent_bound(chat: str) -> set[str]:
+    """Nachrichten-IDs in diesem Chat, die schon einer Sendung gehören."""
+    with _lock:
+        return {r[0] for r in _agent().execute("SELECT id FROM agent_sent WHERE chat=? AND id!=''", (chat,))}
 
 
 def _ts(at: str) -> float | None:

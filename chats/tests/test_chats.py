@@ -46,9 +46,12 @@ def test_von_agent_gesendet_wird_markiert(client, fake, monkeypatch):
     """Routine/Ida schickt mit „by“: beim Empfänger normal (gleicher Beeper-Aufruf), in der App „Gesendet von …“."""
     from datetime import datetime
     from app import store
+    from app import api
     sent = datetime.fromisoformat("2026-11-12T10:37:30+00:00").timestamp()   # Beepers Zeitstempel der Nachricht „Hi“: 10:38:00
     monkeypatch.setattr(store.time, "time", lambda: sent)
-    assert client.post(f"{API}/chats/1/send", json={"text": "Hi", "by": "Lena"}).json()["ok"]
+    monkeypatch.setattr(api, "SENT_WAIT", (0,))
+    monkeypatch.setattr(api, "SENT_WAIT_BG", ())
+    assert client.post(f"{API}/chats/1/send", json={"text": "Hi", "by": "Lena"}).json()["ok"]   # „Hi“ war schon da: nicht sofort binden
     assert fake.last("send_message") == {"chatID": "1", "text": "Hi"}   # nichts vom Agenten im Text
     store.note_agent_send("1", "Hi", "Ida")   # zweiter gleicher Text, der nie ankam: darf die erste Zuordnung nicht stören
     monkeypatch.undo()
@@ -58,6 +61,31 @@ def test_von_agent_gesendet_wird_markiert(client, fake, monkeypatch):
     assert items["8"]["by"] == "Lena"   # einmal zugeordnet: über die echte ID
     store.note_agent_send("2", "Hi", "Ida")   # anderer Chat, weit weg von der Zeit: keine Markierung
     assert "by" not in {m["id"]: m for m in client.get(f"{API}/chats/2/messages").json()["items"]}.get("8", {})
+
+
+def test_gesendete_nachricht_bekommt_echte_id(client, fake, monkeypatch):
+    """Nach dem Senden kommt die echte Beeper-ID zurück (normaler Link /chat/…?m=…); mit „by“ hängt die Markierung sofort an ihr."""
+    from datetime import datetime
+    from app import api, store
+    store._agent().execute("DELETE FROM agent_sent")   # Zuordnung aus dem Test davor
+    sent = datetime.fromisoformat("2026-11-12T10:37:50+00:00").timestamp()
+    monkeypatch.setattr(store.time, "time", lambda: sent)
+    monkeypatch.setattr(api, "SENT_WAIT", (0,))
+    seen = []
+    async def own(chat_id):   # vor dem Senden: „Hi“ (8) gab es noch nicht
+        seen.append(chat_id)
+        return set()
+    monkeypatch.setattr(api, "_own_ids", own)
+    r = client.post(f"{API}/chats/1/send", json={"text": "Hi"}).json()
+    assert "id" not in r and not seen   # die App selbst wartet nicht auf die ID
+    r = client.post(f"{API}/chats/1/send", json={"text": "Hi", "want_id": True}).json()
+    assert r["id"] == "8"
+    assert not store.agent_bound("1")   # ohne „by“: nichts markiert
+    r = client.post(f"{API}/chats/1/send", json={"text": "Hi", "by": "Lena"}).json()
+    assert r["id"] == "8" and store.agent_bound("1") == {"8"} and "send_id" not in r
+    monkeypatch.undo()
+    items = {m["id"]: m for m in client.get(f"{API}/chats/1/messages").json()["items"]}
+    assert items["8"]["by"] == "Lena"
 
 
 def test_bild_und_sprachnachricht(client, fake):

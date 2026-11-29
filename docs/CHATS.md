@@ -415,6 +415,8 @@ rohen Beeper-Tools, weil hier gilt, was du in der App eingestellt hast:
 
 **Von Agenten gesendet:** `POST /chats/{id}/send` nimmt optional `by` (Name des Agenten). Beim Empfänger kommt nur der Text an. IDA Chats merkt sich Chat, Text und Zeit (Tabelle `agent_sent`) und ordnet die eigene Nachricht beim Laden zu (gleicher Text, höchstens 10 Min Abstand, danach über die echte ID). Die Nachricht trägt dann `by`, die Seite zeigt sie in einer grünen Blase mit „Gesendet von …“. Nie zugeordnete Einträge fallen nach 2 Tagen weg.
 
+**Echte ID nach dem Senden:** Jede Nachricht, ob bekommen oder gesendet, hat ihre Beeper-ID, und der normale Link `/chat/<Chat>?m=<ID>` springt zu ihr (wie bei `chats_zeigen`/`chats_merken`). Beim Senden liefert Beeper diese ID nicht direkt. Mit `want_id: true` (oder `by`) merkt sich `send` vorher die eigenen Nachrichten, sucht danach (bis ~7 s) die neue mit gleichem Text und gibt ihre `id` zurück. Mit `by` hängt „Gesendet von …“ dann sofort fest an dieser ID. Klappt das nicht rechtzeitig, ordnet ein Hintergrundlauf (~4 Min) weiter zu, sonst greift beim Laden Text und Zeit. `chats_senden` schickt immer `want_id` und gibt `nachricht` und `link` zurück wie bei `chats_lesen`. Die App selbst sendet ohne `want_id` und wartet nicht.
+
 - **Lesen markiert nichts gelesen:** Die Tools rufen nur `GET …/messages`, nie `POST …/read`.
 - **Welche App beim Senden in zusammengeführten Chats:** `app` (z. B. `whatsapp`, `sms`) → App der Nachricht bei `antwort_auf` →
   in der App eingestellte Sende-App (`send` der Zusammenführung) → App, über die die Person zuletzt geschrieben hat → erste.
