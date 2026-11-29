@@ -1,0 +1,358 @@
+"""chats_*-Tools des internen MCP: Ida liest und schreibt Simons Chats über IDA Chats (siehe docs/CHATS.md, Abschnitt „Ida und IDA Chats“).
+
+Besser als die rohen Beeper-Tools: zusammengeführte Chats (eine Person über WhatsApp, Instagram, Snapchat …) kommen als ein Verlauf,
+jede Nachricht trägt ihre App, eigene Namen gelten, und Sprachnachrichten werden auf demselben Weg wie in der App umgewandelt
+(Cloudflare oder lokales Whisper, je nach Einstellung) und dort gesichert. Lesen löst keine Lesebestätigung aus.
+Senden nur im Gespräch mit Simon und nur mit bestaetigt=true (er hat Empfänger und Text gesehen und Ja gesagt).
+
+Der Proxy vor Beeper bearbeitet Anfragen nacheinander – deshalb kleine Seiten und keine Rundgänge über viele Chats.
+"""
+import asyncio
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from ...config import get_settings
+from .. import chats_client as cc
+from ..errors import Invalid, NotFound
+
+MAIN, MAIN_LIVE = "main", "main_live"   # wie in hub.py: lesen nur Ida, senden nur im Gespräch
+E = {"type": "string"}
+OWN = "Simon"
+
+# wie org.NET_KEYS in IDA Chats: Beepers Konto-Text („whatsapp.49…“, „instagramgo.…“) → App
+NET_KEYS = (("whatsapp", "whatsapp"), ("instagram", "instagram"), ("snapchat", "snapchat"), ("telegram", "telegram"), ("signal", "signal"),
+            ("discord", "discord"), ("messenger", "messenger"), ("facebook", "messenger"), ("gmessages", "gmessages"), ("googlechat", "googlechat"),
+            ("slack", "slack"), ("linkedin", "linkedin"), ("imessage", "imessage"), ("twitter", "x"), ("untis", "untis"))
+NET_NAME = {"whatsapp": "WhatsApp", "instagram": "Instagram", "snapchat": "Snapchat", "telegram": "Telegram", "signal": "Signal", "discord": "Discord",
+            "messenger": "Messenger", "gmessages": "SMS", "googlechat": "Google Chat", "slack": "Slack", "linkedin": "LinkedIn", "imessage": "iMessage",
+            "x": "X", "untis": "WebUntis", "matrix": "Beeper", "beeper": "Beeper"}
+KIND = {"audio": "Sprachnachricht/Audio", "image": "Bild", "video": "Video", "file": "Datei", "gif": "GIF", "sticker": "Sticker"}
+
+# Sprachnachrichten aus chats_lesen: Nachrichten-ID → (Teil-Chat, src, mime). So braucht Ida keine file:///-Pfade.
+_voice: dict[str, tuple[str, str, str]] = {}
+_nets: dict[str, str] = {}   # Chat-ID → App-Schlüssel (aus Liste/Zusammenführungen gelernt)
+_ctx: dict = {"at": 0.0, "merges": [], "names": {}}
+CTX_TTL = 60
+
+
+def enabled() -> bool:
+    return cc.enabled()
+
+
+def net_key(n: str) -> str:
+    n = (n or "").lower()
+    return next((v for k, v in NET_KEYS if k in n), n.split(".")[0])
+
+
+def app_name(n: str) -> str:
+    k = net_key(n)
+    return NET_NAME.get(k, k.capitalize() if k else "")
+
+
+def when(iso: str) -> str:
+    """ISO-Zeit (UTC, „…Z“) → „2026-11-29 22:07“ in Simons Zeitzone."""
+    if not iso:
+        return ""
+    try:
+        t = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except ValueError:
+        return iso
+    return t.astimezone(ZoneInfo(get_settings().timezone)).strftime("%Y-%m-%d %H:%M")
+
+
+def spec() -> list[tuple[str, str, str, dict]]:
+    obj = lambda props, req=(): {"type": "object", "properties": props, **({"required": list(req)} if req else {})}  # noqa: E731
+    chat = {**E, "description": "Chat-ID aus chats_liste (bei zusammengeführten Chats die ID der Zusammenführung)"}
+    return [
+        (MAIN, "chats_liste", "Simons Chats aus IDA Chats (WhatsApp, Instagram, Snapchat, SMS, Signal, Discord, WebUntis …), neueste zuerst. "
+                              "Zusammengeführte Chats (eine Person über mehrere Apps) kommen als ein Eintrag mit allen Apps. Für Chats, Nachrichten "
+                              "und Sprachnachrichten immer die chats_*-Tools nehmen, die Beeper-Tools nur, wenn IDA Chats nicht geht.",
+         obj({"suche": {**E, "description": "Name der Person oder Gruppe (findet eigene und Originalnamen)"},
+              "ungelesen": {"type": "boolean", "description": "nur Chats mit Ungelesenem"},
+              "anzahl": {"type": "integer", "minimum": 1, "maximum": 50, "description": "Standard 20"}})),
+        (MAIN, "chats_lesen", "Liest den Verlauf eines Chats (älteste zuerst, die neuesten am Ende). Jede Nachricht hat app (über welche App sie kam), "
+                              "von, zeit (Simons Zeitzone) und Text; bei Sprachnachrichten steht der umgewandelte Text dabei, falls es ihn schon gibt "
+                              "(sonst ohne_text=true → chats_sprachnachricht). Markiert nichts als gelesen.",
+         obj({"chat": chat, "anzahl": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Standard 30"},
+              "aelter": {**E, "description": "Wert von weiter aus der letzten Antwort: lädt die Nachrichten davor"},
+              "app": {**E, "description": "Optional bei zusammengeführten Chats: nur Nachrichten dieser App (z. B. snapchat)"}}, ("chat",))),
+        (MAIN, "chats_suchen", "Sucht Nachrichten in einem Chat (bei Zusammenführung in allen Apps).",
+         obj({"chat": chat, "suche": {**E, "description": "Suchwörter"},
+              "art": {"type": "string", "enum": ["image", "video", "link", "file"], "description": "optional nur Medien dieser Art"}}, ("chat",))),
+        (MAIN, "chats_sprachnachricht", "Wandelt eine Sprachnachricht in Text um, wie in IDA Chats (Cloudflare oder lokal, je nach Einstellung); "
+                                        "der Text wird dort gesichert und steht danach auch in der App. Nachricht vorher mit chats_lesen laden.",
+         obj({"chat": chat, "nachricht": {**E, "description": "id der Nachricht aus chats_lesen"},
+              "neu": {"type": "boolean", "description": "true = neu umwandeln, auch wenn es schon einen Text gibt (z. B. war er falsch)"}},
+             ("chat", "nachricht"))),
+        (MAIN_LIVE, "chats_senden", "Schickt eine Textnachricht in einen Chat. NUR wenn Simon Empfänger und genauen Text gesehen und ausdrücklich Ja "
+                                    "gesagt hat – dann bestaetigt=true. Ohne bestaetigt kommt nur, an wen und über welche App es gehen würde. Bei "
+                                    "zusammengeführten Chats geht es über die eingestellte App bzw. die, über die die Person zuletzt geschrieben hat; "
+                                    "mit app eine bestimmte wählen.",
+         obj({"chat": chat, "text": {**E, "description": "genau der Text, den Simon freigegeben hat"},
+              "antwort_auf": {**E, "description": "optional: id einer Nachricht aus chats_lesen, auf die geantwortet wird"},
+              "app": {**E, "description": "optional: über diese App senden (whatsapp, instagram, snapchat, sms …)"},
+              "bestaetigt": {"type": "boolean", "description": "true nur nach Simons ausdrücklichem Ja zu genau diesem Text"}},
+             ("chat", "text"))),
+    ]
+
+
+async def call(db, me, name: str, a: dict) -> dict:
+    try:
+        return await _run(name, a)
+    except cc.ChatsOffline as e:
+        return {"error": str(e)}
+    except (Invalid, NotFound, ValueError) as e:
+        return {"error": str(e) or "Ging nicht"}
+
+
+async def _context() -> tuple[list[dict], dict[str, str]]:
+    """Zusammenführungen und eigene Namen (kurz gemerkt – sie ändern sich selten)."""
+    if time.monotonic() - _ctx["at"] > CTX_TTL:
+        merges, names = await asyncio.gather(cc.request("GET", "/merges"), cc.request("GET", "/names"))
+        _ctx.update(at=time.monotonic(), merges=merges.get("items") or [], names=names.get("names") or {})
+        for g in _ctx["merges"]:
+            for m in g.get("chats") or []:
+                if m.get("network"):
+                    _nets[str(m["id"])] = net_key(m["network"])
+    return _ctx["merges"], _ctx["names"]
+
+
+async def _group(chat_id: str) -> dict | None:
+    merges, _ = await _context()
+    return next((g for g in merges if str(g.get("id")) == chat_id), None)
+
+
+async def _net_of(chat_id: str) -> str:
+    if chat_id in _nets:
+        return _nets[chat_id]
+    if chat_id == "ida":
+        return "ida"
+    if chat_id.startswith("untis:"):
+        return "untis"
+    try:
+        about = await cc.request("GET", f"/chats/{chat_id}/about")
+    except (Invalid, NotFound, cc.ChatsOffline):
+        return ""   # z. B. gesicherter Chat ohne Beeper dahinter: dann eben ohne App
+    c = next((x for x in about.get("chats") or [] if str(x.get("id")) == chat_id), None)
+    _nets[chat_id] = net_key((c or {}).get("network") or "")
+    return _nets[chat_id]
+
+
+def _member_apps(g: dict) -> list[dict]:
+    return [{"chat": str(m["id"]), "app": app_name(m.get("network") or ""), "name": m.get("title") or ""} for m in g.get("chats") or []]
+
+
+async def _run(name: str, a: dict) -> dict:
+    if name == "chats_liste":
+        return await _list(a)
+    chat = str(a.get("chat") or "").strip()
+    if not chat:
+        raise Invalid("chat fehlt (ID aus chats_liste)")
+    if chat == "ida":
+        raise Invalid("Das ist dein eigener Chat mit Simon – dafür gibt es chat_search/chat_read")
+    if name == "chats_lesen":
+        return await _read(chat, a)
+    if name == "chats_suchen":
+        return await _search(chat, a)
+    if name == "chats_sprachnachricht":
+        return await _voice_text(chat, a)
+    if name == "chats_senden":
+        return await _send(chat, a)
+    return {"error": f"Unbekanntes Tool: {name}"}
+
+
+async def _list(a: dict) -> dict:
+    n = max(1, min(int(a.get("anzahl") or 20), 50))
+    params = {"q": str(a.get("suche") or "")[:100], "unread": "true" if a.get("ungelesen") else "false"}
+    got, (merges, names) = await asyncio.gather(cc.request("GET", "/chats", params=params), _context())
+    of_group = {str(m["id"]): g for g in merges for m in g.get("chats") or []}
+    out, seen = [], set()
+    for c in got.get("items") or []:
+        cid = str(c.get("id"))
+        if c.get("network"):
+            _nets[cid] = net_key(c["network"])
+        g = of_group.get(cid)
+        key = f"g:{g['id']}" if g else cid
+        if key in seen:
+            continue
+        seen.add(key)
+        last = c.get("last") or {}
+        row = {"chat": str(g["id"]) if g else cid,
+               "name": (g and (g.get("name") or names.get(str(g["id"])))) or names.get(cid) or c.get("title") or "",
+               "app": app_name(c.get("network") or ""), "typ": "gruppe" if c.get("type") == "group" else "einzeln",
+               "zuletzt": when(c.get("at") or "")}
+        if g:
+            row["zusammengefuehrt"] = _member_apps(g)
+            row.pop("app")
+        if c.get("unread"):
+            row["ungelesen"] = c["unread"]
+        if c.get("muted"):
+            row["stumm"] = True
+        if last.get("text"):
+            row["letzte"] = {"von": OWN if last.get("mine") else (last.get("sender") or row["name"]), "text": str(last["text"])[:200]}
+        out.append(row)
+        if len(out) >= n:
+            break
+    return {"anzahl": len(out), "chats": out}
+
+
+async def _shape(chat: str, g: dict | None, m: dict, title: str) -> dict:
+    part = str(m.get("chat") or chat)
+    mid = str(m.get("id"))
+    if g and "~" not in mid:
+        mid = f"{part}~{mid}"
+    row: dict = {"id": mid, "zeit": when(m.get("at") or ""), "von": OWN if m.get("mine") else (m.get("sender") or title),
+                 "app": app_name(await _net_of(part)) if (g or part != chat) else None}
+    if row["app"] is None:
+        row.pop("app")
+    if m.get("text"):
+        row["text"] = str(m["text"])[:2000]
+    if m.get("sys"):
+        row["system"] = True
+    if m.get("deleted"):
+        row["geloescht"] = True
+    if m.get("edited"):
+        row["bearbeitet"] = True
+    if m.get("reply_to"):
+        rt = str(m["reply_to"])
+        row["antwort_auf"] = f"{part}~{rt}" if g and "~" not in rt else rt
+    if m.get("reactions"):
+        row["reaktionen"] = [str(r.get("key") or r.get("emoji") or "") for r in m["reactions"] if isinstance(r, dict)][:10]
+    files = []
+    for f in m.get("files") or []:
+        x: dict = {"art": KIND.get(f.get("kind") or "", f.get("kind") or "Datei")}
+        if f.get("name") and f.get("kind") == "file":
+            x["name"] = str(f["name"])[:120]
+        if f.get("duration"):
+            x["dauer_s"] = round(float(f["duration"]))
+        if f.get("kind") == "audio":
+            if f.get("src"):
+                _voice[mid] = (part, str(f["src"]), str(f.get("mime") or ""))
+                while len(_voice) > 2000:
+                    _voice.pop(next(iter(_voice)))
+            if f.get("transcript"):
+                x["text"] = str(f["transcript"])[:4000]
+            else:
+                x["ohne_text"] = True
+        files.append(x)
+    if files:
+        row["anhaenge"] = files
+    return row
+
+
+async def _title(chat: str, g: dict | None) -> str:
+    _, names = await _context()
+    if g:
+        return g.get("name") or names.get(chat) or next((m.get("title") for m in g.get("chats") or [] if m.get("title")), "") or ""
+    return names.get(chat) or ""
+
+
+async def _read(chat: str, a: dict) -> dict:
+    n = max(1, min(int(a.get("anzahl") or 30), 100))
+    g = await _group(chat)
+    params = {"cursor": str(a["aelter"])} if a.get("aelter") else None
+    d = await cc.request("GET", f"/chats/{chat}/messages", params=params, timeout=60)
+    items = sorted(d.get("items") or [], key=lambda m: m.get("at") or "")
+    want = net_key(str(a.get("app") or "")) if a.get("app") else ""
+    if want and g:
+        items = [m for m in items if net_key(_nets.get(str(m.get("chat")), "")) == want]
+    title = await _title(chat, g)
+    rows = [await _shape(chat, g, m, title) for m in items[-n:]]
+    out: dict = {"chat": chat, "name": title, "anzahl": len(rows), "nachrichten": rows}
+    if g:
+        out["zusammengefuehrt"] = _member_apps(g)
+    else:
+        out["app"] = app_name(await _net_of(chat))
+    if d.get("more") and d.get("oldest"):
+        out["weiter"] = d["oldest"]   # → chats_lesen mit aelter=… für die Nachrichten davor
+    return out
+
+
+async def _search(chat: str, a: dict) -> dict:
+    params = {"q": str(a.get("suche") or "")[:200]}
+    if a.get("art"):
+        params["media"] = str(a["art"])
+    if not params["q"] and not a.get("art"):
+        raise Invalid("suche oder art angeben")
+    g = await _group(chat)
+    d = await cc.request("GET", f"/chats/{chat}/search", params=params, timeout=60)
+    title = await _title(chat, g)
+    items = sorted(d.get("items") or [], key=lambda m: m.get("at") or "")
+    rows = [await _shape(chat, g, m, title) for m in items[-40:]]
+    return {"chat": chat, "anzahl": len(rows), "treffer": rows}
+
+
+async def _voice_text(chat: str, a: dict) -> dict:
+    mid = str(a.get("nachricht") or "").strip()
+    hit = _voice.get(mid)
+    if not hit:   # z. B. nach einem Neustart: die neueste Seite einmal laden
+        await _read(chat, {"anzahl": 100})
+        hit = _voice.get(mid)
+    if not hit:
+        raise NotFound("Keine Sprachnachricht mit dieser id gefunden – erst mit chats_lesen laden (bei älteren Nachrichten mit aelter)")
+    part, src, mime = hit
+    params = {"src": src, "mime": mime, "chat": part}
+    if a.get("neu"):
+        params["redo"] = "true"
+    end = time.monotonic() + 100
+    while True:   # IDA Chats hält eine Anfrage bis zu 50 s offen, danach pending – dieselbe Anfrage hängt sich an die laufende Umwandlung
+        d = await cc.request("GET", "/transcript", params=params, timeout=70)
+        params.pop("redo", None)
+        if d.get("text") or not d.get("pending"):
+            break
+        if time.monotonic() > end:
+            return {"nachricht": mid, "fertig": False, "hinweis": "Die Umwandlung läuft noch – in einer Minute nochmal fragen"}
+    text = str(d.get("text") or "").strip()
+    if not text:
+        return {"nachricht": mid, "fertig": True, "text": "", "hinweis": "Kein Text erkannt (leer oder nur Geräusche)"}
+    return {"nachricht": mid, "fertig": True, "text": text[:8000]}
+
+
+async def _send(chat: str, a: dict) -> dict:
+    text = str(a.get("text") or "").strip()
+    if not text:
+        raise Invalid("text fehlt")
+    g = await _group(chat)
+    reply = str(a.get("antwort_auf") or "").strip()
+    target, how = chat, ""
+    if g:
+        members = [str(m["id"]) for m in g.get("chats") or []]
+        for m in g.get("chats") or []:
+            if m.get("network"):
+                _nets[str(m["id"])] = net_key(m["network"])
+        if a.get("app"):
+            want = "gmessages" if str(a["app"]).strip().lower() in ("sms", "rcs") else net_key(str(a["app"]))
+            target = next((c for c in members if _nets.get(c) == want), "")
+            if not target:
+                raise Invalid(f"Im Chat gibt es kein {a['app']} – möglich: {', '.join(x['app'] for x in _member_apps(g))}")
+            how = "gewählte App"
+        elif "~" in reply:
+            target, how = reply.split("~", 1)[0], "App der Nachricht, auf die geantwortet wird"
+        elif g.get("send") and str(g["send"]) in members:
+            target, how = str(g["send"]), "in IDA Chats eingestellte App"
+        else:
+            d = await cc.request("GET", f"/chats/{chat}/messages", timeout=60)
+            items = sorted(d.get("items") or [], key=lambda m: m.get("at") or "")
+            last = next((m for m in reversed(items) if m.get("chat") and not m.get("mine") and not m.get("sys")), None) \
+                or next((m for m in reversed(items) if m.get("chat")), None)
+            target = str(last["chat"]) if last else members[0]
+            how = "App, über die zuletzt geschrieben wurde"
+        if target not in members:
+            raise Invalid("Diese Nachricht gehört nicht zu dem Chat")
+    if "~" in reply:
+        part, reply = reply.split("~", 1)
+        if part != target:
+            raise Invalid("antwort_auf gehört zu einer anderen App als die, über die gesendet wird")
+    title = await _title(chat, g) or (await _title(target, None))
+    where = {"chat": target, "an": title or target, "app": app_name(await _net_of(target))}
+    if how:
+        where["warum_diese_app"] = how
+    if not a.get("bestaetigt"):
+        return {"BESTAETIGUNG_NOETIG": True, "wuerde_senden": {**where, "text": text},
+                "hinweis": "Nichts gesendet. Erst Simon Empfänger, App und Text zeigen; nach seinem Ja nochmal mit bestaetigt=true."}
+    body: dict = {"text": text}
+    if reply:
+        body["reply_to"] = reply
+    await cc.request("POST", f"/chats/{target}/send", json=body, timeout=60)
+    return {"ok": True, "gesendet": {**where, "text": text}}

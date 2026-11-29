@@ -32,7 +32,7 @@ from ..claude import prompts
 from ..errors import Invalid, NotFound
 from ..code import approvals, commit_msg, git, github, projects as code_projects, sandbox
 from ..memory import store as memory
-from . import device_tools, kalender_tools, music_tools, server_tools, tasks_tools, voice_tools, web_tools, wiki_tools
+from . import chats_tools, device_tools, kalender_tools, music_tools, server_tools, tasks_tools, voice_tools, web_tools, wiki_tools
 from .identity import Identity, get
 
 E = {"type": "string"}
@@ -138,6 +138,8 @@ def _spec(ids: list[str]) -> list[tuple[str, str, str, dict]]:
     tools += web_tools.spec()  # Internet: web_lesen immer, web_suchen mit GEMINI_API_KEY
     if tasks_tools.enabled():  # Tasks-Dienst eingerichtet (TASKS_URL): Aufgaben-App
         tools += tasks_tools.spec()
+    if chats_tools.enabled():  # IDA Chats eingerichtet (CHATS_URL): Ida liest Simons Chats (zusammengeführt, mit App je Nachricht), Senden nur mit Ja
+        tools += chats_tools.spec()
     if wiki_tools.enabled():  # Wiki-Dienst eingerichtet (WIKI_URL): Gedächtnis, Suche, Privat-Freigaben
         tools += wiki_tools.spec()
     if server_tools.enabled():  # Dashboard eingerichtet (DASHBOARD_URL): Code-Threads bedienen den Server-Stack ihres Projekts
@@ -329,6 +331,8 @@ async def _call(db: AsyncSession, me: Identity, name: str, a: dict) -> dict:
         return await wiki_tools.call(db, me, name, a)
     if name.startswith("tasks_"):
         return await tasks_tools.call(db, me, name, a)
+    if name.startswith("chats_"):
+        return await chats_tools.call(db, me, name, a)
     if name.startswith("web_"):
         return await web_tools.call(db, me, name, a)
     if name.startswith("stella_"):

@@ -397,6 +397,27 @@ zeigt der Chat drei springende Punkte.
   Beeper-Chat-ID und bis zu 8 Nachrichten davor als Kontext (Sprachnachrichten mit Transkript). Ein Tipp auf den Hinweis öffnet den Ida-Chat.
 - Ohne `IDA_URL` gibt es den Chat nicht. Anhänge und Sprachnachrichten gehen im Ida-Chat (noch) nicht.
 
+### Ida liest und schreibt deine Chats (chats_*-Tools)
+
+Umgekehrt greift Ida über IDA Chats selbst auf deine Chats zu: `backend/app/services/mcp/chats_tools.py` mit dem Client
+`chats_client.py`, intern über `CHATS_URL` (Standard in Compose `http://chats:8000`, leer = Tools aus). Das ist der bevorzugte Weg statt der
+rohen Beeper-Tools, weil hier gilt, was du in der App eingestellt hast:
+
+| Tool | Was | Wer |
+|---|---|---|
+| `chats_liste` | Chats suchen (`suche`, `ungelesen`). Zusammengeführte Chats sind ein Eintrag mit allen Apps (`zusammengefuehrt`), eigene Namen gelten. | Ida |
+| `chats_lesen` | Verlauf (älteste zuerst, `aelter` = Cursor `weiter`); jede Nachricht mit `app`, `von` („Simon“ = du), `zeit` in Europe/Berlin, Anhänge, vorhandenem Text der Sprachnachricht (sonst `ohne_text`). Optional `app` = nur eine App der Zusammenführung. | Ida |
+| `chats_suchen` | Suche in einem Chat (bei Zusammenführung in allen Apps), optional `art` = image/video/link/file. | Ida |
+| `chats_sprachnachricht` | Wandelt eine Sprachnachricht über `GET /api/v1/transcript` um, also mit der Einstellung der App (Cloudflare oder lokal), und sichert den Text in `chats.db`. Fragt bei `pending` nach (bis ~100 s). `neu=true` = neu umwandeln. | Ida |
+| `chats_senden` | Text senden – nur im Gespräch (`main_live`) und nur mit `bestaetigt=true`; ohne kommt `BESTAETIGUNG_NOETIG` mit Empfänger und App. | Ida im Chat |
+
+- **Lesen markiert nichts gelesen:** Die Tools rufen nur `GET …/messages`, nie `POST …/read`.
+- **Welche App beim Senden in zusammengeführten Chats:** `app` (z. B. `whatsapp`, `sms`) → App der Nachricht bei `antwort_auf` →
+  in der App eingestellte Sende-App (`send` der Zusammenführung) → App, über die die Person zuletzt geschrieben hat → erste.
+  Nachrichten-IDs in Zusammenführungen sind `teilchat~id`; beim Antworten geht es in den Teil-Chat mit der nackten ID.
+- **Keine Pfade für Ida:** Die `file:///`-Quellen der Sprachnachrichten merkt sich das Tool selbst (aus `chats_lesen`).
+- Der Proxy vor Beeper arbeitet Anfragen nacheinander ab – deshalb kleine Seiten (höchstens 100 Nachrichten, 50 Chats).
+
 ## WebUntis-Nachrichten
 
 Einstellungen → **WebUntis** → „Mit WebUntis anmelden“: Schule suchen (öffentliches Untis-Verzeichnis), Benutzername, Passwort. Der Dienst

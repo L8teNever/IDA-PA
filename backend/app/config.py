@@ -62,6 +62,9 @@ class Settings(BaseSettings):
     tasks_url: str = ""
     tasks_ida_token: str = ""
 
+    # IDA Chats (Dienst chats, siehe docs/CHATS.md): interne Adresse; leer = chats_*-Tools aus (Ida liest dann nur über die Beeper-Tools)
+    chats_url: str = ""
+
     # Wiki (eigener Dienst, siehe docs/WIKI.md): Adresse, Geheimnis und öffentliche URL; leer = Wiki-Funktionen aus
     wiki_url: str = ""
     wiki_ida_token: str = ""

@@ -3,7 +3,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...models import Agent, AgentSkill, Skill
-from ..mcp import kalender_tools, tasks_tools, web_tools, wiki_tools
+from ..mcp import chats_tools, kalender_tools, tasks_tools, web_tools, wiki_tools
 
 
 # Gilt in jedem Gespräch mit dem Nutzer (Chat, Code, Telefon). Schritt für Schritt fragen, nicht den ganzen Ablauf ankündigen.
@@ -80,6 +80,10 @@ def team_section(a: Agent, main_id: str, unread: int, interactive: bool) -> str:
                "lege sie mit tasks_create an (day = an welchem Tag er es macht, due = bis wann; Woerter wie morgen/freitag gehen direkt), "
                "plane, aendere und hake sie mit tasks_update/tasks_done ab und lies sie mit tasks_list – nicht mit Google Aufgaben, Erinnerungen oder Trackern, "
                "ausser er nennt die ausdruecklich. Was er klar sagt, legst du ohne Rueckfrage an." if tasks_tools.enabled() else "")
+            + (" Simons Chats (WhatsApp, Instagram, Snapchat, SMS, Signal, Discord, WebUntis …) liest du ueber IDA Chats mit den chats_*-Tools: chats_liste findet Chats "
+               "(zusammengefuehrte Chats einer Person ueber mehrere Apps sind ein Eintrag), chats_lesen zeigt den Verlauf mit der App jeder Nachricht, chats_suchen sucht, "
+               "chats_sprachnachricht wandelt Sprachnachrichten um (gesichert in IDA Chats). Lesen markiert nichts als gelesen. Senden mit chats_senden nur nach Simons "
+               "ausdruecklichem Ja zu Empfaenger und genauem Text. Die Beeper-Tools nur, wenn IDA Chats nicht geht." if chats_tools.enabled() else "")
             + (" Dauerhaftes Wissen liegt im lokalen IDA Wiki: memory/ mit wiki_search/wiki_read/wiki_memory_save/wiki_memory_patch pflegen; "
                "privat/ sind die Ordner des Nutzers fuer alles, was er selbst schnell nachschlagen will (Notizen, Listen, Projektarbeit, Dokumente) – "
                "dort liest, legst an und aenderst du direkt wie im Gedaechtnis (wiki_private_save/wiki_private_patch/wiki_private_move/wiki_private_folder), "
