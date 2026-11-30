@@ -835,6 +835,56 @@ function grpRow(g) {   // Gruppe als eine Zeile: Titel vom ersten Chat, neueste 
   return { ...head, id: g.id, av, orig_title: orig, title: g.name || orig, at: live.map((c) => c.at || "").sort().at(-1), unread: live.reduce((a, c) => a + (left(c) ? c.unread : 0), 0), snaps: live.reduce((a, c) => a + snapsLeft(c), 0),
     network: [...new Set(live.map((c) => c.network).filter(Boolean))].join(" + "), last: live.map((c) => c.last).filter(Boolean).sort((a, b) => (a.at || "").localeCompare(b.at || "")).at(-1) || null, type: live.length && live.every((c) => c.type === "group") ? "group" : "single", merged: live };
 }
+// ---------------- WhatsApp-Communities (chats/app/communities.py) ----------------
+// Die Gruppen einer Community stehen in der Liste als eine Zeile (an der Stelle der neuesten Gruppe): Name der Community, Bild der
+// Ankündigungsgruppe, neueste Nachricht mit Gruppenname davor, ungelesen zusammengezählt. Antippen öffnet eine Seite mit allen Gruppen.
+let COMMS = (() => { try { return JSON.parse(localStorage.getItem("chats-comms") || "[]"); } catch { return []; } })();
+let COMM_IDX = null;
+const isComm = (id) => typeof id === "string" && id.startsWith("comm:");
+function commOf(id) {
+  if (!COMM_IDX) { COMM_IDX = new Map(); for (const cm of COMMS) for (const x of cm.chats || []) COMM_IDX.set(x.id, cm); }
+  return COMM_IDX.get(id) || null;
+}
+async function loadComms() {
+  try {
+    COMMS = (await api("/communities")).items || []; COMM_IDX = null;
+    try { localStorage.setItem("chats-comms", JSON.stringify(COMMS)); } catch {}
+    drawList();
+  } catch { /* letzter Stand bleibt */ }
+}
+const commChat = (x) => { const c = known(x.id); return c && c.title ? c : { id: x.id, title: x.title, network: "whatsapp", type: "group", unread: 0 }; };
+function commRow(cm, members) {
+  const list = [...members].sort((a, b) => (b.at || "").localeCompare(a.at || "")), top = list[0];
+  const l = top?.last, grp = clean(top?.title || "");
+  return { id: cm.id, title: cm.title, community: true, type: "community", network: top?.network || "whatsapp", av: cm.announce || top?.id,
+    at: top?.at || "", unread: list.reduce((n, c) => n + left(c), 0),
+    last: l ? { ...l, sender: l.mine ? "" : `${grp}${l.sender ? ` · ${clean(l.sender).split(" ")[0]}` : ""}` } : null };
+}
+function commCollapse(list) {   // Gruppen einer Community → eine Zeile; Rest unverändert
+  if (!COMMS.length) return list;
+  const groups = new Map(), out = [];
+  for (const c of list) {
+    const cm = !c.merged && commOf(c.id);
+    if (!cm) { out.push(c); continue; }
+    if (!groups.has(cm.id)) { groups.set(cm.id, { cm, members: [] }); out.push(cm.id); }
+    groups.get(cm.id).members.push(c);
+  }
+  return out.map((x) => (typeof x === "string" ? commRow(groups.get(x).cm, groups.get(x).members) : x));
+}
+function commSheet(id) {   // Seite einer Community: alle Gruppen, neueste zuerst; Antippen öffnet den Chat
+  const cm = COMMS.find((x) => x.id === id); if (!cm) return;
+  closeMenu();
+  const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
+  const chats = cm.chats.map(commChat).sort((a, b) => (b.at || "").localeCompare(a.at || ""));
+  d.innerHTML = `<div class="ctx-back"></div><div class="sheet fwd gset comm"><div class="fwd-top"><span class="comm-av">${pickAv({ title: cm.title, av: cm.announce || chats[0]?.id, id: cm.id, network: "whatsapp" })}</span><b>${esc(cm.title)}<small>Community · ${chats.length} Gruppen</small></b><button class="icon-btn" data-x="close" aria-label="Schließen"><span class="ms">close</span></button></div>
+    <div class="fwd-list">${chats.map((c) => `<button class="fwd-row comm-row ${left(c) ? "unread" : ""}" data-id="${esc(c.id)}">${pickAv(c)}<span class="fwd-t"><span class="comm-t"><b>${esc(clean(c.title))}</b>${c.at ? `<span class="rtime">${when(c.at)}</span>` : ""}</span><small>${c.last ? lastLine(c) : c.id === cm.announce ? "Ankündigungen" : ""}</small></span>${left(c) ? `<span class="cnt">${left(c)}</span>` : ""}</button>`).join("")}</div></div>`;
+  d.addEventListener("click", (e) => {
+    const r = e.target.closest("[data-id]");
+    if (r) { closeMenu(); return go(r.dataset.id); }
+    if (e.target.closest("[data-x=close]") || e.target.classList.contains("ctx-back")) closeMenu();
+  });
+  document.body.append(d);
+}
 function collapse(list) {   // Mitglieder einer Gruppe verschwinden hinter der Gruppenzeile (an der Stelle des neuesten Mitglieds)
   const done = new Set(), out = [];
   for (const c of list) {
@@ -1542,7 +1592,7 @@ $("#list").addEventListener("pointerdown", (e) => {
   const stop = () => { clearTimeout(rowT); removeEventListener("pointermove", mv); removeEventListener("pointerup", stop); removeEventListener("pointercancel", stop); };
   const mv = (m) => { if (Math.abs(m.clientX - x) > 10 || Math.abs(m.clientY - y) > 10) stop(); };
   addEventListener("pointermove", mv); addEventListener("pointerup", stop); addEventListener("pointercancel", stop);
-  rowT = setTimeout(() => { stop(); const c = rowChat(r.dataset.id); if (c) { rowHeld = true; navigator.vibrate?.(10); rowMenu(c); } }, 480);
+  rowT = setTimeout(() => { stop(); const c = !isComm(r.dataset.id) && rowChat(r.dataset.id); if (c) { rowHeld = true; navigator.vibrate?.(10); rowMenu(c); } }, 480);
 });
 $("#list").addEventListener("contextmenu", (e) => {
   const r = e.target.closest(".row, .ptile"); if (!r) return;
@@ -1569,7 +1619,8 @@ function drawList() {
   const pinGrp = new Set(pinned.map((c) => c.id));
   const raw = S.q ? [...S.chats, ...(IDA ? [IDA] : []), ...UNTIS.items, ...UNTIS.teachers.filter((t) => !UNTIS.items.some((x) => x.id === t.id)).filter((c) => norm(`${c.title} ${nameOf(c.id)}`).includes(norm(S.q))), ...keptRows().filter((c) => norm(`${c.title} ${nameOf(c.id)} ${nameOf(c.orig || "")}`).includes(norm(S.q)))]
     : S.f === "archive" ? S.chats : [...S.chats, ...extraRows().filter((x) => !S.chats.some((c) => c.id === x.id))];
-  const all = collapse(showPins ? raw.filter((c) => !pinIds.has(c.id)) : raw).filter((c) => !pinGrp.has(c.id));
+  const all0 = collapse(showPins ? raw.filter((c) => !pinIds.has(c.id)) : raw).filter((c) => !pinGrp.has(c.id));
+  const all = S.q || S.f === "hidden" ? all0 : commCollapse(all0);   // Suche und „Ausgeblendet“ zeigen die Gruppen einzeln
   const rest = (S.f === "unread" && !S.q ? all.filter(left) : all.filter(shown)).sort((a, b) => S.q ? 0 : (S.f === "snap" && snapNew(b) - snapNew(a)) || (b.at || "").localeCompare(a.at || ""));
   // Listen und „Ausgeblendet“: Chats, die (noch) nicht geladen sind, kommen aus dem Gemerkten dazu
   const lb = labelOf();
@@ -1626,6 +1677,7 @@ $("#list").addEventListener("click", (e) => {
   const av = e.target.closest(".row .av"); if (av && avatarBig(av)) return;
   const r = e.target.closest(".row, .ptile");
   if (!r) return;
+  if (isComm(r.dataset.id)) return commSheet(r.dataset.id);
   go(r.dataset.id);
 });
 // Filter (Alle / Ungelesen / Ausgeblendet / Archiv / eigene Listen) hinter dem Filter-Knopf links in der Leiste unten; das Menü klappt nach oben auf
@@ -4664,7 +4716,7 @@ function live(on) {
   es = new EventSource(`${API}/stream`);
   es.onopen = () => {
     if (!esOpened) { esOpened = true; return; }
-    loadChats({ quiet: true }); loadPins(); loadNames(); loadOwnAv(); loadMerges();
+    loadChats({ quiet: true }); loadPins(); loadNames(); loadOwnAv(); loadMerges(); loadComms();
     if (S.id) loadMsgs({ quiet: true });
   };
   es.onmessage = (e) => {
@@ -4746,7 +4798,7 @@ document.addEventListener("visibilitychange", () => {
   poll(!document.hidden);
   if (document.hidden) { flushDrafts(); return live(false); }
   loadChats({ quiet: true }); loadPins(); if (S.id) { loadMsgs({ quiet: true }); clearNotes(S.id); }
-  loadMutes(); loadOrg(); loadNames(); loadOwnAv(); loadMerges(); loadSched(); loadDrafts(); loadBm(); loadCodes(); uiLoad(); live(true); checkVersion();
+  loadMutes(); loadOrg(); loadNames(); loadOwnAv(); loadMerges(); loadComms(); loadSched(); loadDrafts(); loadBm(); loadCodes(); uiLoad(); live(true); checkVersion();
 });
 // Nach einem Update: ein offener Tab hätte sonst noch den alten Code im Speicher. Beim Zurückholen (höchstens einmal pro Minute)
 // kurz die Version abfragen und neu laden, wenn sie sich geändert hat und gerade nichts getippt wird.

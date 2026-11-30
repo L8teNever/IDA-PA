@@ -1864,3 +1864,15 @@ body.light ::-webkit-scrollbar-thumb:hover { background-color: rgba(0,0,0,.35); 
 .sheet.keyrec .kr-btns button { height: 42px; padding: 0 6px; justify-content: center; border-radius: 21px; font-size: 14px; background: var(--surface-high); }
 .sheet.keyrec .kr-btns .kr-ok { background: var(--accent); color: var(--on-accent); }
 .sheet.keyrec .kr-btns .kr-ok:disabled { opacity: .4; }
+
+/* WhatsApp-Communities: Seite mit allen Gruppen (commSheet) */
+.sheet.comm .fwd-top { gap: 12px; }
+.sheet.comm .fwd-top b { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.sheet.comm .fwd-top b small { font-size: 12px; font-weight: 400; color: var(--muted); }
+.sheet.comm .comm-av .av { width: 40px; height: 40px; }
+.comm-row .fwd-t { min-width: 0; }
+.comm-row .comm-t { display: flex; align-items: baseline; gap: 8px; }
+.comm-row .comm-t b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.comm-row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.comm-row.unread .comm-t b { font-weight: 700; }
+.comm-row .cnt { margin-left: 8px; }

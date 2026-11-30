@@ -1522,3 +1522,34 @@ def test_merge_ohne_luecke(client, monkeypatch):
     assert [m["id"] for m in d2["items"]] == ["ig~9", "wa~3"]
     for g in list(store.groups()):
         client.delete(f"/api/v1/merges/{g}")
+
+
+def test_whatsapp_communities(client, monkeypatch):
+    """Communities aus Beepers Spaces: Konto-Spaces („WhatsApp (+49…)“) fallen weg, Räume werden zu lokalen Chat-IDs, die Gruppe mit dem
+    Namen der Community ist die Ankündigungsgruppe."""
+    from app import api, communities, snapdb
+    out = ("S:!bk:beeper.local|BK\t!a:beeper.local\nS:!bk:beeper.local|BK\t!b:beeper.local\nS:!bk:beeper.local|BK\t!a:beeper.local\n"
+           "S:!wa:beeper.local|WhatsApp (+4917)\t!a:beeper.local\nS:!wa:beeper.local|WhatsApp (+4917)\t!c:beeper.local\nkaputt\n")
+    sp = snapdb.parse_spaces(out)
+    assert sp["!bk:beeper.local"] == {"title": "BK", "rooms": ["!a:beeper.local", "!b:beeper.local"]}
+
+    async def spaces():
+        return sp
+
+    async def rest_chats():
+        return [{"id": "!a:beeper.local", "localChatID": "11", "title": "BK"}]
+
+    class R:
+        status_code = 200
+        def json(self): return {"localChatID": "12", "title": "Mathe"}
+
+    async def rest_get(path, **kw):
+        return R()
+    monkeypatch.setattr(snapdb, "spaces", spaces)
+    monkeypatch.setattr(api, "rest_chats", rest_chats)
+    monkeypatch.setattr(api, "rest_get", rest_get)
+    communities._cache = None
+    items = client.get("/api/v1/communities").json()["items"]
+    assert len(items) == 1 and items[0]["title"] == "BK" and items[0]["id"].startswith("comm:")
+    assert items[0]["chats"] == [{"id": "11", "title": "BK"}, {"id": "12", "title": "Mathe"}] and items[0]["announce"] == "11"
+    communities._cache = None

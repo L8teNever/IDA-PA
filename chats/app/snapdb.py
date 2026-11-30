@@ -103,6 +103,33 @@ async def run(args: str) -> str:
     return str(r.stdout or "")
 
 
+def parse_spaces(out: str) -> dict[str, dict]:
+    """„S:Space-ID|Name<TAB>Raum-ID“ → {Space-ID: {"title", "rooms": [Raum-IDs]}}."""
+    res: dict[str, dict] = {}
+    for line in out.splitlines():
+        head, _, room = line.partition("\t")
+        if not head.startswith("S:") or not ROOM.match(room.strip()):
+            continue
+        sid, _, title = head[2:].partition("|")
+        if not ROOM.match(sid):
+            continue
+        sp = res.setdefault(sid, {"title": title.strip(), "rooms": []})
+        if room.strip() not in sp["rooms"]:
+            sp["rooms"].append(room.strip())
+    return res
+
+
+async def spaces() -> dict[str, dict]:
+    """WhatsApp-Communities aus Beepers Datenbank (communities.py); {} ohne BEEPER_SSH oder bei Fehlern."""
+    if not target():
+        return {}
+    try:
+        return parse_spaces(await run("-spaces 1"))
+    except Exception as e:  # noqa: BLE001 – Windows-VM aus, SSH weg …
+        log.info("Communities nicht lesbar: %s", e)
+        return {}
+
+
 async def fill(items: list[dict]) -> None:
     """Setzt bei Snaps ohne Anhang die Anhänge aus Beepers Datenbank ein (wenn BEEPER_SSH gesetzt ist)."""
     todo = [m for m in items if isinstance(m, dict) and wants(m)]

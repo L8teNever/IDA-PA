@@ -2,11 +2,12 @@
 # Beeper gibt Snaps zum einmal Ansehen („viewLimitedMedia“) über seine API ohne Anhang heraus, obwohl das Bild da ist.
 # Aufruf: powershell -File ida-snapdb.ps1 -ids 89752,89754 → je Zeile „ID<TAB>Anhänge als JSON“. Braucht nur Windows (winsqlite3.dll).
 # Mit -room !raum:beeper.local stattdessen die Lesebestätigungen des Raums: je Zeile „R:Nutzer-ID<TAB>Zeitpunkt in ms“.
-param([string]$ids, [string]$room)
+# Mit -spaces 1 die WhatsApp-Communities (Matrix-Spaces): je Zeile „S:Space-ID|Name<TAB>Raum-ID einer Gruppe darin“.
+param([string]$ids, [string]$room, [string]$spaces)
 $ErrorActionPreference = "Stop"
 $clean = ($ids -split ",") | Where-Object { $_ -match '^\d{1,12}$' } | Select-Object -First 200
 $okRoom = $room -match '^![A-Za-z0-9._=-]{1,120}:[A-Za-z0-9.-]{1,80}$'
-if (-not $clean -and -not $okRoom) { exit 0 }
+if (-not $clean -and -not $okRoom -and $spaces -ne "1") { exit 0 }
 Add-Type -TypeDefinition @"
 using System; using System.Runtime.InteropServices; using System.Text;
 public static class IdaSq {
@@ -33,6 +34,9 @@ public static class IdaSq {
 $db = "$env:APPDATA\BeeperTexts\index.db"
 if ($okRoom) {   # Raum-ID ist oben auf harmlose Zeichen geprüft
   [Console]::Out.Write([IdaSq]::Q($db, "SELECT 'R:' || userID, timestamp FROM mx_read_receipts WHERE roomID = '$room'"))
+}
+if ($spaces -eq "1") {   # je Gruppe nur das neueste m.space.child-Ereignis zählt (leeres „via“ = herausgenommen); nur Spaces mit WhatsApp-Gruppen
+  [Console]::Out.Write([IdaSq]::Q($db, "SELECT 'S:' || e.roomID || '|' || ifnull(json_extract(s.thread,'$.title'),''), json_extract(e.event,'$.state_key') FROM mx_events e JOIN threads s ON s.threadID = e.roomID WHERE s.room_type = 'm.space' AND e.type = 'm.space.child' AND json_array_length(json_extract(e.event,'$.content.via')) > 0 AND e.id = (SELECT max(x.id) FROM mx_events x WHERE x.roomID = e.roomID AND x.type = 'm.space.child' AND json_extract(x.event,'$.state_key') = json_extract(e.event,'$.state_key')) AND EXISTS (SELECT 1 FROM threads c WHERE c.threadID = json_extract(e.event,'$.state_key') AND c.accountID LIKE 'whatsapp%')"))
 }
 if ($clean) {
   $sql = "SELECT id, json_extract(message,'$.attachments') FROM mx_room_messages WHERE id IN (" + ($clean -join ",") + ")"
