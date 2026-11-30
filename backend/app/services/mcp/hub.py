@@ -32,7 +32,7 @@ from ..claude import prompts
 from ..errors import Invalid, NotFound
 from ..code import approvals, commit_msg, git, github, projects as code_projects, sandbox
 from ..memory import store as memory
-from . import chats_tools, device_tools, kalender_tools, kontext_tools, music_tools, server_tools, tasks_tools, voice_tools, web_tools, wiki_tools
+from . import chats_tools, device_tools, info_tools, kalender_tools, kontext_tools, music_tools, server_tools, tasks_tools, voice_tools, web_tools, wiki_tools
 from .identity import Identity, get
 
 E = {"type": "string"}
@@ -53,7 +53,12 @@ def _spec(ids: list[str]) -> list[tuple[str, str, str, dict]]:
                       "days": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 6}, "description": "Wochentage zu times: 0=Mo … 6=So, leer = täglich"},
                       "on_demand": {"type": "boolean", "description": "true = ohne Zeitplan: läuft nur, wenn sie per routine_run_now (oder vom Nutzer) gestartet wird – z. B. als fester Ablauf, den du bei Bedarf auslöst"},
                       "model": model,
-                      "memory_enabled": {"type": "boolean"}, "fallback": {"type": "boolean"}, "show_on_home": on_home}
+                      "memory_enabled": {"type": "boolean"}, "fallback": {"type": "boolean"}, "show_on_home": on_home,
+                      "trigger": {"type": ["object", "null"], "description": "Nur mit IDA Info: startet die Routine sofort bei einem Wechsel am Handy (statt Zeitplan). "
+                                  "{\"type\": \"info\", \"event\": \"zone_enter|zone_leave|activity|charging_on|charging_off|battery_below|any\", "
+                                  "\"zone\": \"Bereichsname\", \"activity\": \"auto|fahrrad|gehen|laufen|still|schlafen\", \"from_activity\": \"\", "
+                                  "\"in_zone\": \"nur wenn in diesem Bereich\", \"below\": 20, \"cooldown_sec\": 600}. Beispiel „zuhause angekommen“: "
+                                  "event zone_enter, zone Zuhause. null entfernt einen Info-Auslöser."}}
     when = {**E, "description": f"Zeitpunkt JJJJ-MM-TTTHH:MM in Ortszeit ({s.timezone}), z. B. 2026-10-26T09:00 – rechne „morgen“, „Freitag“ usw. mit der aktuellen Uhrzeit um"}
     reminder_fields = {"text": {**E, "description": "Worum es geht – bei kind=remind steht genau das in der Benachrichtigung, bei task ist es die Aufgabe (muss allein verständlich sein)"},
                        "when": when,
@@ -147,6 +152,8 @@ def _spec(ids: list[str]) -> list[tuple[str, str, str, dict]]:
         tools += server_tools.spec()
     if device_tools.enabled():  # IDA Health eingerichtet (HEALTH_URL): Geräte mit ida-connect – Ida und Code-Threads (nur Geräte des Projekts)
         tools += device_tools.spec()
+    if info_tools.enabled():  # IDA Info eingerichtet (INFO_URL): Simons Handy – Ort, Aktivität, Zeitleiste, Bereiche (Ida und Stella)
+        tools += info_tools.spec()
     if voice_tools.enabled():  # Voice-Dienst eingerichtet (VOICE_URL): Stella telefoniert
         tools += [(VOICE, n, d, schema) for n, d, schema in voice_tools.spec()]
     # Spotify: Ida und Stella; am Lautsprecher gehen Pause/Weiter/Lautstärke auch ohne Spotify-Anmeldung
@@ -163,6 +170,8 @@ def _allowed(who: str, name: str, me: Identity) -> bool:
         return me.code and bool(me.chat_id)
     if who == chats_tools.SEND:  # Ida im Gespräch mit Simon; in Routinen/geplanten Aufgaben jeder Agent (der Auftrag ist Simons Ja)
         return (me.is_main and me.interactive and not me.code) or (not me.interactive and not me.code)
+    if who == info_tools.INFO:
+        return info_tools.allowed(me)
     if who == device_tools.DEVICES:
         return (me.code and bool(me.chat_id)) or (me.is_main and not me.code)
     if who == VOICE:
@@ -336,6 +345,8 @@ async def _call(db: AsyncSession, me: Identity, name: str, a: dict) -> dict:
         return await tasks_tools.call(db, me, name, a)
     if name.startswith("chats_"):
         return await chats_tools.call(db, me, name, a)
+    if name.startswith("info_"):
+        return await info_tools.call(me, name, a)
     if name.startswith("kontext_"):
         return await kontext_tools.call(db, me, name, a)
     if name.startswith("web_"):
@@ -383,20 +394,31 @@ async def _call(db: AsyncSession, me: Identity, name: str, a: dict) -> dict:
         return {"routinen": out}
     if name == "routine_create":
         fields = {k: v for k, v in a.items() if k != "trigger"}
+        trig = a.get("trigger") if isinstance(a.get("trigger"), dict) and a["trigger"].get("type") == "info" else None
+        if trig:  # Info-Auslöser darf auch der Agent setzen (ruft keine fremden Tools auf); andere nur der Nutzer
+            fields["trigger"] = trig
         if not me.is_main:
             if fields.get("agent_id") not in (None, me.agent_id):
                 raise Invalid("Keine Berechtigung: Sub-Agenten legen Routinen nur für sich selbst an")
             fields["agent_id"] = me.agent_id
         else:
             fields.setdefault("agent_id", me.agent_id)
-        r = await routine_svc.create(db, fields)
+        r = await routine_svc.create(db, fields, allow_trigger=bool(trig))
         return {"ok": True, "id": r.id, "zeitplan": routine_svc.when_text(r)}
     if name == "routine_update":
         r = await own_routine(str(a.get("id")))
         fields = {k: v for k, v in a.items() if k not in ("id", "trigger")}
         if not me.is_main and fields.get("agent_id") not in (None, me.agent_id):
             raise Invalid("Keine Berechtigung: Zuteilen darf nur der Haupt-Agent")
-        await routine_svc.update(db, r.id, fields)
+        allow = False
+        if "trigger" in a:
+            t = a["trigger"]
+            is_info = isinstance(t, dict) and t.get("type") == "info"
+            if is_info or (t is None and (r.trigger or {}).get("type") == "info"):
+                if (r.trigger or {}).get("type") not in (None, "info"):
+                    raise Invalid("Diese Routine hat einen Auslöser, den nur der Nutzer ändern kann")
+                fields["trigger"], allow = t, True
+        await routine_svc.update(db, r.id, fields, allow_trigger=allow)
         return {"ok": True}
     if name == "routine_delete":
         await routine_svc.remove(db, str(a.get("id")))

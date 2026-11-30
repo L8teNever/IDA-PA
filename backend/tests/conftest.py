@@ -114,6 +114,7 @@ def server():
         "TELNYX_API_KEY": "", "TELNYX_CONNECTION_ID": "", "TELNYX_FROM_NUMBER": "", "VOICE_TELNYX_URL": "",
         # Aufgaben-App nur, wo ein Test sie mit seinem Ersatz einschaltet (test_tasks.py); IDA_PUBLIC_URL = die Testadresse
         "TASKS_URL": "", "TASKS_IDA_TOKEN": "", "IDA_PUBLIC_URL": "",
+        "INFO_URL": "", "INFO_IDA_TOKEN": "test-info-token-123456",
     })
     import uvicorn
 

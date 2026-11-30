@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import get_settings
 from ..db import session_scope, utcnow
 from ..models import Agent, Connector, Routine, RoutineRun
-from . import jobs, providers, schedule, trigger_script, triggers
+from . import info_triggers, jobs, providers, schedule, trigger_script, triggers
 from .agents import record_run
 from .errors import Invalid, NotFound
 from .mcp.client import McpError, call_tool
@@ -29,8 +29,10 @@ async def validate_trigger(db: AsyncSession, t: dict | None) -> dict | None:
     if not t or t.get("type") in ("interval", "schedule") or (t.get("type") is None and not t.get("connector") and not t.get("code")):
         return None
     kind = t.get("type") or ("script" if t.get("code") else "mcp")
+    if kind == "info":  # Wechsel am Handy (IDA Info): kein Prüfen, Info meldet sich selbst (siehe services/info_triggers.py)
+        return info_triggers.validate(t)
     if kind not in ("mcp", "script"):
-        raise Invalid("trigger.type: mcp oder script")
+        raise Invalid("trigger.type: mcp, script oder info")
     every = int(t.get("every_sec") or 300)
     if not 10 <= every <= 86400:
         raise Invalid("Prüf-Intervall: 10 Sekunden bis 24 Stunden")
@@ -185,6 +187,8 @@ def compute_next(r: Routine):
 def when_text(r: Routine) -> str:
     t = r.trigger
     if t:
+        if t.get("type") == "info":
+            return info_triggers.describe(t)
         return f"per eigenem Skript alle {t['every_sec']} s" if t.get("type") == "script" else f"bei {t['mode']} von {t['connector']}.{t['tool']}"
     if r.on_demand:
         return "nur auf Abruf (routine_run_now oder „Jetzt ausführen“)"
@@ -269,6 +273,8 @@ async def check(routine_id: str) -> dict:
             if not r or not r.trigger:
                 raise Invalid("Diese Routine hat keinen Auslöser")
             t = dict(r.trigger)
+            if t.get("type") == "info":
+                return {"ok": True, "started": False, "note": t.get("last_note") or "wartet auf einen Wechsel von IDA Info", "preview": ""}
             if t.get("type") == "script":
                 return await _check_script(r, t)
             try:
@@ -330,6 +336,8 @@ async def due_routines() -> tuple[list[str], list[str]]:
     run, chk = [], []
     async with session_scope() as db:
         for r in (await db.scalars(select(Routine).where(Routine.enabled.is_(True)))).all():
+            if r.trigger and r.trigger.get("type") == "info":
+                continue  # wird nicht geprüft: IDA Info meldet Wechsel selbst (fire_info)
             if r.trigger:
                 last = r.trigger.get("last_check")
                 every = r.trigger.get("every_sec", 300)
@@ -371,3 +379,30 @@ def schedule_tick() -> None:
         for rid in chk:
             asyncio.get_running_loop().create_task(check_quietly(rid))
     return tick()
+
+
+async def fire_info(payload: dict) -> list[dict]:
+    """Wechsel von IDA Info: passende Routinen mit Auslöser „info“ sofort starten. → [{id, name, started, note}]"""
+    out = []
+    now = utcnow()
+    async with session_scope() as db:
+        for r in (await db.scalars(select(Routine).where(Routine.enabled.is_(True)))).all():
+            t = dict(r.trigger or {})
+            if t.get("type") != "info":
+                continue
+            fire, note, ctx = info_triggers.evaluate(t, payload, now)
+            if not note:
+                continue
+            t["last_check"] = now.isoformat()
+            started = False
+            if fire:
+                try:
+                    enqueue(r.id, "trigger", ctx)
+                    started = True
+                    t["last_fired"] = now.isoformat()
+                except Invalid:
+                    note += " – Routine läuft noch"
+            t["last_note"] = note
+            r.trigger = t  # neu zuweisen: JSON-Spalten merken Änderungen an Ort und Stelle nicht
+            out.append({"id": r.id, "name": r.name, "started": started, "note": note})
+    return out

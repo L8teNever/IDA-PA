@@ -206,6 +206,9 @@ def index_files() -> None:
         d = _files()
         d.execute("CREATE INDEX IF NOT EXISTS files_h ON files (h) WHERE h != ''")
         d.execute("CREATE INDEX IF NOT EXISTS files_ref ON files (ref) WHERE ref != ''")
+        # Prüfsummen des Altbestands stehen hier statt in files.h: eine Zeile in files zu ändern schreibt die ganze Datei neu (Videos!)
+        d.execute("CREATE TABLE IF NOT EXISTS files_hash (src TEXT PRIMARY KEY, h TEXT NOT NULL)")
+        d.execute("CREATE INDEX IF NOT EXISTS files_hash_h ON files_hash (h)")
         d.commit()
         _files_indexed = d
 
@@ -229,6 +232,9 @@ def _keeper(d: sqlite3.Connection, h: str, src: str) -> str:
     if _files_indexed is not d:
         return ""
     r = d.execute("SELECT src FROM files WHERE h=? AND ref='' AND src!=? LIMIT 1", (h, src)).fetchone()
+    if r:
+        return r[0]
+    r = d.execute("SELECT x.src FROM files_hash x JOIN files f ON f.src = x.src WHERE x.h=? AND x.src!=? LIMIT 1", (h, src)).fetchone()
     return r[0] if r else ""
 
 
@@ -244,9 +250,24 @@ def save_file(src: str, data: bytes, ct: str) -> None:
         d.commit()
 
 
+_reader: tuple[str, sqlite3.Connection] | None = None   # eigene Verbindung nur zum Lesen: dedupe_files liest Dateien ohne das Schloss
+
+
+def _read_conn() -> sqlite3.Connection | None:
+    global _reader
+    path = str(get_settings().data_dir / "chats.db")
+    if _reader is None or _reader[0] != path:
+        try:
+            _reader = (path, sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False, timeout=30))
+        except sqlite3.Error:
+            return None
+    return _reader[1]
+
+
 def dedupe_files(batch: int = 40) -> int:
     """Altbestand: die nächsten batch Dateien (nach rowid, Stand in kv „files_dedupe“) prüfen; gleiche Dateien verlieren ihre Kopie.
-    Gibt die Zahl geprüfter zurück (0 = fertig)."""
+    Gibt die Zahl geprüfter zurück (0 = fertig). Lesen und Rechnen laufen über eine eigene Verbindung ohne das Schloss – der Dienst
+    wartet nur auf das kurze Schreiben (vorher hielt jedes Video die ganze App auf)."""
     with _lock:
         d = _files()
         if _files_indexed is not d:
@@ -255,18 +276,32 @@ def dedupe_files(batch: int = 40) -> int:
         r = d.execute("SELECT v FROM kv WHERE k='files_dedupe'").fetchone()
         last = int(r[0]) if r and str(r[0]).isdigit() else 0
         rows = d.execute("SELECT rowid, src FROM files WHERE rowid > ? ORDER BY rowid LIMIT ?", (last, batch)).fetchall()
+    rd = _read_conn()
+    if rd is None or rd is d:   # ohne eigene Verbindung (z. B. Speicher nur im RAM): mit dem Schloss lesen
+        rd = None
+    hashes: dict[int, str] = {}
+    for rowid, _src in rows:
+        last = rowid
+        if rd is not None:
+            r = rd.execute("SELECT data, h, ref FROM files WHERE rowid=?", (rowid,)).fetchone()
+        else:
+            with _lock:
+                r = d.execute("SELECT data, h, ref FROM files WHERE rowid=?", (rowid,)).fetchone()
+        if not r or r[1] or r[2]:
+            continue
+        data = bytes(r[0])
+        hashes[rowid] = hashlib.sha256(data).hexdigest() if data else "leer"
+    with _lock:
+        d = _files()
         for rowid, src in rows:
-            last = rowid
-            r = d.execute("SELECT data, h, ref FROM files WHERE rowid=?", (rowid,)).fetchone()
-            if not r or r[1] or r[2]:
+            h = hashes.get(rowid)
+            if not h or not d.execute("SELECT 1 FROM files WHERE rowid=? AND src=?", (rowid, src)).fetchone():   # inzwischen gelöscht
                 continue
-            data = bytes(r[0])
-            h = hashlib.sha256(data).hexdigest() if data else "leer"
-            k = _keeper(d, h, src) if data else ""
-            if k:
-                d.execute("UPDATE files SET data=?, h=?, ref=? WHERE src=?", (b"", h, k, src))
-            else:
-                d.execute("UPDATE files SET h=? WHERE src=?", (h, src))
+            k = _keeper(d, h, src) if h != "leer" else ""
+            if k:   # Kopie: Daten weg (das ist billig), zeigt auf die Zeile mit den Daten
+                d.execute("UPDATE files SET data=?, h=?, ref=? WHERE rowid=?", (b"", h, k, rowid))
+            else:   # einzig: nur die Prüfsumme merken, die Zeile selbst bleibt unangetastet
+                d.execute("INSERT OR REPLACE INTO files_hash (src, h) VALUES (?, ?)", (src, h))
         if rows:
             d.execute("INSERT OR REPLACE INTO kv (k, v) VALUES ('files_dedupe', ?)", (str(last),))
         d.commit()
@@ -743,6 +778,8 @@ def drop_files(srcs: list[str]) -> None:
                 d.execute("UPDATE files SET data=(SELECT data FROM files WHERE src=?), ref='' WHERE src=?", (k, heirs[0]))
                 d.execute("UPDATE files SET ref=? WHERE ref=? AND src!=?", (heirs[0], k, heirs[0]))
         d.executemany("DELETE FROM files WHERE src=?", [(k,) for k in keys])
+        if _files_indexed is d:
+            d.executemany("DELETE FROM files_hash WHERE src=?", [(k,) for k in keys])
         d.commit()
 
 

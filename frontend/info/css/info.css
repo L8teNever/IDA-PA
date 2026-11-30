@@ -1,0 +1,93 @@
+/* IDA Info – baut auf dashboard.css auf (Karten, Kacheln, Knöpfe, Dialoge); hier nur das Eigene. */
+#app.if-app { display: block; overflow-y: auto; height: 100dvh; padding: 12px 12px 48px; }
+.if-wrap { max-width: 1280px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+.if-top { position: sticky; top: 0; z-index: 1000; display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 6px 8px 6px 16px; border-radius: 28px;
+  background: rgba(18, 19, 22, .86); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); }
+.if-top h1 { margin: 0; font-size: 19px; font-weight: 500; display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.if-top h1 .ms { color: var(--accent); }
+.if-top h1 small { color: var(--muted); font-size: 13px; font-weight: 400; }
+.if-tabs { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.if-tabs::-webkit-scrollbar { display: none; }
+.if-tabs button { border: 0; background: var(--surface); color: var(--muted); font: inherit; font-size: 14px; font-weight: 500; padding: 10px 16px; border-radius: 999px; display: inline-flex; gap: 6px;
+  align-items: center; cursor: pointer; white-space: nowrap; transition: background .2s, color .2s; }
+.if-tabs button .ms { font-size: 19px; }
+.if-tabs button.on { background: var(--container); color: var(--on-container); }
+
+/* Karte: dunkel wie der Rest (OSM-Kacheln invertiert) */
+.if-map { height: 46dvh; min-height: 300px; border-radius: 28px; overflow: hidden; background: #0b0c0f; z-index: 0; }
+.if-map.tall { height: calc(100dvh - 220px); }
+.if-map .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.92) contrast(.88) saturate(.6); }
+.leaflet-container { font-family: inherit; background: #0b0c0f; }
+.leaflet-control-attribution { background: rgba(18,19,22,.7) !important; color: var(--muted) !important; font-size: 10.5px; }
+.leaflet-control-attribution a { color: var(--muted) !important; }
+.leaflet-bar a { background: var(--surface-high) !important; color: var(--on-surface) !important; border-color: var(--border-subtle) !important; }
+.leaflet-popup-content-wrapper, .leaflet-popup-tip { background: var(--surface-high); color: var(--on-surface); box-shadow: 0 8px 24px rgba(0,0,0,.6); }
+.leaflet-popup-content { margin: 10px 14px; font-size: 13px; line-height: 1.45; }
+.if-me { width: 18px; height: 18px; border-radius: 50%; background: var(--accent); border: 3px solid #fff; box-shadow: 0 0 0 6px rgba(var(--accent-rgb), .28), 0 0 16px rgba(var(--accent-rgb), .8); }
+.if-pin { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--surface-highest); color: var(--on-surface); border: 2px solid rgba(255,255,255,.7); }
+.if-pin .ms { font-size: 18px; }
+.if-vertex { width: 12px; height: 12px; border-radius: 50%; background: #fff; border: 3px solid var(--accent); }
+
+.if-satz { font-size: 15px; line-height: 1.45; display: flex; gap: 10px; align-items: flex-start; }
+.if-satz .ms { color: var(--accent); }
+.if-ask { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+
+/* Zeitleiste */
+.if-day { display: flex; align-items: center; gap: 6px; }
+.if-day input[type=date] { background: var(--surface-high); border: 1px solid var(--border-subtle); color: var(--on-surface); border-radius: 12px; padding: 6px 10px; font: inherit; font-size: 14px; color-scheme: dark; }
+.if-tl { display: flex; flex-direction: column; }
+.if-seg { display: grid; grid-template-columns: 52px 40px 1fr; gap: 0 10px; align-items: stretch; cursor: pointer; border-radius: 16px; padding: 0 8px; }
+.if-seg:hover { background: var(--surface-high); }
+.if-seg.sel { background: var(--container); }
+.if-seg .tm { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; padding-top: 12px; text-align: right; }
+.if-seg .rail { position: relative; display: flex; justify-content: center; }
+.if-seg .rail::before { content: ""; position: absolute; top: 0; bottom: 0; width: 3px; border-radius: 2px; background: var(--c, var(--surface-highest)); opacity: .6; }
+.if-seg.trip .rail::before { background: repeating-linear-gradient(var(--c) 0 6px, transparent 6px 10px); opacity: .9; }
+.if-seg .dot { position: relative; margin-top: 8px; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: var(--surface-highest); color: var(--c, var(--on-surface)); z-index: 1; }
+.if-seg .dot .ms { font-size: 19px; }
+.if-seg .body { padding: 10px 0 14px; min-width: 0; }
+.if-seg .body b { font-weight: 500; font-size: 15px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.if-seg .body small { color: var(--muted); font-size: 12.5px; }
+
+/* Verlauf (wie Home Assistant) */
+.if-hist { display: flex; flex-direction: column; gap: 14px; }
+.if-hrow { display: grid; grid-template-columns: 120px 1fr; gap: 12px; align-items: center; }
+.if-hrow .lbl { font-size: 13px; color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
+.if-hrow .lbl .ms { font-size: 18px; color: var(--accent); }
+.if-bar { position: relative; height: 30px; border-radius: 8px; overflow: hidden; background: var(--surface-high); }
+.if-bar i { position: absolute; top: 0; bottom: 0; display: block; border-right: 1px solid rgba(0,0,0,.35); font-style: normal; font-size: 11.5px; color: #1b1b1f; padding: 0 6px;
+  line-height: 30px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.if-bar i:hover { filter: brightness(1.15); }
+.if-line { width: 100%; height: 70px; display: block; background: var(--surface-high); border-radius: 8px; }
+.if-axis { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin-left: 132px; font-variant-numeric: tabular-nums; }
+.if-tip { position: fixed; z-index: 2000; pointer-events: none; background: var(--surface-highest); color: var(--on-surface); font-size: 12.5px; padding: 6px 10px; border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.5); white-space: nowrap; }
+@media (max-width: 600px) { .if-hrow { grid-template-columns: 1fr; gap: 4px; } .if-axis { margin-left: 0; } }
+
+/* Bereiche */
+.if-zones { display: flex; flex-direction: column; gap: 2px; }
+.if-zone { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 14px; cursor: pointer; }
+.if-zone:hover { background: var(--surface-high); }
+.if-zone .sw-c { width: 14px; height: 14px; border-radius: 50%; flex: none; }
+.if-zone .grow { flex: 1; min-width: 0; }
+.if-zone small { color: var(--muted); font-size: 12px; }
+.if-draw { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13.5px; }
+.if-colors { display: flex; gap: 8px; flex-wrap: wrap; }
+.if-colors button { width: 28px; height: 28px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
+.if-colors button.on { border-color: #fff; }
+.if-form { display: flex; flex-direction: column; gap: 10px; }
+.if-form label { font-size: 12.5px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+.if-range { width: 100%; accent-color: var(--accent); }
+
+/* Geräte */
+.if-qr { background: #fff; border-radius: 18px; padding: 14px; width: 240px; height: 240px; margin: 0 auto; display: grid; place-items: center; }
+.if-qr img, .if-qr svg { width: 100%; height: 100%; image-rendering: pixelated; }
+.if-code { font-family: var(--mono); font-size: 26px; letter-spacing: .12em; text-align: center; }
+.if-proto { width: 100%; border-collapse: collapse; font-size: 13px; }
+.if-proto td, .if-proto th { padding: 7px 8px; text-align: left; border-bottom: 1px solid var(--border-subtle); white-space: nowrap; }
+.if-proto th { color: var(--muted); font-weight: 500; font-size: 12px; }
+.if-scroll { overflow-x: auto; }
+.if-empty { text-align: center; padding: 50px 20px; color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.if-empty .ms { font-size: 50px; color: var(--accent); }
+
+:where(#app.if-app) { overscroll-behavior: contain; }

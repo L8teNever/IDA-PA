@@ -1,0 +1,160 @@
+# IDA Info – Handy-Daten, Standort, Zeitleiste
+
+Info ist wie Health eine **eigene App** im IDA-Stack (Dienst `info`, Port 8097, Volume `info-data`), gedacht für `info.kulbarts.com`.
+Das Backend ist komplett in **Rust** (axum + SQLite), das Image ist klein und braucht nur wenige MB RAM.
+Die Handy-App (ebenfalls Rust, mit einem kleinen Kotlin-Teil) schickt Standort, Aktivität und Handy-Zustand. Ida liest das über die
+`info_*`-Tools und Routinen können auf Wechsel reagieren („Zuhause verlassen“, „Autofahrt beendet“).
+
+```
+Handy-App (Rust) ──HTTPS + Geräteschlüssel──► info.kulbarts.com/api/v1/device/*  ◄── Website (du, Cloudflare Access)
+       ▲                                       Dienst "info" (Rust, SQLite)
+       │ stille Push-Nachricht (FCM)            │            ▲
+       └────────────────────────────────────────┘            │ intern, Bearer INFO_IDA_TOKEN
+                                     Wechsel ──► IDA-Backend (info_*-Tools, Auslöser „info“ für Routinen)
+```
+
+## Entscheidungen (Stand 2026-11-30, lassen sich später ändern)
+
+| Frage | Entscheidung |
+| --- | --- |
+| Google Play Services | **ja** – Zonen (Geofencing), Aktivitätserkennung und Ortung kommen von Android selbst. Der größte Hebel beim Akku. |
+| Ortsnamen | **Nominatim** (OpenStreetMap), zwischengespeichert in `info.db`, höchstens 1 Anfrage pro Sekunde. `NOMINATIM_URL` leer = aus. |
+| Aufbewahrung | Positionen **30 Tage genau**, danach höchstens eine pro 5 Minuten. Zeitleiste und Zustandswechsel bleiben dauerhaft. |
+| Verschlüsselung | **TLS + Geräteschlüssel** (nicht Ende-zu-Ende: der Server muss die Daten lesen, um Zeitleiste und Auslöser zu berechnen). Der Schlüssel liegt auf dem Server nur als SHA-256. |
+
+## Strom sparen (Grundregeln der App)
+
+* **Kein Dauerdienst, keine offene Verbindung.** Android meldet Zonen-Wechsel und Aktivitäts-Wechsel selbst, die App wacht nur dann kurz auf.
+* **Nur Wechsel werden geschickt**, gesammelt, mit Zeitstempel. Ohne Netz landen sie in einer Warteschlange und gehen später raus.
+* **„Jetzt abfragen“** kommt als stille FCM-Nachricht über die Push-Verbindung, die Android sowieso offen hält.
+* Stufen: **grob** (letzte bekannte Position, Aktivität, Akku – praktisch null Strom), **normal** (WLAN/Funkmasten), **genau** (GPS einmal, max. 20 s).
+* **Bremse auf dem Server:** frische Daten (neueste Messung < 2 Min, nicht der letzte Upload) werden ohne Wecken beantwortet; „genau“ höchstens alle 10 Minuten; Routinen dürfen nur „grob“.
+* Google stuft Push-Nachrichten herunter, wenn sie das Handy oft ohne sichtbare Meldung wecken – mit der Bremse bleiben wir weit darunter.
+
+## Datenbank (`/data/info.db`, SQLite WAL)
+
+| Tabelle | Inhalt |
+| --- | --- |
+| `devices` | gekoppelte Handys: Name, SHA-256 des Schlüssels, FCM-Token, letzter Kontakt, letzter Stand (JSON) |
+| `positions` | Position, Genauigkeit, Geschwindigkeit, Quelle – je Gerät und Zeitpunkt (WITHOUT ROWID) |
+| `states` | **nur Wechsel**: Aktivität, Bereich, Laden, Bildschirm, WLAN, Bluetooth, Akku (in 1-%-Schritten) |
+| `segments` | fertige Zeitleiste: **Aufenthalt** (Ort/Bereich, von–bis) und **Weg** (Aktivität, von → nach, km) |
+| `zones` | Bereiche: Kreis (Mitte + Radius) oder Fläche (Punkte), Name, Farbe, Symbol |
+| `requests` | Protokoll: wer wann was abgefragt hat, Stufe, Ergebnis |
+| `geocache` | Ortsnamen von Nominatim (gerundet auf ~100 m) |
+| `kv` | Einstellungen, FCM-Dienstkonto |
+
+Die Zeitleiste wird laufend aus Positionen und Aktivität berechnet; abgeschlossene Abschnitte landen in `segments`, nur der letzte
+(offene) wird bei jeder Abfrage frisch berechnet. Dadurch bleibt sie auch nach dem Ausdünnen der Positionen vollständig.
+
+## Website `info.kulbarts.com`
+
+Gleiche Schriften, Farben und Bausteine wie die anderen IDA-Apps (`frontend/css/tokens.css`, `components.css`, `frontend/fonts`).
+Karte: Leaflet (liegt unter `frontend/vendor/leaflet`) mit OpenStreetMap-Kacheln.
+
+* **Jetzt:** Karte mit dem aktuellen Punkt, Kacheln für Aktivität, Ort/Bereich, Akku, Bildschirm, WLAN, Bluetooth – jeweils „vor 3 Min“.
+  Knopf **„Jetzt abfragen“** (grob/normal/genau).
+* **Zeitleiste:** Tag für Tag – 🏠 Aufenthalte und 🚗 Wege. Klick zeigt die Strecke auf der Karte.
+* **Verlauf:** wie bei Home Assistant: Balken je Wert über die Zeit, Akku als Linie, Zeitraum wählbar.
+* **Karte:** Strecke über einen Zeitraum, farbig nach Aktivität.
+* **Bereiche:** ansehen, neu zeichnen (Kreis oder Fläche), verschieben, umbenennen, löschen.
+* **Geräte:** koppeln (QR-Code), Zustand, letzte Meldung, Abfrage-Protokoll, FCM-Dienstkonto.
+
+## API
+
+Alles unter `/api/v1`. Oberfläche und API: der Browser nur mit **geprüftem** Cloudflare-Access-JWT (`INFO_ACCESS_TEAM` + `INFO_ACCESS_AUD`
+müssen gesetzt sein), IDA mit `Authorization: Bearer INFO_IDA_TOKEN`. Kopfzeilen wie `cf-access-authenticated-user-email` werden
+nicht ungeprüft geglaubt – wer Port 8097 direkt erreicht, kommt damit nicht rein. Ohne Access-Angaben bleibt die Website zu;
+`ALLOW_OPEN=1` öffnet alles (nur zum Testen).
+
+| Methode | Pfad | Wofür |
+| --- | --- | --- |
+| GET | `/health` | Lebenszeichen (offen) |
+| GET | `/now?device=` | aktueller Stand (Position, Bereich, Aktivität, Akku …) + Satz für Ida |
+| POST | `/request` | `{level: grob\|normal\|genau, by, wait_sec}` – weckt das Handy, wartet max. 30 s, sonst letzter Stand |
+| GET | `/timeline?day=JJJJ-MM-TT` oder `?from=&to=` | Aufenthalte und Wege |
+| GET | `/history?from=&to=&keys=activity,zone` | Zustandswechsel |
+| GET | `/track?from=&to=` | Punkte für die Karte (mit Aktivität) |
+| GET/POST | `/zones` | Bereiche; POST auch mit `address` statt Koordinaten |
+| PATCH/DELETE | `/zones/{id}` | Bereich ändern/löschen |
+| GET | `/devices`, PATCH/DELETE `/devices/{id}` | Geräte |
+| POST | `/pair-codes` | Einmal-Code zum Koppeln (10 Min) |
+| GET | `/requests` | Abfrage-Protokoll |
+| GET | `/events` | Live-Änderungen für die Website (Server-Sent Events) |
+| GET/PUT | `/settings` | Einstellungen, FCM-Dienstkonto |
+
+**Handy** (ohne Cloudflare Access, nur mit Geräteschlüssel `Authorization: Bearer <secret>`):
+
+| Methode | Pfad | Wofür |
+| --- | --- | --- |
+| POST | `/device/pair` | `{code, name, fcm_token?}` → `{device_id, secret}` |
+| POST | `/device/report` | `{points: [{t, lat, lon, acc, speed, src}], states: [{t, key, value}], state: {t, activity, battery, …}, request_id?, app_version?}` – gesammelt, `t` in ms |
+| GET | `/device/zones` | Bereiche für die Android-Zonen (mit `version`) |
+| PUT | `/device/fcm` | neues FCM-Token |
+
+**Wichtig für Cloudflare Access:** die Access-App für `info.kulbarts.com` braucht eine **Bypass-Regel für `/api/v1/device/*`**, sonst
+kommt das Handy nicht durch. Dort zählt nur der Geräteschlüssel.
+
+Stille Push-Nachricht ans Handy (FCM, nur `data`): `{t: "req", id, level, exp, sig}` mit `sig = HMAC-SHA256(secret, "id|level|exp")`
+(Schlüssel = der SHA-256 des Geräteschlüssels als Hex-Text – mehr kennt der Server nicht) – die App prüft Unterschrift und Ablauf
+(`exp` in Sekunden) und ignoriert alles andere. Sie antwortet mit `POST /device/report` und `request_id`. Ändert sich ein Bereich: `{t: "zones", version}`.
+
+## Ida
+
+| Tool | Was es macht |
+| --- | --- |
+| `info_aktuell` | aktueller Stand; `frisch=true` + `stufe` weckt das Handy |
+| `info_zeitleiste` | Aufenthalte und Wege für einen Tag oder Zeitraum |
+| `info_verlauf` | Zustandswechsel („wann bin ich heute Auto gefahren?“) |
+| `info_bereiche_liste`, `info_bereich_erstellen`, `info_bereich_bearbeiten`, `info_bereich_loeschen` | Bereiche verwalten |
+
+Dazu kommt ein kurzer Satz in Idas Kontext, z. B. „Handy (vor 4 Min): fährt Auto seit 07:31“.
+
+## Auslöser für Routinen (`trigger.type = "info"`)
+
+Info meldet jeden Wechsel sofort an `POST http://app:8000/api/v1/ext/info` (Bearer `INFO_IDA_TOKEN`). IDA prüft alle Routinen mit
+Auslöser „info“ und startet passende sofort – ohne KI für die Prüfung.
+
+```json
+{"type": "info", "event": "zone_enter", "zone": "Schule", "activity": "", "in_zone": "", "below": 20, "cooldown_sec": 600}
+```
+
+| event | feuert wenn |
+| --- | --- |
+| `zone_enter` / `zone_leave` | Bereich `zone` (Name oder id) betreten/verlassen |
+| `activity` | Aktivität wechselt zu `activity` (auto, fahrrad, gehen, laufen, still); mit `from_activity` nur von dort |
+| `charging_on` / `charging_off` | Laden beginnt/endet |
+| `battery_below` | Akku fällt unter `below` % |
+| `any` | jeder Wechsel |
+
+Optional `in_zone`: nur wenn das Handy dabei in diesem Bereich ist (z. B. „Auto beendet **und** in Schule“).
+`cooldown_sec` (Standard 600) verhindert Dauerfeuer am Bereichsrand.
+
+## Phasen
+
+| Phase | Inhalt | Stand |
+| --- | --- | --- |
+| 1 | Dienst `info`: Gerüst, Datenbank, Koppeln, Empfang, Docker und Actions, Eintrag im Stack | ✅ |
+| 2 | Handy-App: Zonen, Aktivität, Senden, Offline-Warteschlange, APK-Build | offen |
+| 3 | Website: Jetzt, Karte, Bereiche bearbeiten | ✅ |
+| 4 | Zeitleiste und Verlauf | ✅ |
+| 5 | Ida-Tools, Kontext-Satz, Auslöser für Routinen | ✅ |
+| 6 | „Jetzt abfragen“ über Push (Server ✅, App offen), Schlaf, Feinschliff am Akku | teils |
+
+## Einrichten im Stack
+
+1. In der `.env`: `INFO_IDA_TOKEN` (zufällig, z. B. `openssl rand -hex 32`), `INFO_PUBLIC_URL=https://info.kulbarts.com`,
+   `INFO_ACCESS_TEAM` + `INFO_ACCESS_AUD` (aus der Access-App).
+2. `docker compose up -d info` (Port `INFO_PORT`, Standard 8097).
+3. Cloudflare: Tunnel-Route `info.kulbarts.com → http://info:8000`, Access-App mit Bypass für `/api/v1/device/*`.
+4. Push: unter **Geräte → Push** die Schlüssel-Datei des Firebase-Dienstkontos hochladen (dasselbe Projekt wie IDA Chats).
+
+| Variable | Standard | Wofür |
+| --- | --- | --- |
+| `INFO_IDA_TOKEN` | – | IDA ↔ Info (beide Richtungen) |
+| `INFO_PUBLIC_URL` | – | Adresse für QR-Code und Links |
+| `INFO_ACCESS_TEAM`, `INFO_ACCESS_AUD` | – | Cloudflare-Access-JWT prüfen – **Pflicht für die Website** |
+| `INFO_KEEP_EXACT_DAYS` | 30 | Positionen so lange vollständig |
+| `INFO_KEEP_DAYS` | 0 | danach ganz löschen (0 = nie) |
+| `NOMINATIM_URL` | `https://nominatim.openstreetmap.org` | Ortsnamen; leer = aus |
+| `IDA_WEBHOOK_URL` | `http://app:8000/api/v1/ext/info` | Wechsel an IDA; leer = aus |

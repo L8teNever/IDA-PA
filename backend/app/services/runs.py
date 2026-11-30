@@ -99,6 +99,11 @@ async def prepare(db: AsyncSession, agent: Agent, prompt: str, *, model: str | N
     if extra:
         system += "\n" + extra
     system += "\n" + prompts.now_line()  # last: everything above stays the same between runs (prompt cache)
+    if agent.is_main and not code:  # IDA Info: ein Satz zum Handy (Ort, Aktivität, Akku) – nach der Uhrzeit, ändert sich ja auch
+        from . import info_api
+        line = await info_api.context_line()
+        if line:
+            system += "\n" + line
     servers, allow, deny = await _connectors(db, agent)
     token = identity.issue(identity.Identity(agent_id=agent.id, is_main=agent.is_main, depth=depth, memory=memory_on, interactive=interactive,
                                              chat_id=chat_id, code=bool(code), source=source))

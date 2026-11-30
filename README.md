@@ -61,6 +61,7 @@ Im Repo steht keine eigene Domain. Alle Adressen kommen aus der Konfiguration �
 | `.env` (Server-Stack) | `IDA_PUBLIC_URL` | IDA selbst: OAuth-Rücksprung, Google, Push, Link in Chats |
 | | `WIKI_PUBLIC_URL`, `KALENDER_PUBLIC_URL`, `TASKS_PUBLIC_URL`, `MAIL_PUBLIC_URL`, `CHATS_PUBLIC_URL`, `CODE_PUBLIC_URL`, `DASHBOARD_PUBLIC_URL`, `SERVER_PUBLIC_URL`, `VOICE_PUBLIC_URL` | Links zwischen den Apps |
 | | `HEALTH_PUBLIC_URL` | Install-Befehl und Koppeln in Health (ohne: kein Install-Befehl) |
+| | `INFO_PUBLIC_URL` | QR-Code zum Koppeln der Handy-App in IDA Info |
 | | `SITES_TOKEN_DOMAIN` | Websites mit „fester Adresse“ (ohne: aus) |
 | | `LINKS_DOMAINS` | Kurzlinks, erste = Standard (ohne: aus) |
 | | `CHATS_ANDROID_PACKAGE` | Paketname der Android-App für Firebase |
@@ -104,6 +105,7 @@ Details zum Umbau und zu den Entscheidungen: [docs/PLAN.md](docs/PLAN.md).
 
 Eigene Apps im Stack (eigener Port, eigene PWA): Kalender ([docs/KALENDER.md](docs/KALENDER.md)), Wiki ([docs/WIKI.md](docs/WIKI.md)),
 Code ([docs/CODE.md](docs/CODE.md)), Dashboard für den Server – Docker-Stacks, Leistung, Speicher ([docs/DASHBOARD.md](docs/DASHBOARD.md)) – und IDA Server zum Einrichten: Websites, Veröffentlichen über den Tunnel, Stacks, Dateien ([docs/SERVER.md](docs/SERVER.md)). IDA Health zeigt und bedient deine Geräte mit dem Agenten ida-connect – Messwerte im Verlauf, Shell, Dateien, Docker, Updates, Cloudflare Mesh ([docs/HEALTH.md](docs/HEALTH.md)).
+IDA Info (Rust) – Handy-Daten: Standort, Aktivität, Akku, Bereiche, Zeitleiste und Verlauf; Ida fragt sie ab, Routinen starten bei Wechseln ([docs/INFO.md](docs/INFO.md)).
 Tasks – Aufgaben-App mit Wischen (heute, geplant, erledigt) und Stella im Aufgaben-Modus ([docs/TASKS.md](docs/TASKS.md)).
 IDA Mail – Gmail im IDA-Stil: lesen, schreiben, antworten, live ([docs/MAIL.md](docs/MAIL.md)).
 IDA HTML – Code-Editor mit Live-Vorschau im Browser ([docs/HTML.md](docs/HTML.md)).

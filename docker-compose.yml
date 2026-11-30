@@ -30,6 +30,8 @@ services:
       DASHBOARD_URL: ${DASHBOARD_URL:-http://dashboard:8000}  # Code-Threads: Logs, Befehle, Updates des Server-Stacks ihres Projekts; leer = aus
       HEALTH_URL: ${HEALTH_URL:-http://health:8000}           # Geräte mit ida-connect (geraet_*-Tools für Ida und Code-Threads); leer = aus
       HEALTH_IDA_TOKEN: ${HEALTH_IDA_TOKEN:-}
+      INFO_URL: ${INFO_URL:-http://info:8000}                 # IDA Info: Handy-Daten (info_*-Tools, Auslöser „info“ für Routinen); leer = aus
+      INFO_IDA_TOKEN: ${INFO_IDA_TOKEN:-}
     ports:
       - "${IDA_PORT:-8080}:8000"
     volumes:
@@ -326,6 +328,30 @@ services:
     labels:
       com.centurylinklabs.watchtower.enable: "true"
 
+  # IDA Info – Handy-Daten (Rust): Standort, Aktivität, Akku, Bereiche, Zeitleiste und Verlauf. Die Handy-App meldet nur Wechsel;
+  # „Jetzt abfragen“ weckt sie per stiller Push-Nachricht. Davor gehört Cloudflare Access (z. B. info.example.com) mit Bypass für
+  # /api/v1/device/* (dort zählt nur der Geräteschlüssel). Ida nutzt die info_*-Tools, Wechsel gehen sofort an IDA. Siehe docs/INFO.md
+  info:
+    image: ${INFO_IMAGE:-ghcr.io/l8tenever/ida-info:latest}
+    pull_policy: always
+    restart: unless-stopped
+    environment:
+      TIMEZONE: ${TIMEZONE:-Europe/Berlin}
+      PUBLIC_URL: ${INFO_PUBLIC_URL:-}
+      IDA_TOKEN: ${INFO_IDA_TOKEN:-}                   # IDA ↔ Info, beide Richtungen
+      ACCESS_TEAM: ${INFO_ACCESS_TEAM:-}               # mit ACCESS_AUD: Info prüft das Cloudflare-Access-JWT selbst (empfohlen)
+      ACCESS_AUD: ${INFO_ACCESS_AUD:-}
+      KEEP_EXACT_DAYS: ${INFO_KEEP_EXACT_DAYS:-30}     # Positionen so lange vollständig, danach eine pro 5 Minuten
+      KEEP_DAYS: ${INFO_KEEP_DAYS:-0}                  # danach ganz löschen (0 = nie)
+      NOMINATIM_URL: ${NOMINATIM_URL:-https://nominatim.openstreetmap.org}   # Ortsnamen; leer = aus
+      IDA_WEBHOOK_URL: http://app:8000/api/v1/ext/info
+    ports:
+      - "${INFO_PORT:-8097}:8000"
+    volumes:
+      - info-data:/data        # info.db: Geräte, Positionen, Zustandswechsel, Zeitleiste, Bereiche, Abfrage-Protokoll
+    labels:
+      com.centurylinklabs.watchtower.enable: "true"
+
   # Code – eigene App (eigener Port, eigene PWA) für Projekte und Threads. Hat keine eigenen Daten: KI, Projekte, Git und
   # GitHub laufen weiter in IDA, die App reicht die Aufrufe intern an IDA weiter. Siehe docs/CODE.md
   code:
@@ -585,3 +611,4 @@ volumes:
   launcher-data:
   google-data:
   health-data:
+  info-data:

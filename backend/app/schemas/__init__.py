@@ -69,7 +69,7 @@ class ChatUpdate(BaseModel):
 
 
 class Trigger(BaseModel):
-    type: str | None = None  # mcp (fixed check) | script (own code)
+    type: str | None = None  # mcp (fixed check) | script (own code) | info (Wechsel am Handy, von IDA Info gemeldet)
     connector: str = ""
     tool: str = ""
     code: str = ""  # type script: Python code, see services/trigger_script.py
@@ -77,6 +77,14 @@ class Trigger(BaseModel):
     every_sec: int = 300
     mode: str = "new"
     contains: str = ""
+    # type info (IDA Info, services/info_triggers.py): Wechsel am Handy
+    event: str = ""
+    zone: str = ""
+    activity: str = ""
+    from_activity: str = ""
+    in_zone: str = ""
+    below: int | None = None
+    cooldown_sec: int | None = None
 
 
 class RoutineCreate(BaseModel):

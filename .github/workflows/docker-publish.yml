@@ -1,5 +1,5 @@
 # Tests (IDA: SQLite + PostgreSQL, Kalender/Wiki: SQLite, Code), dann Images bauen und nach GHCR pushen
-# (ghcr.io/<owner>/<repo>:latest, ida-kalender:latest, ida-wiki:latest, ida-code:latest, ida-dashboard:latest, ida-tasks:latest, ida-html:latest, ida-docs:latest, ida-launcher:latest, ida-google-stack:latest, ida-mail:latest, ida-chats:latest, ida-korrektur:latest, ida-whisper:latest, ida-igstories:latest, ida-piper:latest, ida-health:latest).
+# (ghcr.io/<owner>/<repo>:latest, ida-kalender:latest, ida-wiki:latest, ida-code:latest, ida-dashboard:latest, ida-tasks:latest, ida-html:latest, ida-docs:latest, ida-launcher:latest, ida-google-stack:latest, ida-mail:latest, ida-chats:latest, ida-korrektur:latest, ida-whisper:latest, ida-igstories:latest, ida-piper:latest, ida-health:latest, ida-info:latest).
 name: Test & Docker-Image
 
 on:
@@ -272,11 +272,27 @@ jobs:
       - name: pytest
         run: python -m pytest
 
+  info-test:
+    # IDA Info (Rust): Clippy ohne Warnungen und alle Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: info
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "info" }
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
   image:
-    needs: [test, kalender-test, kalender-frontend-test, wiki-test, code-test, dashboard-test, tasks-test, docs-test, google-test, launcher-test, mail-test, chats-test, korrektur-test, whisper-test, igstories-test, piper-test, health-test]
+    needs: [test, kalender-test, kalender-frontend-test, wiki-test, code-test, dashboard-test, tasks-test, docs-test, google-test, launcher-test, mail-test, chats-test, korrektur-test, whisper-test, igstories-test, piper-test, health-test, info-test]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false   # ein fehlschlagendes Image bricht die anderen nicht ab
       matrix:
         include:
           - { name: ida, dockerfile: Dockerfile, image: "ghcr.io/${{ github.repository }}" }
@@ -296,6 +312,7 @@ jobs:
           - { name: igstories, dockerfile: igstories/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-igstories" }
           - { name: piper, dockerfile: piper/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-piper" }
           - { name: health, dockerfile: health/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-health" }
+          - { name: info, dockerfile: info/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-info" }
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3

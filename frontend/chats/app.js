@@ -69,8 +69,20 @@ document.addEventListener("error", (e) => { if (e.target.classList?.contains("av
 document.addEventListener("load", (e) => { if (e.target.classList?.contains("avimg")) { AV_OK.add(e.target.getAttribute("src")); e.target.classList.add("ok"); } }, true);
 const clean = (t) => String(t || "").replace(/[­​-‏‪-‮⁠]/g, "");   // unsichtbare Zeichen in Namen
 
+// Meldungen der App ins Server-Log (api.py /clientlog): langsame/fehlgeschlagene Anfragen, Sprachaufnahme, JS-Fehler – mit Version und Gerät
+function diag(what, info = {}) {
+  try {
+    fetch(`${API}/clientlog`, { method: "POST", headers: { "content-type": "application/json" }, keepalive: true,
+      body: JSON.stringify({ what, info: { ...info, app: !!window.IDAChatsNative, v: (/\/s\/([^/]+)\//.exec(import.meta.url) || [])[1], ua: navigator.userAgent.slice(0, 120) } }) }).catch(() => {});
+  } catch { /* egal */ }
+}
 async function api(path, opts = {}) {
-  const r = await fetch(API + path, { credentials: "same-origin", cache: "no-store", redirect: "manual", ...opts, headers: { "content-type": "application/json", ...(opts.headers || {}) } });
+  const t0 = performance.now(), where = String(path).split("?")[0].replace(/\/\d{3,}|\/kept:[^/]+|\/![^/]+/g, "/…").slice(0, 80);
+  let r;
+  try { r = await fetch(API + path, { credentials: "same-origin", cache: "no-store", redirect: "manual", ...opts, headers: { "content-type": "application/json", ...(opts.headers || {}) } }); }
+  catch (e) { if (!/clientlog/.test(path)) diag("api-fehler", { where, ms: Math.round(performance.now() - t0), e: String(e?.name || e) }); throw e; }
+  const ms = Math.round(performance.now() - t0);
+  if ((ms > 2500 || r.status >= 500) && !/clientlog|stream/.test(path)) diag("api-langsam", { where, ms, status: r.status, vis: document.visibilityState });
   if (r.type === "opaqueredirect" || r.status === 401 || r.status === 403) throw Object.assign(new Error("Anmeldung abgelaufen"), { login: true });
   if (!r.ok) {
     let m = `HTTP ${r.status}`;
@@ -2220,6 +2232,7 @@ async function loadMsgs({ first = false, quiet = false, older = false } = {}) {
     if (first && !older && before === sig(S.msgs) && $("#msgs .bw")) return;   // aus dem Speicher schon richtig gezeichnet
     drawMsgs({ stick: first || atEnd, keepTop: older }); toChip();
   } catch (e) {
+    diag("msgs-fehler", { e: String(e?.stack || e?.message || e).slice(0, 300), older });
     if (older) toast(`Ältere Nachrichten: ${e.message}`);
     else if (!quiet && id === S.id) { const b = $("#msgs"); if (b) b.innerHTML = errBox(e); }
   } finally { if (older) olderBusy = false; }
@@ -4672,7 +4685,7 @@ function recMime() {
   return "";
 }
 // Schritte der Aufnahme ins Server-Log (api.py /clientlog): so sieht man, woran es am Handy hängt
-const recLog = (what, info = {}) => { try { fetch(`${API}/clientlog`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ what, info: { ...info, app: !!window.IDAChatsNative, ua: navigator.userAgent.slice(0, 120) } }), keepalive: true }).catch(() => {}); } catch { /* egal */ } };
+const recLog = diag;
 let jsErrs = 0;   // JavaScript-Fehler der App mitloggen (höchstens 20 je Sitzung)
 window.addEventListener("error", (e) => { if (e.message && jsErrs++ < 20) recLog("js-fehler", { m: String(e.message).slice(0, 200), at: `${e.filename || ""}:${e.lineno}:${e.colno}` }); });
 window.addEventListener("unhandledrejection", (e) => { if (jsErrs++ < 20) recLog("js-promise", { m: String(e.reason?.stack || e.reason).slice(0, 300) }); });

@@ -82,6 +82,10 @@ class Settings(BaseSettings):
     health_url: str = ""  # intern, z. B. http://health:8000
     health_ida_token: str = ""
 
+    # IDA Info (eigener Dienst, Rust, siehe docs/INFO.md): Handy-Daten – info_*-Tools, Satz im Kontext, Auslöser „info“ für Routinen; leer = aus
+    info_url: str = ""  # intern, z. B. http://info:8000
+    info_ida_token: str = ""  # beide Richtungen: IDA → Info (Bearer) und Info → IDA (/api/v1/ext/info)
+
     # Stella / Live-Sprache (eigener Container „voice“ aus demselben Image, siehe docs/STELLA.md).
     # In IDA: wo der Voice-Dienst intern läuft, das gemeinsame Geheimnis und die öffentliche Adresse (Browser + Telnyx).
     voice_url: str = ""  # z. B. http://voice:8000; leer = Live-Gespräch und Anrufe aus

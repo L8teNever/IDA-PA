@@ -9,6 +9,19 @@ import { setAgent, setView } from "../ui/shell.js";
 const ICONS = ["schedule", "inbox", "mail", "event", "alarm", "notifications", "savings", "menu_book", "school", "home_iot_device", "cloud", "search"];
 const MODES = { new: "bei neuen Einträgen", change: "bei jeder Änderung", contains: "wenn Text vorkommt" };
 
+// Auslöser „info“: Wechsel am Handy (IDA Info, docs/INFO.md) – IDA prüft nicht selbst, Info meldet jeden Wechsel sofort
+const INFO_EVENTS = { zone_enter: "Bereich betreten", zone_leave: "Bereich verlassen", activity: "Aktivität wechselt", charging_on: "Laden beginnt",
+  charging_off: "Laden endet", battery_below: "Akku fällt unter …", any: "jeder Wechsel" };
+const INFO_ACTS = { "": "egal", auto: "Auto", fahrrad: "Fahrrad", gehen: "zu Fuß", laufen: "Laufen", still: "ruhig", schlafen: "Schlafen" };
+function infoText(t) {
+  let s = INFO_EVENTS[t.event] || t.event;
+  if (t.event === "zone_enter" || t.event === "zone_leave") s += t.zone ? ` „${t.zone}“` : " (jeder)";
+  if (t.event === "activity") s = `Aktivität → ${INFO_ACTS[t.activity || ""]}${t.from_activity ? ` (von ${INFO_ACTS[t.from_activity]})` : ""}`;
+  if (t.event === "battery_below") s = `Akku unter ${t.below} %`;
+  if (t.in_zone) s += `, nur in „${t.in_zone}“`;
+  return s;
+}
+
 const DAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 function daysText(days) {
   const d = [...(days?.length ? days : [0, 1, 2, 3, 4, 5, 6])].sort();
@@ -20,7 +33,7 @@ function daysText(days) {
 const timesText = (r) => `🕐 ${daysText(r.days)} ${r.times.join(", ")}`;
 function whenText(r) {
   if (r.on_demand) return "🔗 nur auf Abruf";
-  return r.trigger ? (r.trigger.type === "script" ? "🔔 eigener Code" : `🔔 ${MODES[r.trigger.mode]}`) : r.times?.length ? timesText(r) : every(r.interval_min);
+  return r.trigger ? (r.trigger.type === "info" ? `📍 ${infoText(r.trigger)}` : r.trigger.type === "script" ? "🔔 eigener Code" : `🔔 ${MODES[r.trigger.mode]}`) : r.times?.length ? timesText(r) : every(r.interval_min);
 }
 
 export async function routinesPage() {
@@ -32,7 +45,7 @@ export async function routinesPage() {
     <a class="add-btn" href="/routinen/neu"><span class="ms">add</span>Neue Routine</a>
     <div id="routinePageList">${list.length ? list.map((r) => {
       const a = agentOf(r.agent_id), c = colors(a);
-      const next = r.running ? "läuft gerade" : !r.enabled ? "Pausiert" : r.trigger ? `prüft ${everySec(r.trigger.every_sec)}` : r.next_run ? "Nächste: " + fmtDateTime(r.next_run) : "";
+      const next = r.running ? "läuft gerade" : !r.enabled ? "Pausiert" : r.trigger?.type === "info" ? "wartet auf das Handy" : r.trigger ? `prüft ${everySec(r.trigger.every_sec)}` : r.next_run ? "Nächste: " + fmtDateTime(r.next_run) : "";
       return `<div class="rcard ${r.enabled ? "" : "off"}" data-href="/routinen/${r.id}">
         <span class="ric" style="background:${c["--container"]};color:${c["--accent"]}"><span class="ms">${esc(r.icon)}</span></span>
         <div class="rmain"><b>${esc(r.name)}</b><div class="rdesc">${esc(r.prompt.slice(0, 90))}</div>
@@ -64,14 +77,14 @@ export async function routineDetail({ id }) {
     ${r.enabled ? "" : `<div class="state-note"><span class="ms">pause_circle</span><span>Diese Routine ist pausiert und startet nicht von selbst. „Jetzt ausführen“ geht trotzdem.</span></div>`}
     <div class="pcard">
       <div class="kv"><span>Agent</span><b style="color:${c["--accent"]}">${esc(a.name)}</b></div>
-      <div class="kv"><span>Start</span><b>${r.on_demand ? "nur auf Abruf – startet nur, wenn ein Agent sie per MCP aufruft (routine_run_now) oder du „Jetzt ausführen“ drückst" : t?.type === "script" ? `eigener Code · prüft ${everySec(t.every_sec)}` : t ? `${esc(t.connector)} › ${esc(t.tool)} · ${MODES[t.mode]}${t.contains ? ` „${esc(t.contains)}“` : ""} · ${everySec(t.every_sec)}` : r.times?.length ? esc(timesText(r)) : every(r.interval_min)}</b></div>
+      <div class="kv"><span>Start</span><b>${r.on_demand ? "nur auf Abruf – startet nur, wenn ein Agent sie per MCP aufruft (routine_run_now) oder du „Jetzt ausführen“ drückst" : t?.type === "info" ? `Handy (IDA Info): ${esc(infoText(t))}${t.cooldown_sec ? ` · danach ${Math.round(t.cooldown_sec / 60)} Min Pause` : ""}` : t?.type === "script" ? `eigener Code · prüft ${everySec(t.every_sec)}` : t ? `${esc(t.connector)} › ${esc(t.tool)} · ${MODES[t.mode]}${t.contains ? ` „${esc(t.contains)}“` : ""} · ${everySec(t.every_sec)}` : r.times?.length ? esc(timesText(r)) : every(r.interval_min)}</b></div>
       <div class="kv"><span>Modell</span><b>${esc(r.model ? modelInfo(r.model).name : "wie der Agent")}</b></div>
       <div class="kv"><span>Account</span><b>${esc(r.account_id ? (state.boot.accounts.find((x) => x.id === r.account_id)?.name || r.account_id) : "wie der Agent")}</b></div>
       <div class="kv"><span>Limit-Fallback</span><b>${r.fallback === null ? "wie der Agent" : r.fallback ? "an" : "aus"}</b></div>
       <div class="kv"><span>Gedächtnis</span><b>${r.memory_enabled === null ? "wie der Agent" : r.memory_enabled ? "an" : "aus"}</b></div>
       ${r.trackers?.length ? `<div class="kv"><span>Tracker</span><b>startet, wenn ${r.trackers.map((x) => `<a href="/tracker/${x.id}">„${esc(x.name)}“</a>`).join(", ")} zur Uhrzeit nicht abgehakt ist</b></div>` : ""}
       <div class="kv"><span>Startseite</span><b>${r.show_on_home ? "im Tagesplan" : "nicht im Tagesplan"}</b></div>
-      ${t ? `<div class="kv"><span>Letzte Prüfung</span><b>${t.last_check ? fmtDateTime(t.last_check) : "noch nicht"}${t.last_error ? ` · ⚠ ${esc(t.last_error)}` : t.last_note ? ` · ${esc(t.last_note)}` : ""}</b></div>
+      ${t ? `<div class="kv"><span>${t.type === "info" ? "Zuletzt passend" : "Letzte Prüfung"}</span><b>${t.last_check ? fmtDateTime(t.last_check) : "noch nicht"}${t.last_error ? ` · ⚠ ${esc(t.last_error)}` : t.last_note ? ` · ${esc(t.last_note)}` : ""}</b></div>
              ${t.last_fired ? `<div class="kv"><span>Zuletzt ausgelöst</span><b>${fmtDateTime(t.last_fired)}</b></div>` : ""}`
            : `<div class="kv"><span>Nächster Lauf</span><b>${!r.enabled ? "pausiert" : r.on_demand ? "wenn aufgerufen" : r.next_run ? fmtDateTime(r.next_run) : "–"}</b></div>`}
     </div>
@@ -105,10 +118,11 @@ export async function routineForm({ id } = {}) {
   setView("page");
   const [r, connectors] = await Promise.all([id ? api.get(`/routines/${id}`) : null, api.get("/connectors")]);
   const f = r ? { ...r } : { name: "", icon: "schedule", prompt: "", agent_id: mainAgent().id, model: null, account_id: null, interval_min: 60, trigger: null, fallback: null, memory_enabled: null, times: null, days: null, show_on_home: false };
-  let mode = f.on_demand ? "demand" : f.trigger ? "mcp" : f.times?.length ? "times" : "interval";
+  let mode = f.on_demand ? "demand" : f.trigger?.type === "info" ? "info" : f.trigger ? "mcp" : f.times?.length ? "times" : "interval";
+  const it = f.trigger?.type === "info" ? { ...f.trigger } : { type: "info", event: "zone_enter", zone: "", activity: "", from_activity: "", in_zone: "", below: 20, cooldown_sec: 600 };
   let times = f.times?.length ? [...f.times] : ["07:00"];
   let days = f.days?.length ? [...f.days] : [0, 1, 2, 3, 4, 5, 6];
-  const t = f.trigger ? { ...f.trigger } : { connector: connectors.find((c) => c.tools.length)?.id || "", tool: "", args: {}, every_sec: 60, mode: "new", contains: "" };
+  const t = f.trigger && f.trigger.type !== "info" ? { ...f.trigger } : { connector: connectors.find((c) => c.tools.length)?.id || "", tool: "", args: {}, every_sec: 60, mode: "new", contains: "" };
   let kind = t.type === "script" ? "script" : "mcp";
   if (!t.code) t.code = exampleScript(connectors);
   const unit = f.interval_min % 1440 === 0 ? 1440 : f.interval_min % 60 === 0 ? 60 : 1;
@@ -134,7 +148,7 @@ export async function routineForm({ id } = {}) {
       </section>
       <section class="rf-sec">
         <h2 class="rf-h"><span class="ms">event_repeat</span>Wann starten?</h2>
-      <div class="seg" id="fMode"><button type="button" data-m="interval" class="${mode === "interval" ? "on" : ""}">⏱ Intervall</button><button type="button" data-m="times" class="${mode === "times" ? "on" : ""}">🕐 Uhrzeiten</button><button type="button" data-m="mcp" class="${mode === "mcp" ? "on" : ""}">🔔 Bei Neuem</button><button type="button" data-m="demand" class="${mode === "demand" ? "on" : ""}">🔗 Auf Abruf</button></div>
+      <div class="seg" id="fMode"><button type="button" data-m="interval" class="${mode === "interval" ? "on" : ""}">⏱ Intervall</button><button type="button" data-m="times" class="${mode === "times" ? "on" : ""}">🕐 Uhrzeiten</button><button type="button" data-m="mcp" class="${mode === "mcp" ? "on" : ""}">🔔 Bei Neuem</button><button type="button" data-m="info" class="${mode === "info" ? "on" : ""}">📍 Handy</button><button type="button" data-m="demand" class="${mode === "demand" ? "on" : ""}">🔗 Auf Abruf</button></div>
       <p class="sub-intro rf-once-hint"><span class="ms">alarm</span>Routinen wiederholen sich. Soll etwas nur <b>einmal</b> passieren, z. B. „morgen um 9“, nimm eine <a href="/erinnerungen">Erinnerung</a>.</p>
       ${mode === "times" ? `
         <div class="flabel" style="margin-top:4px">Uhrzeiten</div>
@@ -144,6 +158,16 @@ export async function routineForm({ id } = {}) {
         <div class="chipset" id="fDays">${DAYS.map((d, i) => `<button type="button" data-d="${i}" class="${days.includes(i) ? "on" : ""}">${d}</button>`).join("")}
           <button type="button" class="day-preset" data-preset="all">täglich</button><button type="button" class="day-preset" data-preset="week">Mo–Fr</button><button type="button" class="day-preset" data-preset="weekend">Wochenende</button></div>
         <div class="rf-sum"><span class="ms">info</span><span>Läuft <b>${esc(daysText(days))}</b> um <b>${esc(times.join(", ") || "–")} Uhr</b> · deutsche Zeit, Sommer-/Winterzeit wird beachtet</span></div>`
+      : mode === "info" ? `
+        <p class="sub-intro" style="margin:0 4px 10px">Startet <b>sofort</b>, wenn sich am Handy etwas ändert (IDA Info meldet jeden Wechsel) – <b>ohne KI für die Prüfung</b>. Bereiche legst du in IDA Info an oder sagst Ida z. B. „Mach einen Bereich um die Schule“.</p>
+        <div class="fld-row"><label class="fld"><span>Wenn</span><select id="iEvent">${Object.entries(INFO_EVENTS).map(([k, v]) => `<option value="${k}" ${it.event === k ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+        ${it.event === "zone_enter" || it.event === "zone_leave" ? `<label class="fld"><span>Bereich (Name, leer = jeder)</span><input id="iZone" maxlength="60" value="${esc(it.zone)}" placeholder="z. B. Zuhause"></label>` : ""}
+        ${it.event === "battery_below" ? `<label class="fld"><span>unter … %</span><input id="iBelow" type="number" min="1" max="99" value="${it.below ?? 20}"></label>` : ""}</div>
+        ${it.event === "activity" ? `<div class="fld-row"><label class="fld"><span>wechselt zu</span><select id="iAct">${Object.entries(INFO_ACTS).map(([k, v]) => `<option value="${k}" ${(it.activity || "") === k ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+          <label class="fld"><span>von (optional)</span><select id="iFrom">${Object.entries(INFO_ACTS).map(([k, v]) => `<option value="${k}" ${(it.from_activity || "") === k ? "selected" : ""}>${v}</option>`).join("")}</select></label></div>` : ""}
+        <div class="fld-row"><label class="fld"><span>nur wenn gerade in Bereich (optional)</span><input id="iIn" maxlength="60" value="${esc(it.in_zone || "")}" placeholder="z. B. Schule"></label>
+        <label class="fld"><span>danach Pause (Minuten)</span><input id="iCool" type="number" min="0" max="10080" value="${Math.round((it.cooldown_sec ?? 600) / 60)}"></label></div>
+        <div class="rf-sum"><span class="ms">info</span><span>Startet bei: <b>${esc(infoText(it))}</b>. Die Pause verhindert Dauerfeuer, wenn du am Rand eines Bereichs stehst.</span></div>`
       : mode === "demand" ? `
         <div class="rf-sum"><span class="ms">info</span><span><b>Kein Zeitplan.</b> Die Routine startet nur, wenn ein Agent sie per MCP aufruft (<code>routine_run_now</code>, gern mit einem Hinweis für den Lauf) oder du auf „Jetzt ausführen“ drückst. So kann z. B. Ida einen festen Ablauf anstoßen, wenn sie ihn braucht.</span></div>`
       : mode === "interval" ? `
@@ -187,6 +211,13 @@ export async function routineForm({ id } = {}) {
     f.fallback = tri3($("fFallback").value); f.memory_enabled = tri3($("fMemory").value);
     if ($("fEvery")) f.interval_min = Math.max(1, Math.round(+$("fEvery").value * +$("fUnit").value));
     if ($("tCode")) { t.code = $("tCode").value; t.every_sec = +$("tEverySc").value; }
+    if ($("iEvent")) {
+      it.event = $("iEvent").value;
+      if ($("iZone")) it.zone = $("iZone").value.trim();
+      if ($("iBelow")) it.below = +$("iBelow").value;
+      if ($("iAct")) { it.activity = $("iAct").value; it.from_activity = $("iFrom").value; }
+      it.in_zone = $("iIn").value.trim(); it.cooldown_sec = Math.max(0, Math.round(+$("iCool").value * 60));
+    }
     if ($("tConn")) {
       t.connector = $("tConn").value; t.tool = $("tTool").value; t.args = $("tArgs").value;
       t.every_sec = +$("tEvery").value; t.mode = $("tMode").value; if ($("tContains")) t.contains = $("tContains").value;
@@ -221,6 +252,8 @@ export async function routineForm({ id } = {}) {
     $("fAgents").onclick = (e) => { const b = e.target.closest("[data-a]"); if (!b) return; keep(); f.agent_id = b.dataset.a; draw(); };
     $("fHome").onclick = () => { f.show_on_home = !f.show_on_home; $("fHome").classList.toggle("on", f.show_on_home); };
     $("fMode").onclick = (e) => { const b = e.target.closest("[data-m]"); if (!b) return; keep(); mode = b.dataset.m; draw(); };
+    if ($("iEvent")) $("iEvent").onchange = () => { keep(); draw(); };
+    if ($("iAct")) $("iAct").onchange = $("iFrom").onchange = () => { keep(); draw(); };
     if ($("tKind")) $("tKind").onclick = (e) => { const b = e.target.closest("[data-k]"); if (!b) return; keep(); kind = b.dataset.k; draw(); };
     if ($("tCode")) bindScriptEditor(connectors, keep, t);
     if ($("tConn")) {
@@ -248,7 +281,8 @@ export async function routineForm({ id } = {}) {
         if (!days.length) { $("fErr").textContent = "Mindestens einen Tag auswählen."; return; }
         body.times = times; body.days = days;
         if (id) { body.trigger = null; }
-      } else body.trigger = kind === "script" ? { type: "script", code: t.code, every_sec: t.every_sec } : { ...t, type: "mcp", code: "" };
+      } else if (mode === "info") body.trigger = { ...it };
+      else body.trigger = kind === "script" ? { type: "script", code: t.code, every_sec: t.every_sec } : { ...t, type: "mcp", code: "" };
       try {
         const out = id ? await api.patch(`/routines/${id}`, body) : await api.post("/routines", body);
         toast(id ? "Gespeichert" : "Routine angelegt");
