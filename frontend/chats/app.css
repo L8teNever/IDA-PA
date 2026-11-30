@@ -33,6 +33,7 @@ button { cursor: pointer; font: inherit; }
 .net { font-size: 11px; padding: 2px 8px; border-radius: 8px; background: var(--surface-high); color: var(--muted); text-transform: capitalize; }
 .cnt { min-width: 22px; height: 22px; padding: 0 7px; border-radius: 11px; background: var(--accent); color: var(--on-accent); font-size: 12px; font-weight: 600; display: grid; place-items: center; margin-left: auto; flex: none; }
 .more { height: 44px; width: 100%; border: 0; border-radius: 22px; background: var(--surface-high); color: var(--on-surface); margin-top: 8px; }
+.qsep { font-size: 12px; font-weight: 600; color: var(--muted); padding: 14px 12px 6px; }
 .empty, .conv-empty { color: var(--muted); font-size: 14px; text-align: center; padding: 48px 8px; }
 .empty .ms, .conv-empty .ms { display: block; font-size: 36px; margin-bottom: 8px; }
 .empty .btn { margin-top: 14px; height: 44px; padding: 0 20px; border: 0; border-radius: 22px; background: var(--accent); color: var(--on-accent); font-weight: 600; }

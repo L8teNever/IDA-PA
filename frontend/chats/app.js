@@ -205,6 +205,7 @@ function routeNow() {
   NEXT_ONLY = null;
   document.querySelectorAll("#list .row").forEach((r) => r.classList.toggle("sel", r.dataset.id === id));
   if (!$("#list .row") || hadDraft) drawList();
+  if (!id) discardRec();   // Chat verlassen: laufende Aufnahme verwerfen, Mikrofon frei
   if (id) { openChat(); clearNotes(id); } else { $("#conv").innerHTML = `<div class="conv-empty"><span class="ms">forum</span><p>Wähle einen Chat aus.</p></div>`; bgApply(); }
 }
 
@@ -766,6 +767,21 @@ function localFind(q) {
   for (const g of MERGES) if (hit(`${g.name || ""} ${g.chats.map((c) => `${c.title} ${nameOf(c.id)}`).join(" ")}`)) g.chats.forEach((c) => ids.add(c.id));
   for (const c of [...DIR.values(), ...S.chats]) if (hit(`${c.title} ${nameOf(c.id)} ${netName(c.network)}`)) ids.add(c.id);
   return [...ids].map((id) => S.chats.find((x) => x.id === id) || DIR.get(id)).filter(Boolean).map(withName).sort((a, b) => (b.at || "").localeCompare(a.at || "")).slice(0, 60);
+}
+// Suche sortieren: Name beginnt mit der Suche (0) > ein Wort im Namen beginnt so (1) > steht irgendwo im Namen (2) > eigener Name,
+// Chats eines Zusammenschlusses oder App (3) > was Beeper nur ungefähr findet (4, unter „Weitere Treffer“); je Stufe das Neueste oben
+function qRanker(q) {
+  const words = norm(q).split(/\s+/).filter(Boolean), whole = words.join(" "), memo = new Map();
+  const rank = (c) => {
+    const t = norm(c.title || ""), ws = t.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    if (!words.length) return 0;
+    if (t.startsWith(whole)) return 0;
+    if (words.every((w) => ws.some((x) => x.startsWith(w)))) return 1;
+    if (words.every((w) => t.includes(w))) return 2;
+    const more = norm(`${nameOf(c.id)} ${c.orig_title || ""} ${(c.merged || []).map((m) => `${m.title || ""} ${nameOf(m.id)}`).join(" ")} ${netName(c.network)}`);
+    return words.every((w) => `${t} ${more}`.includes(w)) ? 3 : 4;
+  };
+  return (c) => { if (!memo.has(c.id)) memo.set(c.id, rank(c)); return memo.get(c.id); };
 }
 const dupKey = (c) => `${norm(c.orig_title || c.title || "").replace(/[\u2066-\u2069\s]/g, "")}|${String(c.network || "").toLowerCase().split("|")[0].split(".")[0]}`;
 // Tote Chats: Was das Gerät sich gemerkt hat, Beeper aber nicht mehr kennt (gelöscht, Konto neu verbunden), fliegt aus dem
@@ -1621,7 +1637,8 @@ function drawList() {
     : S.f === "archive" ? S.chats : [...S.chats, ...extraRows().filter((x) => !S.chats.some((c) => c.id === x.id))];
   const all0 = collapse(showPins ? raw.filter((c) => !pinIds.has(c.id)) : raw).filter((c) => !pinGrp.has(c.id));
   const all = S.q || S.f === "hidden" ? all0 : commCollapse(all0);   // Suche und „Ausgeblendet“ zeigen die Gruppen einzeln
-  const rest = (S.f === "unread" && !S.q ? all.filter(left) : all.filter(shown)).sort((a, b) => S.q ? 0 : (S.f === "snap" && snapNew(b) - snapNew(a)) || (b.at || "").localeCompare(a.at || ""));
+  const qr = S.q ? qRanker(S.q) : null;
+  const rest = (S.f === "unread" && !S.q ? all.filter(left) : all.filter(shown)).sort((a, b) => qr ? qr(a) - qr(b) || (b.at || "").localeCompare(a.at || "") : (S.f === "snap" && snapNew(b) - snapNew(a)) || (b.at || "").localeCompare(a.at || ""));
   // Listen und „Ausgeblendet“: Chats, die (noch) nicht geladen sind, kommen aus dem Gemerkten dazu
   const lb = labelOf();
   if (!S.q && (lb || S.f === "hidden")) {
@@ -1650,7 +1667,7 @@ function drawList() {
   const tile = (c) => `<button type="button" class="ptile ${left(c) ? "unread" : ""} ${c.id === S.id ? "sel" : ""}" data-id="${esc(c.id)}">
       <span class="pav">${igRing(c, pickAv(c))}${left(c) ? `<span class="cnt">${c.unread}</span>` : ""}</span>
       <span class="pname"><span>${esc(clean(c.title))}</span>${isMuted(c.id) ? '<span class="ms">notifications_off</span>' : ""}</span></button>`;
-  $("#list").innerHTML = (pinned.length ? `<div class="pins">${pinned.map(tile).join("")}</div>` : "") + (showPins ? codeCard() : "") + rest.map((c) => row(c, false)).join("")
+  $("#list").innerHTML = (pinned.length ? `<div class="pins">${pinned.map(tile).join("")}</div>` : "") + (showPins ? codeCard() : "") + rest.map((c, i) => (qr && i && qr(c) === 4 && qr(rest[i - 1]) < 4 ? '<div class="qsep">Weitere Treffer</div>' : "") + row(c, false)).join("")
     + (S.q && S.busyQ ? '<div class="more" id="qbusy"><span class="ms">refresh</span></div>' : "")
     + (S.next ? '<button class="more" id="more" aria-label="Mehr laden"><span class="ms">refresh</span></button>' : "");
   moreObs.disconnect(); if ($("#more")) moreObs.observe($("#more"));   // kommt das Ende in Sicht, lädt die nächste Seite von selbst
@@ -2091,6 +2108,7 @@ function refreshReadBar() {   // nur bei echtem Wechsel anfassen – sonst flack
   const ub = $("#unseenBtn"); if (ub) ub.hidden = want;
 }
 async function openChat() {
+  discardRec();   // eine laufende Aufnahme gehört zum alten Chat: verwerfen, sonst bleibt R.rec hängen und das Mikrofon reagiert nicht mehr
   drawn = { id: null, ids: new Set() };   // auch derselbe Chat noch einmal: Auftritt von vorn
   $("#conv").innerHTML = `${head()}<div class="msgs" id="msgs"><div class="skel"></div><div class="skel"></div></div>
     <div class="dock" id="dock">${readBar(cur())}<div class="fixbar float" id="fixbar" hidden></div><div class="replybar float" id="replybar" hidden></div><form class="composer" id="form">
@@ -4646,18 +4664,30 @@ function recMime() {
   for (const t of ["audio/ogg;codecs=opus", "audio/webm;codecs=opus", "audio/mp4", "audio/webm"]) if (window.MediaRecorder?.isTypeSupported?.(t)) return t;
   return "";
 }
+let recBusy = false;
 async function startRec() {
-  if (R.rec) return;
-  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast("Aufnehmen geht in diesem Browser nicht");
+  // Hängt noch eine alte Aufnahme (Recorder vom System beendet, Leiste weg), wird sie verworfen. Vorher kam man hier nie weiter,
+  // und das Mikrofon reagierte bis zum Neuladen der App gar nicht mehr.
+  if (R.rec && (R.rec.state === "inactive" || !$("#recbar") || $("#recbar").hidden)) discardRec();
+  if (R.rec || recBusy) return;
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast("Aufnehmen geht hier nicht");
+  recBusy = true;
   try {
-    // Echounterdrückung aus: beim Aufnehmen läuft nichts, und sie macht die Stimme dumpf und blechern. Rauschfilter und Pegel bleiben.
-    R.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, sampleRate: 48000, echoCancellation: false, noiseSuppression: true, autoGainControl: true } });
-  } catch { return toast("Kein Zugriff aufs Mikrofon – in den Browser-Einstellungen erlauben"); }
-  const mime = recMime();
-  R.rec = new MediaRecorder(R.stream, mime ? { mimeType: mime, audioBitsPerSecond: 128000 } : undefined);
+    try {
+      // Echounterdrückung aus: beim Aufnehmen läuft nichts, und sie macht die Stimme dumpf und blechern. Rauschfilter und Pegel bleiben.
+      R.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, sampleRate: 48000, echoCancellation: false, noiseSuppression: true, autoGainControl: true } });
+    } catch (e) {
+      try { R.stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }   // manche WebViews mögen die Wünsche oben nicht
+      catch (e2) { return toast(micError(e2 || e)); }
+    }
+    const mime = recMime();
+    try { R.rec = new MediaRecorder(R.stream, mime ? { mimeType: mime, audioBitsPerSecond: 128000 } : undefined); }
+    catch { try { R.rec = new MediaRecorder(R.stream); } catch (e) { R.stream.getTracks().forEach((t) => t.stop()); R.stream = null; R.rec = null; return toast(`Aufnehmen geht nicht (${e?.name || "Fehler"})`); } }
+  } finally { recBusy = false; }
   R.chunks = []; R.levels = []; R.start = Date.now(); R.paused = 0; R.pauseAt = 0;
   R.rec.ondataavailable = (e) => e.data.size && R.chunks.push(e.data);
-  R.rec.start(250);
+  R.rec.onerror = () => { toast("Aufnahme abgebrochen"); discardRec(); };
+  try { R.rec.start(250); } catch (e) { toast(`Aufnehmen geht nicht (${e?.name || "Fehler"})`); return discardRec(); }
   try {
     R.ctx = new (window.AudioContext || window.webkitAudioContext)();
     R.ana = R.ctx.createAnalyser(); R.ana.fftSize = 512;
@@ -4678,6 +4708,20 @@ async function startRec() {
     w.innerHTML = R.levels.slice(-n).map((l) => `<i style="height:${Math.round(l * 100)}%"></i>`).join("");
     if (el > 15 * 60) recAction("send");   // höchstens 15 Minuten
   }, 100);
+}
+function micError(e) {
+  const n = e?.name || "";
+  if (n === "NotAllowedError" || n === "SecurityError") return window.IDAChatsNative ? "Mikrofon nicht erlaubt – in den Android-Einstellungen bei IDA Chats unter Berechtigungen erlauben" : "Mikrofon nicht erlaubt – in den Browser-Einstellungen erlauben";
+  if (n === "NotFoundError") return "Kein Mikrofon gefunden";
+  if (n === "NotReadableError" || n === "AbortError") return "Mikrofon ist gerade belegt (Anruf oder andere App?)";
+  return `Kein Zugriff aufs Mikrofon (${n || "Fehler"})`;
+}
+function discardRec() {   // Aufnahme ohne Senden verwerfen und Mikrofon freigeben
+  const r = R.rec; R.rec = null;
+  if (r) { r.onstop = null; r.onerror = null; r.ondataavailable = null; try { if (r.state !== "inactive") r.stop(); } catch { /* egal */ } }
+  R.chunks = []; stopRec(); R.stream = null; R.ctx = null; R.ana = null;
+  document.getElementById("recbar")?.classList.remove("paused");
+  const pb = document.querySelector('[data-rec="pause"] .ms'); if (pb) pb.textContent = "pause";
 }
 const recElapsed = () => (((R.pauseAt || Date.now()) - R.start - R.paused) / 1000);
 function stopRec() {
