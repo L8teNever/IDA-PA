@@ -42,6 +42,41 @@ pub fn account(st: &AppState) -> Option<Account> {
     st.store.kv("fcm_account").and_then(|s| serde_json::from_str(&s).ok())
 }
 
+/// Verbindungsdaten für die App (aus der google-services.json). Stehen nicht in der APK – die App bekommt sie beim Koppeln.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Client {
+    pub project_id: String,
+    pub sender_id: String,
+    pub app_id: String,
+    pub api_key: String,
+    pub package: String,
+}
+
+/// google-services.json → [Client]. Nimmt die App, deren Paketname mit `.info` endet (IDA Info), sonst die erste.
+pub fn parse_client(v: &Value) -> Result<Client, String> {
+    let err = || "Das ist keine google-services.json aus Firebase (Projekteinstellungen → Meine Apps → Android)".to_string();
+    let info = v.get("project_info").ok_or_else(err)?;
+    let clients = v["client"].as_array().filter(|a| !a.is_empty()).ok_or_else(err)?;
+    let pkg = |c: &Value| c["client_info"]["android_client_info"]["package_name"].as_str().unwrap_or("").to_string();
+    let c = clients.iter().find(|c| pkg(c).ends_with(".info")).unwrap_or(&clients[0]);
+    let s = |x: &Value| x.as_str().unwrap_or("").to_string();
+    let out = Client {
+        project_id: s(&info["project_id"]),
+        sender_id: s(&info["project_number"]),
+        app_id: s(&c["client_info"]["mobilesdk_app_id"]),
+        api_key: s(&c["api_key"][0]["current_key"]),
+        package: pkg(c),
+    };
+    if out.project_id.is_empty() || out.sender_id.is_empty() || out.app_id.is_empty() || out.api_key.is_empty() {
+        return Err("In der google-services.json fehlen Angaben".into());
+    }
+    Ok(out)
+}
+
+pub fn client(st: &AppState) -> Option<Client> {
+    st.store.kv("fcm_client").and_then(|s| serde_json::from_str(&s).ok())
+}
+
 #[derive(Serialize)]
 struct Grant<'a> {
     iss: &'a str,
@@ -130,5 +165,16 @@ mod tests {
     fn rejects_wrong_files() {
         assert!(parse_account(&json!({"type": "authorized_user"})).is_err());
         assert!(parse_account(&json!({"type": "service_account", "project_id": "p", "client_email": "a@b", "private_key": "kaputt"})).is_err());
+    }
+
+    #[test]
+    fn google_services() {
+        let app = |pkg: &str, id: &str| json!({"client_info": {"mobilesdk_app_id": id, "android_client_info": {"package_name": pkg}}, "api_key": [{"current_key": "AIza"}]});
+        let v = json!({"project_info": {"project_id": "ida", "project_number": "123"}, "client": [app("com.x.chats", "1:123:android:a"), app("com.x.chats.info", "1:123:android:b")]});
+        let c = parse_client(&v).unwrap();
+        assert_eq!((c.app_id.as_str(), c.sender_id.as_str(), c.package.as_str()), ("1:123:android:b", "123", "com.x.chats.info"));
+        let v = json!({"project_info": {"project_id": "ida", "project_number": "123"}, "client": [app("com.x.chats", "1:123:android:a")]});
+        assert_eq!(parse_client(&v).unwrap().app_id, "1:123:android:a", "nur eine App: die nehmen");
+        assert!(parse_client(&json!({"type": "service_account"})).is_err());
     }
 }

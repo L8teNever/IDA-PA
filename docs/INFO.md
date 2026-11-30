@@ -2,11 +2,11 @@
 
 Info ist wie Health eine **eigene App** im IDA-Stack (Dienst `info`, Port 8097, Volume `info-data`), gedacht für `info.kulbarts.com`.
 Das Backend ist komplett in **Rust** (axum + SQLite), das Image ist klein und braucht nur wenige MB RAM.
-Die Handy-App (ebenfalls Rust, mit einem kleinen Kotlin-Teil) schickt Standort, Aktivität und Handy-Zustand. Ida liest das über die
+Die Handy-App (`android-info/`, Tauri 2 für die Bedienseite, Kotlin für alles im Hintergrund) schickt Standort, Aktivität und Handy-Zustand. Ida liest das über die
 `info_*`-Tools und Routinen können auf Wechsel reagieren („Zuhause verlassen“, „Autofahrt beendet“).
 
 ```
-Handy-App (Rust) ──HTTPS + Geräteschlüssel──► info.kulbarts.com/api/v1/device/*  ◄── Website (du, Cloudflare Access)
+Handy-App        ──HTTPS + Geräteschlüssel──► info.kulbarts.com/api/v1/device/*  ◄── Website (du, Cloudflare Access)
        ▲                                       Dienst "info" (Rust, SQLite)
        │ stille Push-Nachricht (FCM)            │            ▲
        └────────────────────────────────────────┘            │ intern, Bearer INFO_IDA_TOKEN
@@ -95,6 +95,7 @@ nicht ungeprüft geglaubt – wer Port 8097 direkt erreicht, kommt damit nicht r
 | POST | `/device/report` | `{points: [{t, lat, lon, acc, speed, src}], states: [{t, key, value}], state: {t, activity, battery, …}, request_id?, app_version?}` – gesammelt, `t` in ms |
 | GET | `/device/zones` | Bereiche für die Android-Zonen (mit `version`) |
 | PUT | `/device/fcm` | neues FCM-Token |
+| GET | `/device/config` | Firebase-Verbindungsdaten für die App (aus der hochgeladenen `google-services.json`), `zones_version` |
 
 **Wichtig für Cloudflare Access:** die Access-App für `info.kulbarts.com` braucht eine **Bypass-Regel für `/api/v1/device/*`**, sonst
 kommt das Handy nicht durch. Dort zählt nur der Geräteschlüssel.
@@ -134,16 +135,38 @@ Auslöser „info“ und startet passende sofort – ohne KI für die Prüfung.
 Optional `in_zone`: nur wenn das Handy dabei in diesem Bereich ist (z. B. „Auto beendet **und** in Schule“).
 `cooldown_sec` (Standard 600) verhindert Dauerfeuer am Bereichsrand.
 
+## Handy-App (`android-info/`)
+
+**Aufbau.** Tauri 2 (Rust) zeigt nur die Bedienseite `dist/index.html` (Koppeln, Rechte, Status, Protokoll). Die eigentliche Arbeit macht
+**Kotlin** (`kotlin/*.kt`), denn Android weckt die App für Zonen, Aktivität und Push ohne Fenster – da laufen weder Rust noch die WebView.
+
+| Datei | Was |
+| --- | --- |
+| `Info.kt` | Kopplung, Warteschlange (`files/queue.jsonl`, überlebt Neustarts), Senden an `/device/report`, Handy-Zustand (Akku, Laden, Netz, Stromsparen), WorkManager (Senden mit Netz-Bedingung, Lebenszeichen alle 30 Min) |
+| `Tracker.kt` | Aktivitäts-Wechsel (still, gehen, laufen, Fahrrad, Auto), Positionen **nur in Bewegung** (Auto/Fahrrad GPS 60 s/100 m, zu Fuß WLAN/Funk 2 min/50 m, gebündelt max. alle 5 Min), Bereiche als Android-Zonen (max. 99, Flächen als umschließender Kreis) plus Zone „hier“ (250 m) um den letzten Ruheort, Neustart-Empfänger |
+| `Push.kt` | Firebase ohne `google-services.json` in der APK (Verbindungsdaten beim Koppeln bzw. über `/device/config`), prüft Unterschrift + Ablauf von „Jetzt abfragen“, beantwortet grob/normal/genau, neues Token → `/device/fcm`, `t: zones` → Bereiche neu laden |
+| `Bridge.kt` | `window.IDAInfoNative` für die Bedienseite, Rechte Schritt für Schritt, Deep-Link `idainfo://pair?url=…&code=…` |
+
+**Koppeln.** Website → Geräte → Koppeln zeigt einen QR-Code. Mit der Kamera scannen öffnet die App mit Adresse und Code (oder abtippen).
+
+**Rechte.** Standort → „Immer zulassen“ (ab Android 11 in den Einstellungen) → Bewegung erkennen → Akku-Optimierung aus (empfohlen).
+Ohne die ersten drei sammelt die App nichts im Hintergrund.
+
+**Bauen.** `.github/workflows/android-info.yml` (bei Änderungen in `android-info/`). Paketname aus der GitHub-Variable `INFO_ANDROID_PACKAGE`,
+sonst `ANDROID_PACKAGE` + `.info`. Signiert mit demselben Schlüssel wie IDA Chats. Download:
+`https://github.com/L8teNever/IDA-PA/releases/download/info-android/ida-info.apk` – fester Tag **ohne** `--latest`, weil
+`releases/latest` IDA Chats gehört.
+
 ## Phasen
 
 | Phase | Inhalt | Stand |
 | --- | --- | --- |
 | 1 | Dienst `info`: Gerüst, Datenbank, Koppeln, Empfang, Docker und Actions, Eintrag im Stack | ✅ |
-| 2 | Handy-App: Zonen, Aktivität, Senden, Offline-Warteschlange, APK-Build | offen |
+| 2 | Handy-App: Zonen, Aktivität, Senden, Offline-Warteschlange, APK-Build | geschrieben – erster Build und Test auf dem Handy offen |
 | 3 | Website: Jetzt, Karte, Bereiche bearbeiten | ✅ |
 | 4 | Zeitleiste und Verlauf | ✅ |
 | 5 | Ida-Tools, Kontext-Satz, Auslöser für Routinen | ✅ |
-| 6 | „Jetzt abfragen“ über Push (Server ✅, App offen), Schlaf, Feinschliff am Akku | teils |
+| 6 | „Jetzt abfragen“ über Push (Server ✅, App geschrieben, ungetestet), Schlaf, Feinschliff am Akku | teils |
 
 ## Einrichten im Stack
 
@@ -151,7 +174,9 @@ Optional `in_zone`: nur wenn das Handy dabei in diesem Bereich ist (z. B. „Aut
    `INFO_ACCESS_TEAM` + `INFO_ACCESS_AUD` (aus der Access-App).
 2. `docker compose up -d info` (Port `INFO_PORT`, Standard 8097).
 3. Cloudflare: Tunnel-Route `info.kulbarts.com → http://info:8000`, Access-App mit Bypass für `/api/v1/device/*`.
-4. Push: unter **Geräte → Push** die Schlüssel-Datei des Firebase-Dienstkontos hochladen (dasselbe Projekt wie IDA Chats).
+4. Push: unter **Geräte → Push** zwei Dateien aus Firebase hochladen (dasselbe Projekt wie IDA Chats):
+   die Schlüssel-Datei des Dienstkontos (Server sendet) und die `google-services.json` (App empfängt). Dafür in Firebase eine
+   Android-App mit dem Paketnamen von IDA Info anlegen (Standard: Paketname von IDA Chats + `.info`).
 
 | Variable | Standard | Wofür |
 | --- | --- | --- |

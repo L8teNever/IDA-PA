@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "default",
+  "description": "Die Seite braucht keine Tauri-Rechte – sie spricht über window.IDAInfoNative mit dem Kotlin-Teil.",
+  "windows": ["main"],
+  "permissions": []
+}

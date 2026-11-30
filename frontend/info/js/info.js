@@ -475,17 +475,22 @@ function viewDevices(v) {
     }));
     const s = await get("/settings").catch(() => null);
     if (s) {
-      $("push").innerHTML = `<p class="sheet-hint">Für „Jetzt abfragen“ schickt Info eine stille Push-Nachricht über Firebase (dasselbe Projekt wie IDA Chats).
-        Dafür braucht es die Schlüssel-Datei des Dienstkontos: Firebase → Projekteinstellungen → Dienstkonten → „Neuen privaten Schlüssel generieren“.</p>
-        <div class="btn-row" style="margin-top:8px">${s.fcm_account ? `<span class="pill ok"><span class="ms sm">check</span>${esc(s.fcm_account.project_id)}</span>` : `<span class="pill warn">nicht eingerichtet</span>`}
-        <label class="btn-tonal sm" style="cursor:pointer"><span class="ms">upload</span>Datei wählen<input type="file" accept=".json,application/json" id="fcmF" hidden></label>
-        ${s.fcm_account ? `<button class="btn-tonal sm" id="fcmDel">Entfernen</button>` : ""}</div>
+      const row = (ok, label, id, del) => `<div class="btn-row" style="margin-top:6px"><span class="grow">${label}</span>${ok ? `<span class="pill ok"><span class="ms sm">check</span>${esc(ok)}</span>` : `<span class="pill warn">fehlt</span>`}
+        <label class="btn-tonal sm" style="cursor:pointer"><span class="ms">upload</span>Datei<input type="file" accept=".json,application/json" id="${id}" hidden></label>
+        ${ok ? `<button class="btn-tonal sm" data-fdel="${del}">Entfernen</button>` : ""}</div>`;
+      $("push").innerHTML = `<p class="sheet-hint">Für „Jetzt abfragen“ und neue Bereiche schickt Info eine stille Push-Nachricht über Firebase (gern dasselbe Projekt wie IDA Chats).
+        Beide Dateien gibt es unter Firebase → Projekteinstellungen: die Schlüssel-Datei unter „Dienstkonten“ → „Neuen privaten Schlüssel generieren“,
+        die google-services.json unter „Meine Apps“ (Android-App mit dem Paketnamen von IDA Info, endet auf <code>.info</code>). Neu gekoppelte Handys bekommen die Verbindungsdaten automatisch.</p>
+        ${row(s.fcm_account?.project_id, "Dienstkonto (Server sendet)", "fcmF", "fcm_account")}
+        ${row(s.fcm_client ? `${s.fcm_client.project_id} · ${s.fcm_client.package}` : "", "google-services.json (App empfängt)", "fcmC", "fcm_client")}
         <p class="sheet-hint" style="margin-top:10px">Positionen genau: ${s.keep_exact_days} Tage · Wechsel an IDA: ${s.webhook ? "an" : "aus"}</p>`;
-      $("fcmF").onchange = async (e) => {
+      const upload = (id, key, msg) => ($(id).onchange = async (e) => {
         const f = e.target.files[0]; if (!f) return;
-        try { await api("PUT", "/settings", { fcm_account: JSON.parse(await f.text()) }); toast("Push eingerichtet"); refresh(); } catch (err) { toast(err.message); }
-      };
-      $("fcmDel")?.addEventListener("click", async () => { await api("PUT", "/settings", { fcm_account: null }); refresh(); });
+        try { await api("PUT", "/settings", { [key]: JSON.parse(await f.text()) }); toast(msg); refresh(); } catch (err) { toast(err.message); }
+      });
+      upload("fcmF", "fcm_account", "Dienstkonto gespeichert");
+      upload("fcmC", "fcm_client", "Verbindungsdaten für die App gespeichert");
+      $("push").querySelectorAll("[data-fdel]").forEach((b) => (b.onclick = async () => { await api("PUT", "/settings", { [b.dataset.fdel]: null }); refresh(); }));
     }
     await offlineCard();
     const p = await get("/requests").catch(() => ({ requests: [] }));

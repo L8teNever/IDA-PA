@@ -81,6 +81,7 @@ pub fn router(st: AppState) -> Router {
         .route("/device/report", post(device_report))
         .route("/device/zones", get(device_zones))
         .route("/device/fcm", put(device_fcm))
+        .route("/device/config", get(device_config))
         // Website und IDA
         .route("/me", get(me))
         .route("/devices", get(devices))
@@ -284,7 +285,13 @@ async fn device_pair(State(st): State<AppState>, Json(b): Json<PairBody>) -> R {
     let (id, secret) = st.store.pair(&b.code, &b.name, b.fcm_token.as_deref(), now_ms()).ok_or_else(|| ApiError(StatusCode::FORBIDDEN, "Code ungültig oder abgelaufen".into()))?;
     tracing::info!("Gerät gekoppelt: {id}");
     let _ = st.events.send(json!({"type": "devices"}).to_string());
-    Ok(Json(json!({"device_id": id, "secret": secret, "zones_version": st.store.zones_version(), "fresh_sec": st.cfg.fresh_sec})))
+    Ok(Json(json!({"device_id": id, "secret": secret, "zones_version": st.store.zones_version(), "fresh_sec": st.cfg.fresh_sec, "fcm": push::client(&st)})))
+}
+
+/// Was die App beim Start/nach einem Update braucht (Firebase-Verbindungsdaten können später dazukommen).
+async fn device_config(State(st): State<AppState>, DeviceAuth(dev): DeviceAuth) -> R {
+    let name = st.store.device(&dev).map(|d| d.name).unwrap_or_default();
+    Ok(Json(json!({"device_id": dev, "name": name, "zones_version": st.store.zones_version(), "fresh_sec": st.cfg.fresh_sec, "fcm": push::client(&st)})))
 }
 
 async fn device_report(State(st): State<AppState>, DeviceAuth(dev): DeviceAuth, Json(rep): Json<Report>) -> R {
@@ -701,26 +708,35 @@ async fn settings(State(st): State<AppState>, User(_): User) -> R {
     let acc = push::account(&st);
     Ok(Json(json!({
         "fcm_account": acc.as_ref().map(|a| json!({"project_id": a.project_id, "client_email": a.client_email})),
+        "fcm_client": push::client(&st).map(|c| json!({"project_id": c.project_id, "package": c.package})),
         "public_url": st.cfg.public_url, "keep_exact_days": st.cfg.keep_exact_days,
         "keep_days": st.cfg.keep_days, "fresh_sec": st.cfg.fresh_sec, "precise_every_sec": st.cfg.precise_every_sec,
         "webhook": !st.cfg.ida_webhook_url.is_empty() && !st.cfg.ida_token.is_empty(),
     })))
 }
 
-#[derive(Deserialize)]
-struct SettingsBody {
-    /// Schlüssel-Datei des Dienstkontos (JSON) – oder null zum Entfernen
-    fcm_account: Option<Value>,
-}
-
-async fn settings_put(State(st): State<AppState>, User(_): User, Json(b): Json<SettingsBody>) -> R {
-    match b.fcm_account {
-        Some(v) if !v.is_null() => {
-            let a = push::parse_account(&v).map_err(bad)?;
+/// Nur die mitgeschickten Felder ändern sich: `fcm_account` (Schlüssel-Datei des Dienstkontos) und `fcm_client` (google-services.json),
+/// jeweils null zum Entfernen.
+async fn settings_put(State(st): State<AppState>, User(_): User, Json(b): Json<Value>) -> R {
+    if let Some(v) = b.get("fcm_account") {
+        if v.is_null() {
+            st.store.kv_set("fcm_account", "");
+        } else {
+            let a = push::parse_account(v).map_err(bad)?;
             st.store.kv_set("fcm_account", &serde_json::to_string(&a).unwrap());
-            *st.fcm_token.lock().await = None;
         }
-        _ => st.store.kv_set("fcm_account", ""),
+        *st.fcm_token.lock().await = None;
+    }
+    if let Some(v) = b.get("fcm_client") {
+        if v.is_null() {
+            st.store.kv_set("fcm_client", "");
+        } else {
+            let c = push::parse_client(v).map_err(bad)?;
+            if let Some(a) = push::account(&st).filter(|a| a.project_id != c.project_id) {
+                return Err(bad(format!("google-services.json gehört zu „{}“, das Dienstkonto zu „{}“ – beides muss aus demselben Firebase-Projekt sein", c.project_id, a.project_id)));
+            }
+            st.store.kv_set("fcm_client", &serde_json::to_string(&c).unwrap());
+        }
     }
     Ok(Json(json!({"ok": true})))
 }
@@ -873,5 +889,35 @@ mod tests {
         let b = parse_time(&st, "2026-11-30", true).unwrap();
         assert_eq!(b - a, DAY - 1);
         assert_eq!(parse_time(&st, "2026-11-30T08:00", false).unwrap() - a, 8 * 60 * MIN);
+    }
+
+    #[tokio::test]
+    async fn fcm_client_for_the_app() {
+        let (app, st) = app();
+        let ida = Some("ida-secret");
+        let (_, code) = call(&app, "POST", "/api/v1/pair-codes", ida, None).await;
+        let (_, p) = call(&app, "POST", "/api/v1/device/pair", None, Some(json!({"code": code["code"], "name": "Pixel"}))).await;
+        assert!(p["fcm"].is_null(), "noch keine google-services.json");
+        let secret = p["secret"].as_str().unwrap().to_string();
+        // Dienstkonto liegt schon (wie hochgeladen) – ein Upload nur der google-services.json darf es nicht löschen
+        st.store.kv_set("fcm_account", &json!({"project_id": "ida", "private_key": "x", "client_email": "a@b"}).to_string());
+        let gs = |proj: &str| json!({"project_info": {"project_id": proj, "project_number": "42"},
+            "client": [{"client_info": {"mobilesdk_app_id": "1:42:android:ab", "android_client_info": {"package_name": "com.x.chats.info"}}, "api_key": [{"current_key": "AIza"}]}]});
+        let (s, _) = call(&app, "PUT", "/api/v1/settings", ida, Some(json!({"fcm_client": gs("anderes")}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "anderes Firebase-Projekt als das Dienstkonto");
+        let (s, r) = call(&app, "PUT", "/api/v1/settings", ida, Some(json!({"fcm_client": gs("ida")}))).await;
+        assert_eq!(s, StatusCode::OK, "{r}");
+        assert!(push::account(&st).is_some(), "Dienstkonto ist noch da");
+        let (s, c) = call(&app, "GET", "/api/v1/device/config", Some(&secret), None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!((c["fcm"]["app_id"].as_str(), c["fcm"]["sender_id"].as_str(), c["name"].as_str()), (Some("1:42:android:ab"), Some("42"), Some("Pixel")));
+        let (s, _) = call(&app, "GET", "/api/v1/device/config", Some("falsch"), None).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let (_, set) = call(&app, "GET", "/api/v1/settings", ida, None).await;
+        assert_eq!(set["fcm_client"]["package"], "com.x.chats.info");
+        call(&app, "PUT", "/api/v1/settings", ida, Some(json!({"fcm_client": null}))).await;
+        let (_, c) = call(&app, "GET", "/api/v1/device/config", Some(&secret), None).await;
+        assert!(c["fcm"].is_null());
+        assert!(push::account(&st).is_some());
     }
 }

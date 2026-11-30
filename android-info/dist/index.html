@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>IDA Info</title>
+<!-- Bedienseite der App: Koppeln, Rechte, Status. Komplett lokal (keine Schriften/Skripte von außen). Spricht über
+     window.IDAInfoNative mit dem Kotlin-Teil (kotlin/Bridge.kt). Die Arbeit im Hintergrund läuft ohne diese Seite. -->
+<style>
+  :root { --bg: #0f1411; --card: #18201b; --line: #26322a; --text: #e6ede8; --muted: #93a39a; --accent: #7fd99a; --warn: #f2c46d; --bad: #f28b82; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom)); }
+  h1 { font-size: 22px; margin: 4px 0 2px; } h2 { font-size: 15px; margin: 0 0 10px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .sub { color: var(--muted); margin: 0 0 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px; margin-bottom: 12px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+  input { width: 100%; padding: 12px; border-radius: 12px; border: 1px solid var(--line); background: #0c110e; color: var(--text); font-size: 16px; }
+  input:focus { outline: 2px solid var(--accent); border-color: transparent; }
+  button { font: inherit; border: 0; border-radius: 999px; padding: 11px 18px; cursor: pointer; }
+  .primary { background: var(--accent); color: #0b2414; font-weight: 600; }
+  .tonal { background: #24342a; color: var(--text); }
+  .danger { background: transparent; color: var(--bad); border: 1px solid #4a2b29; }
+  .row { display: flex; gap: 10px; align-items: center; }
+  .row.wrap { flex-wrap: wrap; } .grow { flex: 1; min-width: 0; }
+  .full { width: 100%; margin-top: 14px; }
+  .step { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+  .step:first-of-type { border-top: 0; }
+  .dot { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; flex: none; background: #24342a; color: var(--muted); }
+  .dot.ok { background: var(--accent); color: #0b2414; }
+  .step small, .muted { color: var(--muted); font-size: 13px; }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: 14px; } .kv div:nth-child(odd) { color: var(--muted); }
+  .pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; background: #24342a; }
+  .pill.ok { background: #1f4a2c; color: var(--accent); } .pill.warn { background: #4a3d1f; color: var(--warn); } .pill.bad { background: #4a2b29; color: var(--bad); }
+  .log { font: 12px/1.5 ui-monospace, monospace; color: var(--muted); max-height: 220px; overflow: auto; }
+  .toast { position: fixed; left: 16px; right: 16px; bottom: max(16px, env(safe-area-inset-bottom)); background: #2a3a30; padding: 12px 14px; border-radius: 12px;
+           opacity: 0; transform: translateY(10px); transition: .2s; pointer-events: none; }
+  .toast.on { opacity: 1; transform: none; }
+</style>
+</head>
+<body>
+<h1>IDA Info</h1>
+<p class="sub">Standort, Bewegung und Handy-Zustand für deine Zeitleiste und Ida – sparsam, nur bei Wechseln.</p>
+<div id="app"></div>
+<div class="toast" id="toast"></div>
+<script>
+"use strict";
+const N = window.IDAInfoNative;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+let toastT = null;
+function toast(m) { const t = $("toast"); t.textContent = m; t.classList.add("on"); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("on"), 3500); }
+function ago(t) {
+  if (!t) return "noch nie";
+  const s = Math.round((Date.now() - t) / 1000);
+  if (s < 60) return "gerade eben"; if (s < 3600) return `vor ${Math.round(s / 60)} Min`;
+  if (s < 86400) return `vor ${Math.round(s / 3600)} Std`; return new Date(t).toLocaleString("de-DE");
+}
+const ACT = { STILL: "still", WALKING: "zu Fuß", RUNNING: "läuft", ON_BICYCLE: "Fahrrad", IN_VEHICLE: "unterwegs (Fahrzeug)" };
+let form = { url: "", code: "", name: "" }, busy = false;
+
+function status() {
+  if (!N) return { paired: false, demo: true, perms: {}, log: [] };
+  try { return JSON.parse(N.status()); } catch { return { paired: false, perms: {}, log: [] }; }
+}
+
+function takeLink() {
+  const raw = N?.pendingPair?.(); if (!raw) return false;
+  try {
+    const u = new URL(raw);
+    form.url = u.searchParams.get("url") || form.url; form.code = u.searchParams.get("code") || form.code;
+    toast("Code übernommen – tippe auf „Koppeln“"); return true;
+  } catch { return false; }
+}
+
+function render() {
+  const s = status();
+  if (!form.name) form.name = s.model || "Handy";
+  $("app").innerHTML = s.paired ? paired(s) : pairing(s);
+  bind(s);
+}
+
+function pairing(s) {
+  return `<div class="card"><h2>Koppeln</h2>
+    <p class="muted" style="margin:0">Öffne die Info-Seite → <b>Geräte</b> → <b>Koppeln</b> und scanne den QR-Code mit der Kamera – oder tippe Adresse und Code ab.</p>
+    <label for="u">Adresse</label><input id="u" inputmode="url" autocomplete="off" placeholder="https://info.example.com" value="${esc(form.url)}">
+    <label for="c">Code</label><input id="c" autocomplete="off" autocapitalize="none" placeholder="z. B. k7q2mx4p" value="${esc(form.code)}">
+    <label for="n">Name des Handys</label><input id="n" autocomplete="off" value="${esc(form.name)}">
+    <button class="primary full" id="pair" ${busy ? "disabled" : ""}>${busy ? "Kopple …" : "Koppeln"}</button>
+    ${s.demo ? `<p class="muted">(Vorschau im Browser – Koppeln geht nur in der App.)</p>` : ""}</div>
+    ${log(s)}`;
+}
+
+function step(ok, n, title, hint, btn, kind, optional) {
+  return `<div class="step"><div class="dot ${ok ? "ok" : ""}">${ok ? "✓" : n}</div><div class="grow"><div>${title}${optional ? ` <span class="pill">empfohlen</span>` : ""}</div><small>${hint}</small></div>
+    ${ok ? "" : `<button class="tonal" data-ask="${kind}">${btn}</button>`}</div>`;
+}
+
+function paired(s) {
+  const p = s.perms || {};
+  const allOk = p.location && p.background && p.activity;
+  const pushPill = s.push ? `<span class="pill ok">bereit</span>` : s.push_config ? `<span class="pill warn">kein Token</span>` : `<span class="pill warn">nicht eingerichtet</span>`;
+  return `<div class="card"><h2>Rechte</h2>
+    ${step(p.location, 1, "Standort", p.location && !p.precise ? "Nur ungefähr erlaubt – für Bereiche besser „genau“." : "Für Bereiche, Zeitleiste und Wege.", "Erlauben", "location")}
+    ${p.location ? step(p.background, 2, "Standort immer erlauben", "Sonst merkt die App Bereichs-Wechsel nur, wenn sie offen ist. In den Einstellungen „Immer zulassen“ wählen.", "Öffnen", "background") : ""}
+    ${step(p.activity, p.location ? 3 : 2, "Bewegung erkennen", "Still, zu Fuß, Fahrrad, Auto – Positionen gibt es nur in Bewegung (spart Akku).", "Erlauben", "activity")}
+    ${step(p.battery_free, "·", "Akku-Optimierung aus", "Damit Android die App nicht verschluckt. Sie läuft trotzdem nicht dauernd.", "Öffnen", "battery", true)}
+    ${allOk ? "" : `<p class="muted" style="margin:8px 0 0">Bis alle drei Haken da sind, sammelt die App nichts im Hintergrund.</p>`}</div>
+
+    <div class="card"><h2>Status</h2><div class="kv">
+      <div>Server</div><div>${esc(s.url)}</div>
+      <div>Gerät</div><div>${esc(s.name || s.model)}</div>
+      <div>Letzte Meldung</div><div>${ago(s.last_send)}${s.error ? ` · <span style="color:var(--bad)">${esc(s.error)}</span>` : ""}</div>
+      <div>Warteschlange</div><div>${s.queue ? `${s.queue} Einträge (gehen raus, sobald Netz da ist)` : "leer"}</div>
+      <div>Bewegung</div><div>${esc(ACT[s.activity] || "noch unbekannt")}</div>
+      <div>Bereiche</div><div>${s.zones}</div>
+      <div>Jetzt abfragen</div><div>${pushPill}</div>
+      <div>App</div><div>${esc(s.version)}</div></div>
+      ${!s.push_config ? `<p class="muted" style="margin:10px 0 0">Für „Jetzt abfragen“ auf der Info-Seite unter Geräte → Push die google-services.json hochladen – die App holt sie sich dann von selbst.</p>` : ""}
+      <div class="row wrap" style="margin-top:14px"><button class="primary" id="send">Jetzt senden</button><button class="danger" id="unpair">Entkoppeln</button></div></div>
+    ${log(s)}`;
+}
+
+function log(s) {
+  const l = (s.log || []).slice(-20).reverse();
+  return l.length ? `<div class="card"><h2>Protokoll</h2><div class="log">${l.map((x) => `${new Date(x.t).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} · ${esc(x.m)}`).join("<br>")}</div></div>` : "";
+}
+
+function bind(s) {
+  for (const id of ["u", "c", "n"]) $(id)?.addEventListener("input", (e) => { form[{ u: "url", c: "code", n: "name" }[id]] = e.target.value; });
+  $("pair")?.addEventListener("click", () => {
+    if (!N) return toast("Nur in der App");
+    if (!form.url.trim() || !form.code.trim()) return toast("Adresse und Code eintragen");
+    busy = true; render(); N.pair(form.url, form.code, form.name);
+  });
+  document.querySelectorAll("[data-ask]").forEach((b) => b.addEventListener("click", () => N?.ask(b.dataset.ask)));
+  $("send")?.addEventListener("click", (e) => { e.target.disabled = true; e.target.textContent = "Sende …"; N?.sendNow(); });
+  $("unpair")?.addEventListener("click", () => {
+    if (confirm("Handy entkoppeln? Die App sammelt dann nichts mehr. Die Daten auf dem Server bleiben, bis du das Gerät dort entfernst.")) N?.unpair();
+  });
+}
+
+window.addEventListener("ida-info", (e) => {
+  const d = e.detail || {};
+  if (d.type === "paired") { busy = false; if (d.error) toast(d.error); else { form.code = ""; toast("Gekoppelt"); } }
+  if (d.type === "sent") toast(d.ok ? "Gesendet" : `Nicht gesendet: ${d.error || "kein Netz"} – geht später raus`);
+  if (d.type === "pairlink") takeLink();
+  if (d.type === "unpaired") toast("Entkoppelt");
+  const a = document.activeElement;
+  if (!(a && a.tagName === "INPUT")) render();   // beim Tippen nicht neu zeichnen
+});
+setInterval(() => { const a = document.activeElement; if (!document.hidden && !(a && a.tagName === "INPUT") && !busy) render(); }, 5000);
+takeLink();
+render();
+</script>
+</body>
+</html>

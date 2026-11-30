@@ -1,0 +1,12 @@
+{
+  "name": "ida-info-android",
+  "private": true,
+  "version": "1.0.0",
+  "description": "IDA Info als Android-App (Tauri 2 + Kotlin für den Hintergrund)",
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}
