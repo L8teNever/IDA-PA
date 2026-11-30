@@ -67,10 +67,12 @@ if "play-services-location" not in t:
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
     implementation("com.google.firebase:firebase-messaging")
     implementation("com.google.android.gms:play-services-location:21.3.0")
-    implementation("androidx.work:work-runtime:2.9.1")''', t, count=1, flags=re.M)
+    implementation("androidx.work:work-runtime:2.10.1")''', t, count=1, flags=re.M)
     g.write_text(t)
 pg = APP / "proguard-rules.pro"
-keep = f"-keepclassmembers class {PKG}.Bridge {{ @android.webkit.JavascriptInterface <methods>; }}\n-keep class {PKG}.** {{ *; }}\n"
+keep = f"-keepclassmembers class {PKG}.Bridge {{ @android.webkit.JavascriptInterface <methods>; }}\n-keep class {PKG}.** {{ *; }}\n" + (
+    # WorkManager findet seine Room-Datenbank per Name (…WorkDatabase_Impl); R8 darf sie nicht umbenennen, sonst Absturz beim Start
+    "-keep class * extends androidx.room.RoomDatabase { <init>(); }\n-keep class androidx.work.impl.WorkDatabase_Impl { *; }\n")
 if pg.exists() and keep not in pg.read_text():
     pg.write_text(pg.read_text() + "\n" + keep)
 
