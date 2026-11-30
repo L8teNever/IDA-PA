@@ -63,6 +63,15 @@ impl IntoResponse for ApiError {
 
 type R<T = Json<Value>> = Result<T, ApiError>;
 
+fn index_html(fe: &std::path::Path) -> axum::response::Html<String> {
+    let v = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let html = std::fs::read_to_string(fe.join("info/index.html")).unwrap_or_else(|e| {
+        tracing::warn!("info/index.html fehlt: {e}");
+        String::from("<!doctype html><title>IDA Info</title><p>Oberfläche fehlt.</p>")
+    });
+    axum::response::Html(html.replace("__V__", &v.to_string()))
+}
+
 fn bad(msg: impl Into<String>) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, msg.into())
 }
@@ -73,6 +82,9 @@ fn not_found(msg: impl Into<String>) -> ApiError {
 
 pub fn router(st: AppState) -> Router {
     let fe = st.cfg.frontend_dir.clone();
+    // Startseite mit Versionsnummer an CSS/JS („?v=…“): nach jedem Update lädt der Browser die neuen
+    // Dateien, statt altes JavaScript mit neuem CSS zu mischen (so sah das iPad die Seite kaputt).
+    let index = index_html(&fe);
     let no_cache = SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     let api = Router::new()
         .route("/health", get(|| async { Json(json!({"ok": true, "service": "info"})) }))
@@ -102,7 +114,9 @@ pub fn router(st: AppState) -> Router {
         .route("/map.pmtiles", get(map_tiles));
     Router::new()
         .nest("/api/v1", api)
-        .route_service("/", ServeFile::new(fe.join("info/index.html")))
+        .route("/", get({ let h = index.clone(); move || { let h = h.clone(); async move { h } } }))
+        .route("/info/", get({ let h = index.clone(); move || { let h = h.clone(); async move { h } } }))
+        .route("/info/index.html", get(move || { let h = index.clone(); async move { h } }))
         .fallback_service(ServeDir::new(&fe))
         .layer(no_cache)
         .with_state(st)
