@@ -91,3 +91,7 @@
 .if-empty .ms { font-size: 50px; color: var(--accent); }
 
 :where(#app.if-app) { overscroll-behavior: contain; }
+
+.if-maphint{background:rgba(20,20,22,.88);color:var(--text,#e8eaed);padding:6px 10px;border-radius:10px;font-size:12.5px;display:flex;gap:6px;align-items:center}
+.if-maphint a{color:var(--accent,#7fd3ff)}
+.if-log{margin-top:10px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.04);font:12px/1.5 ui-monospace,monospace;color:var(--muted,#9aa0a6);word-break:break-word}

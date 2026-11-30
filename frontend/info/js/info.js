@@ -67,7 +67,16 @@ let map = null, layers = null, cleanup = null;
 function newMap(el, opts = {}) {
   if (map) { map.remove(); map = null; }
   map = L.map(el, { zoomControl: true, attributionControl: true, ...opts }).setView([48.85, 9.6], 9);
-  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(map);
+  // Karte komplett lokal: eine PMTiles-Datei auf dem eigenen Server, gezeichnet im Browser (keine fremden Kachel-Server)
+  const mi = S.me?.map;
+  if (mi && window.protomapsL) {
+    protomapsL.leafletLayer({ url: "/api/v1/map.pmtiles", flavor: "dark", lang: "de", maxDataZoom: mi.maxzoom || 15, maxZoom: 19,
+      attribution: "© OpenStreetMap · Protomaps" }).addTo(map);
+  } else {
+    const hint = L.control({ position: "topright" });
+    hint.onAdd = () => { const d = L.DomUtil.create("div", "if-maphint"); d.innerHTML = `<span class="ms sm">map</span> Noch keine Offline-Karte – unter <a href="#geraete">Geräte</a> laden`; return d; };
+    hint.addTo(map);
+  }
   layers = L.layerGroup().addTo(map);
   return map;
 }
@@ -444,6 +453,7 @@ function viewDevices(v) {
   v.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px;align-items:start">
     <div class="card"><div class="card-head"><h3><span class="ms">smartphone</span>Geräte</h3><button class="btn-primary" id="pair"><span class="ms">qr_code_2</span>Koppeln</button></div><div id="devs"></div></div>
     <div class="card"><div class="card-head"><h3><span class="ms">notifications</span>Push (Jetzt abfragen)</h3></div><div id="push" class="small"></div></div>
+    <div class="card"><div class="card-head"><h3><span class="ms">cloud_off</span>Offline-Daten</h3></div><div id="offline" class="small"></div></div>
     <div class="card" style="grid-column:1/-1"><div class="card-head"><h3><span class="ms">history</span>Abfrage-Protokoll</h3></div><div id="proto" class="if-scroll"></div></div></div>`;
   $("pair").onclick = pairDialog;
   refresh = async () => {
@@ -470,20 +480,42 @@ function viewDevices(v) {
         <div class="btn-row" style="margin-top:8px">${s.fcm_account ? `<span class="pill ok"><span class="ms sm">check</span>${esc(s.fcm_account.project_id)}</span>` : `<span class="pill warn">nicht eingerichtet</span>`}
         <label class="btn-tonal sm" style="cursor:pointer"><span class="ms">upload</span>Datei wählen<input type="file" accept=".json,application/json" id="fcmF" hidden></label>
         ${s.fcm_account ? `<button class="btn-tonal sm" id="fcmDel">Entfernen</button>` : ""}</div>
-        <p class="sheet-hint" style="margin-top:10px">Ortsnamen: ${s.nominatim ? "OpenStreetMap (Nominatim)" : "aus"} · Positionen genau: ${s.keep_exact_days} Tage · Wechsel an IDA: ${s.webhook ? "an" : "aus"}</p>`;
+        <p class="sheet-hint" style="margin-top:10px">Positionen genau: ${s.keep_exact_days} Tage · Wechsel an IDA: ${s.webhook ? "an" : "aus"}</p>`;
       $("fcmF").onchange = async (e) => {
         const f = e.target.files[0]; if (!f) return;
         try { await api("PUT", "/settings", { fcm_account: JSON.parse(await f.text()) }); toast("Push eingerichtet"); refresh(); } catch (err) { toast(err.message); }
       };
       $("fcmDel")?.addEventListener("click", async () => { await api("PUT", "/settings", { fcm_account: null }); refresh(); });
     }
+    await offlineCard();
     const p = await get("/requests").catch(() => ({ requests: [] }));
     $("proto").innerHTML = p.requests.length ? `<table class="if-proto"><tr><th>Wann</th><th>Wer</th><th>Gerät</th><th>Stufe</th><th>Ergebnis</th></tr>
       ${p.requests.map((r) => `<tr><td>${dmhm(r.t)}</td><td>${esc(r.by)}</td><td>${esc(r.device_name || r.device)}</td><td>${esc(r.level)}</td><td>${esc(r.status)}${r.answered ? ` (${((r.answered - r.t) / 1000).toFixed(1)} s)` : ""}${r.note ? ` · ${esc(r.note)}` : ""}</td></tr>`).join("")}</table>`
       : `<div class="muted pad small">Noch keine Abfragen. Abfragen, die mit frischen Daten beantwortet werden, wecken das Handy nicht und stehen hier nicht.</div>`;
   };
   refresh();
-  cleanup = () => { refresh = null; };
+  cleanup = () => { refresh = null; clearTimeout(offlineTimer); };
+}
+
+// Karte und Ortsnamen werden einmal geladen und liegen dann auf dem Server – danach fragt Info keinen fremden Dienst mehr.
+let offlineTimer = null;
+async function offlineCard() {
+  const el = $("offline"); if (!el) return;
+  const o = await get("/offline").catch(() => null); if (!o) return;
+  const gb = (b) => (b / 1e9).toFixed(1).replace(".", ",") + " GB";
+  const j = o.job || {};
+  el.innerHTML = `<p class="sheet-hint">Karte und Ortsnamen liegen komplett auf dem eigenen Server. Nur das einmalige Laden holt sie aus dem Netz (OpenStreetMap über Protomaps, Ortsnamen von GeoNames).</p>
+    <div class="if-zone"><span class="ms">map</span><div class="grow"><div>Karte</div><small>${o.map ? `${esc(o.map.name)} · ${gb(o.map.size)} · Stand ${esc(String(o.map.build).replace(".pmtiles", ""))}` : "noch nicht geladen"}</small></div></div>
+    <div class="btn-row" style="margin:6px 0 10px">${o.regions.map((r) => `<button class="btn-tonal sm" data-off="${r.id}" ${j.running ? "disabled" : ""}>${esc(r.name)} <span class="muted">${esc(r.size)}</span></button>`).join("")}</div>
+    <div class="if-zone"><span class="ms">location_city</span><div class="grow"><div>Ortsnamen</div><small>${o.places ? `${o.places.count.toLocaleString("de-DE")} Orte und Gebäude · ${dmhm(o.places.at)}` : "noch nicht geladen"}</small></div>
+      <button class="btn-tonal sm" data-off="places" ${j.running ? "disabled" : ""}>${o.places ? "Neu laden" : "Laden"}</button></div>
+    ${j.running || j.error || j.log?.length ? `<div class="if-log">${j.running ? `<b>Läuft: ${esc(j.what)}</b><br>` : ""}${j.error ? `<span style="color:var(--danger,#f28b82)">${esc(j.error)}</span><br>` : ""}${(j.log || []).slice(-6).map(esc).join("<br>")}</div>` : ""}`;
+  el.querySelectorAll("[data-off]").forEach((b) => (b.onclick = async () => {
+    if (b.dataset.off !== "places" && o.map && !(await confirmDialog("Karte neu laden?", "Die bisherige Karte bleibt nutzbar, bis die neue fertig ist.", { ok: "Laden" }))) return;
+    try { await api("POST", `/offline/${b.dataset.off}`, {}); toast("Download läuft"); offlineCard(); } catch (e) { toast(e.message); }
+  }));
+  clearTimeout(offlineTimer);
+  if (j.running) offlineTimer = setTimeout(async () => { await offlineCard(); if (!(await get("/offline").catch(() => ({}))).job?.running) S.me = await get("/me").catch(() => S.me); }, 3000);
 }
 
 async function pairDialog() {

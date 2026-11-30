@@ -18,7 +18,7 @@ Handy-App (Rust) ──HTTPS + Geräteschlüssel──► info.kulbarts.com/api/
 | Frage | Entscheidung |
 | --- | --- |
 | Google Play Services | **ja** – Zonen (Geofencing), Aktivitätserkennung und Ortung kommen von Android selbst. Der größte Hebel beim Akku. |
-| Ortsnamen | **Nominatim** (OpenStreetMap), zwischengespeichert in `info.db`, höchstens 1 Anfrage pro Sekunde. `NOMINATIM_URL` leer = aus. |
+| Karte und Ortsnamen | **komplett lokal.** Karte: eine PMTiles-Datei (OpenStreetMap-Vektordaten von Protomaps) in `/data/map/`, vom Dienst selbst ausgeliefert und im Browser mit `protomaps-leaflet` gezeichnet. Ortsnamen: GeoNames-Tabelle (Orte, Stadtteile, Gebäude) in `info.db`. Beides wird **einmal** geladen (Website → Geräte → Offline-Daten, oder automatisch beim ersten Start), danach fragt Info keinen fremden Dienst mehr. |
 | Aufbewahrung | Positionen **30 Tage genau**, danach höchstens eine pro 5 Minuten. Zeitleiste und Zustandswechsel bleiben dauerhaft. |
 | Verschlüsselung | **TLS + Geräteschlüssel** (nicht Ende-zu-Ende: der Server muss die Daten lesen, um Zeitleiste und Auslöser zu berechnen). Der Schlüssel liegt auf dem Server nur als SHA-256. |
 
@@ -41,7 +41,8 @@ Handy-App (Rust) ──HTTPS + Geräteschlüssel──► info.kulbarts.com/api/
 | `segments` | fertige Zeitleiste: **Aufenthalt** (Ort/Bereich, von–bis) und **Weg** (Aktivität, von → nach, km) |
 | `zones` | Bereiche: Kreis (Mitte + Radius) oder Fläche (Punkte), Name, Farbe, Symbol |
 | `requests` | Protokoll: wer wann was abgefragt hat, Stufe, Ergebnis |
-| `geocache` | Ortsnamen von Nominatim (gerundet auf ~100 m) |
+| `places` | Ortsnamen aus GeoNames (Orte, Stadtteile, Gebäude), Suche über ein Raster von ~2 km |
+| `geocache` | fertige Ortsnamen je Punkt (gerundet auf ~100 m) |
 | `kv` | Einstellungen, FCM-Dienstkonto |
 
 Die Zeitleiste wird laufend aus Positionen und Aktivität berechnet; abgeschlossene Abschnitte landen in `segments`, nur der letzte
@@ -50,7 +51,7 @@ Die Zeitleiste wird laufend aus Positionen und Aktivität berechnet; abgeschloss
 ## Website `info.kulbarts.com`
 
 Gleiche Schriften, Farben und Bausteine wie die anderen IDA-Apps (`frontend/css/tokens.css`, `components.css`, `frontend/fonts`).
-Karte: Leaflet (liegt unter `frontend/vendor/leaflet`) mit OpenStreetMap-Kacheln.
+Karte: Leaflet + `protomaps-leaflet` (beide unter `frontend/vendor/`), Daten aus der lokalen Datei `/api/v1/map.pmtiles` (Range-Anfragen). Kein Aufruf an fremde Server.
 
 * **Jetzt:** Karte mit dem aktuellen Punkt, Kacheln für Aktivität, Ort/Bereich, Akku, Bildschirm, WLAN, Bluetooth – jeweils „vor 3 Min“.
   Knopf **„Jetzt abfragen“** (grob/normal/genau).
@@ -58,7 +59,7 @@ Karte: Leaflet (liegt unter `frontend/vendor/leaflet`) mit OpenStreetMap-Kacheln
 * **Verlauf:** wie bei Home Assistant: Balken je Wert über die Zeit, Akku als Linie, Zeitraum wählbar.
 * **Karte:** Strecke über einen Zeitraum, farbig nach Aktivität.
 * **Bereiche:** ansehen, neu zeichnen (Kreis oder Fläche), verschieben, umbenennen, löschen.
-* **Geräte:** koppeln (QR-Code), Zustand, letzte Meldung, Abfrage-Protokoll, FCM-Dienstkonto.
+* **Geräte:** koppeln (QR-Code), Zustand, letzte Meldung, Abfrage-Protokoll, FCM-Dienstkonto, **Offline-Daten** (Karte: Baden-Württemberg / Deutschland laden, Ortsnamen laden, Fortschritt).
 
 ## API
 
@@ -82,6 +83,9 @@ nicht ungeprüft geglaubt – wer Port 8097 direkt erreicht, kommt damit nicht r
 | GET | `/requests` | Abfrage-Protokoll |
 | GET | `/events` | Live-Änderungen für die Website (Server-Sent Events) |
 | GET/PUT | `/settings` | Einstellungen, FCM-Dienstkonto |
+| GET | `/offline` | Stand der Offline-Daten (Karte, Ortsnamen, laufender Download) |
+| POST | `/offline/{bw\|de\|de15\|places}` | Karte bzw. Ortsnamen (neu) laden – im Hintergrund |
+| GET | `/map.pmtiles` | die Offline-Karte (Range-Anfragen) |
 
 **Handy** (ohne Cloudflare Access, nur mit Geräteschlüssel `Authorization: Bearer <secret>`):
 
@@ -156,5 +160,6 @@ Optional `in_zone`: nur wenn das Handy dabei in diesem Bereich ist (z. B. „Aut
 | `INFO_ACCESS_TEAM`, `INFO_ACCESS_AUD` | – | Cloudflare-Access-JWT prüfen – **Pflicht für die Website** |
 | `INFO_KEEP_EXACT_DAYS` | 30 | Positionen so lange vollständig |
 | `INFO_KEEP_DAYS` | 0 | danach ganz löschen (0 = nie) |
-| `NOMINATIM_URL` | `https://nominatim.openstreetmap.org` | Ortsnamen; leer = aus |
+| `INFO_MAP_REGION` | `bw` | Offline-Karte beim ersten Start: `bw` (~1 GB, volle Details), `de` (~3,5 GB, bis Zoom 14), `de15` (~7,4 GB); leer = nur von Hand |
+| `INFO_GEONAMES_URL` | `…/export/dump/DE.zip` | Ortsnamen (einmal geladen); leer = keine |
 | `IDA_WEBHOOK_URL` | `http://app:8000/api/v1/ext/info` | Wechsel an IDA; leer = aus |

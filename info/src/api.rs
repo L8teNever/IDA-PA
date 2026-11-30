@@ -1,6 +1,6 @@
 //! HTTP-API (axum). Übersicht der Pfade: docs/INFO.md → „API“.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,7 +23,7 @@ use crate::auth::{DeviceAuth, User};
 use crate::config::Config;
 use crate::db::{self, now_ms, Change, Report, Store, DAY, EVENT_MAX_AGE, MIN};
 use crate::geo::Zone;
-use crate::{geocode, push};
+use crate::{geocode, offline, push};
 
 pub struct Inner {
     pub cfg: Config,
@@ -31,8 +31,8 @@ pub struct Inner {
     pub http: reqwest::Client,
     pub jwks: Mutex<crate::auth::Jwks>,
     pub fcm_token: Mutex<Option<(Instant, String)>>,
-    pub nominatim_at: Mutex<Option<Instant>>,
-    pub geo_queue: Mutex<VecDeque<(f64, f64)>>,
+    /// läuft gerade ein Download der Offline-Daten?
+    pub job: Mutex<crate::offline::Job>,
     pub waiters: Mutex<HashMap<String, Arc<Notify>>>,
     pub events: broadcast::Sender<String>,
 }
@@ -47,8 +47,7 @@ pub fn state(cfg: Config, store: Store) -> AppState {
         http,
         jwks: Mutex::new(Default::default()),
         fcm_token: Mutex::new(None),
-        nominatim_at: Mutex::new(None),
-        geo_queue: Mutex::new(VecDeque::new()),
+        job: Mutex::new(Default::default()),
         waiters: Mutex::new(HashMap::new()),
         events: broadcast::channel(64).0,
     })
@@ -96,7 +95,10 @@ pub fn router(st: AppState) -> Router {
         .route("/zones/{id}", patch(zone_patch).delete(zone_delete))
         .route("/requests", get(requests))
         .route("/events", get(events))
-        .route("/settings", get(settings).put(settings_put));
+        .route("/settings", get(settings).put(settings_put))
+        .route("/offline", get(offline_status))
+        .route("/offline/{what}", post(offline_start))
+        .route("/map.pmtiles", get(map_tiles));
     Router::new()
         .nest("/api/v1", api)
         .route_service("/", ServeFile::new(fe.join("info/index.html")))
@@ -235,16 +237,7 @@ fn now_json(st: &AppState, d: &db::Device) -> Value {
     let zones: Vec<Value> = zids.iter().filter_map(|id| zs.iter().find(|z| &z.id == id)).map(|z| json!({"id": z.id, "name": z.name, "since": last["zones_since"]})).collect();
     let pos = last["pos"].clone();
     let (plat, plon) = (pos["lat"].as_f64(), pos["lon"].as_f64());
-    let place = zn.first().cloned().or_else(|| plat.zip(plon).and_then(|(a, b)| st.store.geocache(a, b)));
-    if place.is_none() {
-        if let (Some(a), Some(b)) = (plat, plon) {
-            if let Ok(mut q) = st.geo_queue.try_lock() {
-                if q.len() < 50 {
-                    q.push_back((a, b));
-                }
-            }
-        }
-    }
+    let place = zn.first().cloned().or_else(|| plat.zip(plon).and_then(|(a, b)| geocode::place_at(&st.store, a, b)));
     let mut parts: Vec<String> = vec![];
     if let Some(p) = &place {
         let since = last["zones_since"].as_i64().filter(|_| !zn.is_empty()).map(|t| format!(" seit {}", tz_fmt(st, t, if now - t > DAY { "%d.%m. %H:%M" } else { "%H:%M" }))).unwrap_or_default();
@@ -354,7 +347,7 @@ async fn device_fcm(State(st): State<AppState>, DeviceAuth(dev): DeviceAuth, Jso
 async fn me(State(st): State<AppState>, User(who): User) -> R {
     Ok(Json(json!({
         "who": who, "public_url": st.cfg.public_url, "devices": st.store.devices().len(),
-        "push": push::account(&st).is_some(), "nominatim": !st.cfg.nominatim_url.is_empty(),
+        "push": push::account(&st).is_some(), "map": offline::map_info(&st),
         "timezone": st.cfg.timezone.name(), "keep_exact_days": st.cfg.keep_exact_days,
     })))
 }
@@ -499,16 +492,11 @@ async fn timeline(State(st): State<AppState>, User(_): User, Query(q): Query<Ran
     let segs = st.store.timeline(&d.id, from, to, now);
     let zones = st.store.zones();
     let zname = |id: &Option<String>| id.as_ref().and_then(|i| zones.iter().find(|z| &z.id == i).map(|z| z.name.clone()));
-    let mut missing: Vec<(f64, f64)> = vec![];
-    let mut name_at = |lat: f64, lon: f64, stored: Option<String>| -> String {
+    let name_at = |lat: f64, lon: f64, stored: Option<String>| -> String {
         if let Some(s) = stored.filter(|s| !s.is_empty()) {
             return s;
         }
-        if let Some(n) = st.store.geocache(lat, lon) {
-            return n;
-        }
-        missing.push((lat, lon));
-        format!("{lat:.4}, {lon:.4}")
+        geocode::place_at(&st.store, lat, lon).unwrap_or_else(|| format!("{lat:.4}, {lon:.4}"))
     };
     let mut out: Vec<Value> = vec![];
     let names: Vec<String> = segs.iter().map(|(s, p)| zname(&s.zone_id).unwrap_or_else(|| name_at(s.lat, s.lon, p.clone()))).collect();
@@ -532,14 +520,6 @@ async fn timeline(State(st): State<AppState>, User(_): User, Query(q): Query<Ran
             v["to"] = json!(s.to);
         }
         out.push(v);
-    }
-    if !missing.is_empty() {
-        let mut q = st.geo_queue.lock().await;
-        for m in missing.into_iter().take(20) {
-            if q.len() < 100 {
-                q.push_back(m);
-            }
-        }
     }
     Ok(Json(json!({"device": d.id, "from": from, "to": to, "segments": out})))
 }
@@ -643,7 +623,7 @@ async fn apply_zone(st: &AppState, mut z: Zone, b: ZoneBody) -> R<Zone> {
             z.lon = o;
         }
         (None, None, Some(addr)) => {
-            let (a, o, name) = geocode::search(st, addr).await.map_err(bad)?;
+            let (a, o, name) = geocode::search(&st.store, addr).map_err(bad)?;
             z.lat = a;
             z.lon = o;
             if z.name.trim().is_empty() {
@@ -721,7 +701,7 @@ async fn settings(State(st): State<AppState>, User(_): User) -> R {
     let acc = push::account(&st);
     Ok(Json(json!({
         "fcm_account": acc.as_ref().map(|a| json!({"project_id": a.project_id, "client_email": a.client_email})),
-        "public_url": st.cfg.public_url, "nominatim": st.cfg.nominatim_url, "keep_exact_days": st.cfg.keep_exact_days,
+        "public_url": st.cfg.public_url, "keep_exact_days": st.cfg.keep_exact_days,
         "keep_days": st.cfg.keep_days, "fresh_sec": st.cfg.fresh_sec, "precise_every_sec": st.cfg.precise_every_sec,
         "webhook": !st.cfg.ida_webhook_url.is_empty() && !st.cfg.ida_token.is_empty(),
     })))
@@ -743,6 +723,26 @@ async fn settings_put(State(st): State<AppState>, User(_): User, Json(b): Json<S
         _ => st.store.kv_set("fcm_account", ""),
     }
     Ok(Json(json!({"ok": true})))
+}
+
+// ---------------- Offline-Daten (Karte, Ortsnamen) ----------------
+async fn offline_status(State(st): State<AppState>, User(_): User) -> R {
+    Ok(Json(offline::status(&st).await))
+}
+
+async fn offline_start(State(st): State<AppState>, User(_): User, Path(what): Path<String>) -> R {
+    offline::start(&st, &what).await.map_err(bad)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+/// Die Karten-Datei – der Browser holt sich per Range-Anfrage nur die Stücke, die er gerade braucht.
+async fn map_tiles(State(st): State<AppState>, User(_): User, req: axum::extract::Request) -> Response {
+    let f = offline::map_file(&st);
+    if !f.exists() {
+        return not_found("Noch keine Karte geladen (Geräte → Offline-Karte)").into_response();
+    }
+    use tower::ServiceExt;
+    ServeFile::new(f).oneshot(req).await.into_response()
 }
 
 #[cfg(test)]

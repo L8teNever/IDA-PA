@@ -343,12 +343,13 @@ services:
       ACCESS_AUD: ${INFO_ACCESS_AUD:-}
       KEEP_EXACT_DAYS: ${INFO_KEEP_EXACT_DAYS:-30}     # Positionen so lange vollständig, danach eine pro 5 Minuten
       KEEP_DAYS: ${INFO_KEEP_DAYS:-0}                  # danach ganz löschen (0 = nie)
-      NOMINATIM_URL: ${NOMINATIM_URL:-https://nominatim.openstreetmap.org}   # Ortsnamen; leer = aus
+      MAP_REGION: ${INFO_MAP_REGION:-bw}               # Offline-Karte, beim ersten Start einmal geladen: bw (~1 GB), de (~3,5 GB), de15 (~7,4 GB); leer = nur von Hand
+      GEONAMES_URL: ${INFO_GEONAMES_URL:-https://download.geonames.org/export/dump/DE.zip}   # Ortsnamen, einmal geladen; leer = keine
       IDA_WEBHOOK_URL: http://app:8000/api/v1/ext/info
     ports:
       - "${INFO_PORT:-8097}:8000"
     volumes:
-      - info-data:/data        # info.db: Geräte, Positionen, Zustandswechsel, Zeitleiste, Bereiche, Abfrage-Protokoll
+      - info-data:/data        # info.db (Geräte, Positionen, Zeitleiste, Bereiche, Ortsnamen) und map/karte.pmtiles (Offline-Karte)
     labels:
       com.centurylinklabs.watchtower.enable: "true"
 

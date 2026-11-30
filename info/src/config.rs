@@ -19,7 +19,14 @@ pub struct Config {
     pub keep_exact_days: i64,
     /// danach ganz löschen (0 = nie)
     pub keep_days: i64,
-    pub nominatim_url: String,
+    /// Ortsnamen (GeoNames-Zip eines Landes), einmal laden, dann lokal. Leer = keine Ortsnamen
+    pub geonames_url: String,
+    /// Karte: Liste der Protomaps-Builds und Ort der Dateien (nur zum einmaligen Herunterladen)
+    pub map_builds_url: String,
+    pub map_source_url: String,
+    /// Region, die beim ersten Start von selbst geladen wird (bw, de, de15; leer = nur von Hand)
+    pub map_region: String,
+    pub pmtiles_bin: String,
     pub ida_webhook_url: String,
     /// Daten jünger als das gelten als frisch (kein Wecken nötig)
     pub fresh_sec: i64,
@@ -51,7 +58,11 @@ impl Config {
             timezone: env("TIMEZONE", "Europe/Berlin").parse().unwrap_or(chrono_tz::Europe::Berlin),
             keep_exact_days: num("KEEP_EXACT_DAYS", 30),
             keep_days: num("KEEP_DAYS", 0),
-            nominatim_url: std::env::var("NOMINATIM_URL").unwrap_or_else(|_| "https://nominatim.openstreetmap.org".into()).trim().trim_end_matches('/').to_string(),
+            geonames_url: std::env::var("GEONAMES_URL").unwrap_or_else(|_| "https://download.geonames.org/export/dump/DE.zip".into()).trim().to_string(),
+            map_builds_url: env("MAP_BUILDS_URL", "https://build-metadata.protomaps.dev/builds.json"),
+            map_source_url: env("MAP_SOURCE_URL", "https://build.protomaps.com"),
+            map_region: std::env::var("MAP_REGION").unwrap_or_else(|_| "bw".into()).trim().to_string(),
+            pmtiles_bin: env("PMTILES_BIN", "/app/pmtiles"),
             ida_webhook_url: std::env::var("IDA_WEBHOOK_URL").unwrap_or_else(|_| "http://app:8000/api/v1/ext/info".into()).trim().to_string(),
             fresh_sec: num("FRESH_SEC", 120),
             precise_every_sec: num("PRECISE_EVERY_SEC", 600),
@@ -74,7 +85,11 @@ impl Config {
             timezone: chrono_tz::Europe::Berlin,
             keep_exact_days: 30,
             keep_days: 0,
-            nominatim_url: String::new(),
+            geonames_url: String::new(),
+            map_builds_url: String::new(),
+            map_source_url: String::new(),
+            map_region: String::new(),
+            pmtiles_bin: "pmtiles".into(),
             ida_webhook_url: String::new(),
             fresh_sec: 120,
             precise_every_sec: 600,

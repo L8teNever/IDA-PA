@@ -1,124 +1,151 @@
-//! Ortsnamen über Nominatim (OpenStreetMap): höchstens eine Anfrage pro Sekunde, Ergebnisse bleiben im geocache.
-//! NOMINATIM_URL leer = aus (dann stehen in der Zeitleiste Koordinaten bzw. Bereichsnamen).
+//! Ortsnamen komplett lokal: GeoNames-Tabelle `places` in info.db (Orte, Stadtteile, Schulen, Bahnhöfe … – geladen von offline.rs).
+//! Rückwärts: Punkt → „Schule, Winnenden“ / „Aalen, Unterkochen“ / „Aalen“. Vorwärts: Name → Koordinaten (nur Namen, keine Straßen).
 
-use std::time::Duration;
+use rusqlite::params;
 
-use serde_json::Value;
+use crate::db::Store;
+use crate::geo;
 
-use crate::api::AppState;
+/// Raster für die Suche: 0,02° (~2 km Nord-Süd, ~1,5 km Ost-West)
+pub const CELL: f64 = 50.0;
 
-const UA: &str = "IDA-Info/0.1 (self-hosted, https://github.com/L8teNever/IDA-PA)";
+pub fn cell(lat: f64, lon: f64) -> i64 {
+    ((lat * CELL).floor() as i64) * 100_000 + (lon * CELL).floor() as i64
+}
 
-async fn wait_turn(st: &AppState) {
-    let mut last = st.nominatim_at.lock().await;
-    if let Some(t) = *last {
-        let gap = Duration::from_millis(1100);
-        if t.elapsed() < gap {
-            tokio::time::sleep(gap - t.elapsed()).await;
-        }
+#[derive(Debug, Clone)]
+pub struct Place {
+    pub name: String,
+    pub lat: f64,
+    pub lon: f64,
+}
+
+/// Orte in den Rasterfeldern um den Punkt (`ring` = so viele Felder in jede Richtung).
+fn near(store: &Store, lat: f64, lon: f64, ring: i64, where_: &str) -> Vec<Place> {
+    let (cy, cx) = ((lat * CELL).floor() as i64, (lon * CELL).floor() as i64);
+    let cells: Vec<i64> = (-ring..=ring).flat_map(|dy| (-ring..=ring).map(move |dx| (cy + dy) * 100_000 + cx + dx)).collect();
+    let list = cells.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",");
+    let c = store.c();
+    let sql = format!("SELECT name, lat, lon FROM places WHERE cell IN ({list}) AND {where_}");
+    let Ok(mut st) = c.prepare(&sql) else { return vec![] };
+    st.query_map([], |r| Ok(Place { name: r.get(0)?, lat: r.get(1)?, lon: r.get(2)? }))
+        .map(|it| it.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+}
+
+fn nearest(ps: Vec<Place>, lat: f64, lon: f64, max_m: f64) -> Option<(Place, f64)> {
+    ps.into_iter()
+        .map(|p| {
+            let d = geo::distance(lat, lon, p.lat, p.lon);
+            (p, d)
+        })
+        .filter(|(_, d)| *d <= max_m)
+        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+}
+
+/// Gebäude/Orte, die als Ortsname taugen (GeoNames-Klasse S = Bauwerk, dazu ein paar aus L/H/T).
+const POI: &str = "(cls='S' OR code IN ('PRK','AIRF','RESF','LK','RSV','HLL','MT','PK'))";
+/// Siedlungen ohne Stadtteile, ohne verlassene/zerstörte/historische
+const TOWN: &str = "cls='P' AND code NOT IN ('PPLX','PPLH','PPLQ','PPLW','PPLCH')";
+
+/// Ortsname für einen Punkt – oder None, wenn keine Ortsnamen geladen sind / nichts in der Nähe.
+pub fn reverse(store: &Store, lat: f64, lon: f64) -> Option<String> {
+    let town = nearest(near(store, lat, lon, 4, TOWN), lat, lon, 12_000.0)
+        .or_else(|| nearest(near(store, lat, lon, 10, TOWN), lat, lon, 30_000.0));
+    let poi = nearest(near(store, lat, lon, 1, POI), lat, lon, 150.0);
+    let district = nearest(near(store, lat, lon, 1, "code='PPLX'"), lat, lon, 1_500.0);
+    let town_name = town.as_ref().map(|t| t.0.name.clone());
+    match (poi, district, town_name) {
+        (Some((p, _)), _, Some(t)) if p.name != t => Some(format!("{}, {t}", p.name)),
+        (Some((p, _)), _, _) => Some(p.name),
+        (None, Some((d, _)), Some(t)) if d.name != t && town.as_ref().map(|x| x.1 < 6_000.0).unwrap_or(false) => Some(format!("{t}, {}", d.name)),
+        (None, _, Some(t)) => Some(t),
+        (None, Some((d, _)), None) => Some(d.name),
+        _ => None,
     }
-    *last = Some(std::time::Instant::now());
 }
 
-/// Kurzer Name aus einer Nominatim-Antwort: „Name, Ort“ oder „Ort, Straße“.
-pub fn short_name(v: &Value) -> Option<String> {
-    let a = &v["address"];
-    let town = ["city", "town", "village", "municipality", "suburb", "county"].iter().find_map(|k| a[*k].as_str()).unwrap_or("");
-    let road = a["road"].as_str().or(a["pedestrian"].as_str()).unwrap_or("");
-    let name = v["name"].as_str().unwrap_or("").trim();
-    let out = if !name.is_empty() && name != road && name != town {
-        if town.is_empty() { name.to_string() } else { format!("{name}, {town}") }
-    } else if !town.is_empty() && !road.is_empty() {
-        format!("{town}, {road}")
-    } else if !town.is_empty() {
-        town.to_string()
-    } else {
-        v["display_name"].as_str()?.split(", ").take(2).collect::<Vec<_>>().join(", ")
-    };
-    (!out.is_empty()).then(|| out.chars().take(120).collect())
-}
-
-/// Ortsname (aus dem Zwischenspeicher oder frisch von Nominatim).
-pub async fn reverse(st: &AppState, lat: f64, lon: f64) -> Option<String> {
-    if let Some(n) = st.store.geocache(lat, lon) {
+/// Ortsname mit Zwischenspeicher (Raster ~100 m) – so wird nicht bei jedem Aufruf neu gesucht.
+pub fn place_at(store: &Store, lat: f64, lon: f64) -> Option<String> {
+    if let Some(n) = store.geocache(lat, lon) {
         return Some(n);
     }
-    if st.cfg.nominatim_url.is_empty() {
-        return None;
-    }
-    wait_turn(st).await;
-    let url = format!("{}/reverse", st.cfg.nominatim_url);
-    let r = st
-        .http
-        .get(&url)
-        .header("user-agent", UA)
-        .query(&[("format", "jsonv2"), ("lat", &format!("{lat:.5}")), ("lon", &format!("{lon:.5}")), ("zoom", "18"), ("accept-language", "de")])
-        .timeout(Duration::from_secs(10))
-        .send()
-        .await
-        .ok()?;
-    let v: Value = r.json().await.ok()?;
-    let name = short_name(&v)?;
-    st.store.geocache_set(lat, lon, &name);
-    Some(name)
+    let n = reverse(store, lat, lon)?;
+    store.geocache_set(lat, lon, &n);
+    Some(n)
 }
 
-/// Adresse → (lat, lon, Name).
-pub async fn search(st: &AppState, q: &str) -> Result<(f64, f64, String), String> {
-    if st.cfg.nominatim_url.is_empty() {
-        return Err("Adresssuche ist aus (NOMINATIM_URL leer) – bitte Koordinaten angeben".into());
-    }
-    wait_turn(st).await;
-    let r = st
-        .http
-        .get(format!("{}/search", st.cfg.nominatim_url))
-        .header("user-agent", UA)
-        .query(&[("format", "jsonv2"), ("q", q), ("limit", "1"), ("accept-language", "de"), ("addressdetails", "1")])
-        .timeout(Duration::from_secs(10))
-        .send()
-        .await
-        .map_err(|e| format!("Adresssuche nicht erreichbar: {e}"))?;
-    let v: Value = r.json().await.map_err(|_| "Adresssuche: unlesbare Antwort".to_string())?;
-    let hit = v.as_array().and_then(|a| a.first()).ok_or_else(|| format!("Adresse „{q}“ nicht gefunden"))?;
-    let lat: f64 = hit["lat"].as_str().and_then(|s| s.parse().ok()).ok_or("Adresssuche: keine Koordinaten")?;
-    let lon: f64 = hit["lon"].as_str().and_then(|s| s.parse().ok()).ok_or("Adresssuche: keine Koordinaten")?;
-    Ok((lat, lon, short_name(hit).unwrap_or_else(|| q.to_string())))
-}
-
-/// Hintergrund: Aufenthalte ohne Bereich bekommen nach und nach ihren Ortsnamen; dazu Orte, nach denen gerade gefragt wurde.
-pub async fn worker(st: AppState) {
+/// Hintergrund: Aufenthalte ohne Bereich bekommen ihren Ortsnamen fest gespeichert (sobald Ortsnamen geladen sind).
+pub async fn worker(st: crate::api::AppState) {
     loop {
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        if st.cfg.nominatim_url.is_empty() {
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        let has: i64 = st.store.c().query_row("SELECT COUNT(*) FROM places LIMIT 1", [], |r| r.get(0)).unwrap_or(0);
+        if has == 0 {
             continue;
         }
-        let job = st.geo_queue.lock().await.pop_front();
-        if let Some((lat, lon)) = job {
-            reverse(&st, lat, lon).await;
-            continue;
-        }
-        for (id, lat, lon) in st.store.segments_without_place(1) {
-            if let Some(n) = reverse(&st, lat, lon).await {
-                st.store.set_segment_place(id, &n);
-            } else {
-                st.store.set_segment_place(id, ""); // nicht endlos neu versuchen
-            }
+        for (id, lat, lon) in st.store.segments_without_place(50) {
+            st.store.set_segment_place(id, &place_at(&st.store, lat, lon).unwrap_or_default());
         }
     }
+}
+
+/// Name → (lat, lon, Name). Exakte Treffer zuerst, dann nach Einwohnern; „Teil1, Teil2“ probiert die Teile einzeln.
+pub fn search(store: &Store, q: &str) -> Result<(f64, f64, String), String> {
+    let q = q.trim();
+    if q.is_empty() {
+        return Err("Suchbegriff fehlt".into());
+    }
+    let count: i64 = store.c().query_row("SELECT COUNT(*) FROM places", [], |r| r.get(0)).unwrap_or(0);
+    if count == 0 {
+        return Err("Ortsnamen sind noch nicht geladen (Geräte → Offline-Daten) – bitte lat/lon angeben".into());
+    }
+    let mut tries: Vec<String> = vec![q.to_string()];
+    tries.extend(q.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s != q));
+    for t in tries {
+        let c = store.c();
+        let hit: Option<(String, f64, f64)> = c
+            .query_row(
+                "SELECT name, lat, lon FROM places WHERE name = ?1 COLLATE NOCASE OR name LIKE ?2
+                 ORDER BY (name = ?1 COLLATE NOCASE) DESC, (cls = 'P') DESC, pop DESC LIMIT 1",
+                params![t, format!("%{t}%")],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok();
+        if let Some((name, lat, lon)) = hit {
+            return Ok((lat, lon, name));
+        }
+    }
+    Err(format!("„{q}“ nicht gefunden (lokal gibt es nur Orts- und Gebäudenamen, keine Straßen) – bitte lat/lon angeben"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    fn add(s: &Store, name: &str, lat: f64, lon: f64, cls: &str, code: &str, pop: i64) {
+        s.c().execute(
+            "INSERT INTO places (name, lat, lon, cls, code, pop, cell) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![name, lat, lon, cls, code, pop, cell(lat, lon)],
+        )
+        .unwrap();
+    }
 
     #[test]
-    fn names() {
-        let v = json!({"name": "Berufskolleg", "address": {"town": "Winnenden", "road": "Albertviller Straße"}});
-        assert_eq!(short_name(&v).as_deref(), Some("Berufskolleg, Winnenden"));
-        let v = json!({"name": "", "address": {"city": "Stuttgart", "road": "Königstraße"}});
-        assert_eq!(short_name(&v).as_deref(), Some("Stuttgart, Königstraße"));
-        let v = json!({"display_name": "A, B, C"});
-        assert_eq!(short_name(&v).as_deref(), Some("A, B"));
+    fn reverse_and_search() {
+        let s = Store::memory();
+        assert!(reverse(&s, 48.87, 9.39).is_none());
+        assert!(search(&s, "Aalen").is_err());
+        add(&s, "Winnenden", 48.8764, 9.3984, "P", "PPL", 28_000);
+        add(&s, "Aalen", 48.8378, 10.0933, "P", "PPLA3", 68_000);
+        add(&s, "Unterkochen", 48.8166, 10.1310, "P", "PPLX", 0);
+        add(&s, "Berufskolleg Winnenden", 48.8790, 9.4010, "S", "SCH", 0);
+        assert_eq!(reverse(&s, 48.8791, 9.4011).as_deref(), Some("Berufskolleg Winnenden, Winnenden"));
+        assert_eq!(reverse(&s, 48.8700, 9.3900).as_deref(), Some("Winnenden"));
+        assert_eq!(reverse(&s, 48.8170, 10.1300).as_deref(), Some("Aalen, Unterkochen"));
+        assert!(reverse(&s, 52.5, 13.4).is_none(), "nichts in der Nähe");
+        assert_eq!(search(&s, "aalen").unwrap().2, "Aalen");
+        assert_eq!(search(&s, "Aalen, Bahnhofstraße 1").unwrap().2, "Aalen");
+        assert_eq!(search(&s, "berufskolleg").unwrap().2, "Berufskolleg Winnenden");
+        assert!(search(&s, "Atlantis").is_err());
     }
 }

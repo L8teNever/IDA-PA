@@ -30,7 +30,7 @@ def spec() -> list[tuple[str, str, str, dict]]:
     dev = {**E, "description": "optional: Gerät (Name oder id); Standard = das zuletzt aktive Handy"}
     zone_props = {
         "name": {**E, "description": "z. B. „Schule“, „Zuhause Aalen“"},
-        "adresse": {**E, "description": "Adresse oder Ort (wird über OpenStreetMap gesucht) – statt lat/lon"},
+        "adresse": {**E, "description": "Ort, Stadtteil oder Gebäudename (lokale Ortsliste, keine Straßen/Hausnummern) – statt lat/lon"},
         "lat": NUM, "lon": NUM,
         "radius_m": {"type": "number", "minimum": 10, "maximum": 50000, "description": "Kreis-Radius in Metern (Standard 100; Gebäude 80–150, Stadtteil 500–1500)"},
         "punkte": {"type": "array", "items": {"type": "array", "items": NUM, "minItems": 2, "maxItems": 2},
@@ -52,7 +52,7 @@ def spec() -> list[tuple[str, str, str, dict]]:
               "tag": day, "von": when, "bis": when, "geraet": dev})),
         (INFO, "info_bereiche_liste", "Listet die Bereiche (Zonen) in IDA Info: Name, Kreis (Mitte, Radius) oder Fläche. Bereiche bestimmen Ortsnamen in der "
                                       "Zeitleiste und die Auslöser „Bereich betreten/verlassen“ von Routinen.", obj({})),
-        (INFO, "info_bereich_erstellen", "Legt einen Bereich in IDA Info an – per adresse (sucht über OpenStreetMap) oder lat/lon, als Kreis (radius_m) "
+        (INFO, "info_bereich_erstellen", "Legt einen Bereich in IDA Info an – per adresse (Ortsname aus der lokalen Liste, keine Straßen) oder lat/lon, als Kreis (radius_m) "
                                          "oder Fläche (punkte). Das Handy bekommt ihn sofort als Android-Zone.",
          obj(zone_props, ("name",))),
         (INFO, "info_bereich_bearbeiten", "Ändert einen Bereich (id oder Name aus info_bereiche_liste): umbenennen, verschieben (adresse oder lat/lon), "

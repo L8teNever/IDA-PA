@@ -9,6 +9,7 @@ mod config;
 mod db;
 mod geo;
 mod geocode;
+mod offline;
 mod push;
 mod timeline;
 
@@ -69,6 +70,7 @@ async fn main() {
         });
     }
     tokio::spawn(geocode::worker(st.clone()));
+    tokio::spawn(offline::autostart(st.clone()));
 
     let app = api::router(st);
     let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await.expect("Port");
