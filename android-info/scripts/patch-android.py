@@ -74,11 +74,11 @@ keep = f"-keepclassmembers class {PKG}.Bridge {{ @android.webkit.JavascriptInter
 if pg.exists() and keep not in pg.read_text():
     pg.write_text(pg.read_text() + "\n" + keep)
 
-# ---- App-Symbol: Vordergrund mit Rand aus android/icons (wie IDA Chats), aber blauer Hintergrund zum Unterscheiden ----
+# ---- App-Symbol: eigenes Symbol aus android-info/icons (scripts/make-icons.py), dunkelblauer Hintergrund ----
 RES = APP / "src/main/res"
-icons = sorted(pathlib.Path("../android/icons").glob("mipmap-*/ic_launcher_foreground.png"))
+icons = sorted(pathlib.Path("icons").glob("mipmap-*/ic_launcher_foreground.png"))
 if len(icons) != 5:
-    fail("android/icons unvollständig")
+    fail("android-info/icons unvollständig")
 for src in icons:
     (RES / src.parent.name).mkdir(parents=True, exist_ok=True)
     shutil.copy(src, RES / src.parent.name / src.name)

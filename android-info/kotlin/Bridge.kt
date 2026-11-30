@@ -24,10 +24,18 @@ class Bridge(private val act: MainActivity, private val web: WebView) {
 
     fun event(type: String, detail: JSONObject = JSONObject()) {
         val js = "window.dispatchEvent(new CustomEvent('ida-info',{detail:" + detail.put("type", type).toString() + "}))"
-        web.post { web.evaluateJavascript(js, null) }
+        web.post { try { web.evaluateJavascript(js, null) } catch (_: Throwable) { } }
     }
 
-    @JavascriptInterface fun status(): String {
+    /** Fehler in der Brücke dürfen nie die App beenden (Ausnahmen aus @JavascriptInterface beenden den Prozess). */
+    private inline fun <T> safe(what: String, fallback: T, f: () -> T): T = try { f() } catch (e: Throwable) {
+        try { Info.log(act, "$what: ${e.javaClass.simpleName} ${e.message ?: ""}") } catch (_: Throwable) { }
+        fallback
+    }
+
+    @JavascriptInterface fun status(): String = safe("Status", "{}") { statusJson() }
+
+    private fun statusJson(): String {
         val p = Info.prefs(act)
         return JSONObject()
             .put("paired", Info.paired(act)).put("url", Info.url(act)).put("name", p.getString("name", ""))
@@ -40,27 +48,29 @@ class Bridge(private val act: MainActivity, private val web: WebView) {
             .toString()
     }
 
-    @JavascriptInterface fun pendingPair(): String { val p = pendingPair.orEmpty(); pendingPair = null; return p }
+    @JavascriptInterface fun pendingPair(): String = safe("Link", "") { val p = pendingPair.orEmpty(); pendingPair = null; p }
 
     @JavascriptInterface fun pair(url: String, code: String, name: String) {
         Info.io.execute {
-            val err = Info.pair(act, url, code, name)
+            val err = safe("Koppeln", "Fehler in der App") { Info.pair(act, url, code, name) }
             event("paired", JSONObject().put("error", err ?: ""))
         }
     }
 
     @JavascriptInterface fun sendNow() {
         Info.io.execute {
-            Tracker.current(act, Priority.PRIORITY_BALANCED_POWER_ACCURACY, 10)?.let { Info.queuePoint(act, it, "app") }
-            val ok = Info.send(act)
+            val ok = safe("Senden", false) {
+                Tracker.current(act, Priority.PRIORITY_BALANCED_POWER_ACCURACY, 10)?.let { Info.queuePoint(act, it, "app") }
+                Info.send(act)
+            }
             event("sent", JSONObject().put("ok", ok).put("error", Info.prefs(act).getString("error", "")))
         }
     }
 
-    @JavascriptInterface fun unpair() { Info.io.execute { Info.unpair(act); event("unpaired") } }
+    @JavascriptInterface fun unpair() { Info.io.execute { safe("Entkoppeln", Unit) { Info.unpair(act) }; event("unpaired") } }
 
     /** Rechte Schritt für Schritt: erst Standort, dann „Immer erlauben“, Bewegung, Akku-Optimierung aus. */
-    @JavascriptInterface fun ask(kind: String) { act.runOnUiThread { askNow(kind) } }
+    @JavascriptInterface fun ask(kind: String) { act.runOnUiThread { safe("Recht $kind", Unit) { askNow(kind) } } }
 
     @SuppressLint("BatteryLife")
     private fun askNow(kind: String) {
@@ -79,7 +89,7 @@ class Bridge(private val act: MainActivity, private val web: WebView) {
     /** Nach Rückkehr in die App (Rechte-Dialog, Einstellungen): alles neu anmelden und die Seite auffrischen. */
     fun resumed() {
         Info.io.execute {
-            if (Info.paired(act)) {
+            if (safe("Start", false) { Info.paired(act) }) safe("Anmelden", Unit) {
                 Push.init(act)
                 Tracker.setup(act)
                 if (!Push.configured(act) || !Info.prefs(act).getBoolean("push", false)) {

@@ -6,7 +6,7 @@ name: Android-APK (Info)
 on:
   push:
     branches: [main]
-    paths: ["android-info/**", "android/icons/**", ".github/workflows/android-info.yml", "frontend/chats/icons/icon-512.png"]
+    paths: ["android-info/**", ".github/workflows/android-info.yml"]
   workflow_dispatch:
 
 permissions:
@@ -37,7 +37,7 @@ jobs:
           "${SM}" "platforms;android-34" "build-tools;${BUILD_TOOLS}" "ndk;${NDK_VERSION}" > /dev/null
           echo "NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
-        with: { targets: "aarch64-linux-android,armv7-linux-androideabi" }
+        with: { targets: "aarch64-linux-android" }
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: "android-info/src-tauri" }
       - uses: actions/setup-node@v4
@@ -56,12 +56,12 @@ jobs:
         run: python3 scripts/configure.py
       - name: Symbole und Android-Projekt erzeugen
         run: |
-          npx tauri icon ../frontend/chats/icons/icon-512.png
+          npx tauri icon icons/icon-512.png
           npx tauri android init --ci
-          npx tauri icon ../frontend/chats/icons/icon-512.png
+          npx tauri icon icons/icon-512.png
           python3 scripts/patch-android.py
-      - name: APK bauen (arm64 + armv7)
-        run: npx tauri android build --apk --target aarch64 armv7 --ci
+      - name: APK bauen (nur arm64 – alle aktuellen Handys, z. B. Nothing Phone 3a)
+        run: npx tauri android build --apk --target aarch64 --ci
       - name: Signieren
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}

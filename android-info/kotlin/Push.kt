@@ -126,7 +126,7 @@ class InfoPushService : FirebaseMessagingService() {
 
 /** Firebase beim Start des Prozesses einrichten – auch wenn nur eine Push-Nachricht die App weckt. */
 class PushInit : ContentProvider() {
-    override fun onCreate(): Boolean { context?.let { Push.init(it) }; return true }
+    override fun onCreate(): Boolean { try { context?.let { Push.init(it) } } catch (_: Throwable) { }; return true }
     override fun query(u: Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?): Cursor? = null
     override fun getType(u: Uri): String? = null
     override fun insert(u: Uri, v: ContentValues?): Uri? = null
