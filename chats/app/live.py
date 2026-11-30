@@ -180,7 +180,7 @@ async def notify(chats: list[dict]) -> None:
             continue
         grp = store.group_of(c["id"])
         title = (metas.get(grp, {}).get("name") if grp else "") or names.get(c["id"]) or c["title"]
-        who = (p.get("senderName") or "").strip() if c.get("type") == "group" else ""
+        who = (p.get("senderName") or "").strip() if c.get("type") == "group" and api.ro_of(c["id"]) != "c" else ""   # Kanal: kein Bot-Name
         body = _what(p) if p else ("Neue Nachricht" if c["unread"] <= 1 else f"{c['unread']} neue Nachrichten")
         push.new_note(grp or c["id"])
         try:

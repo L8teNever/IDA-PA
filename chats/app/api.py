@@ -186,6 +186,76 @@ def real_edit(m: dict) -> bool:
 EDIT_ECHO_S = 3
 
 
+# ---------------- WhatsApp-Kanäle und Chats ohne Schreibrecht ----------------
+# Beeper zeigt einen WhatsApp-Kanal als Gruppe: „isReadOnly“, nur man selbst als Mitglied, jede Nachricht vom Bridge-Bot
+# (@whatsappbot:beeper.local). Daraus wird „channel“: die Seite zeigt ihn wie einen Kanal (kein Absender je Nachricht, „Kanal“ statt
+# „Gruppe“, statt Eingabe „nur lesen“; Reagieren geht weiter). Andere Chats mit „isReadOnly“ (z. B. SMS von Diensten wie „TikTok“,
+# denen man nicht antworten kann) werden nur „read_only“. Gemerkt in kv „chat_ro“ (Chat → "c"/"r"), damit auch ältere Chats, die
+# nicht unter Beepers neuesten 200 sind, nach dem ersten Öffnen richtig dastehen.
+_ro: dict[str, str] | None = None
+_ro_title: dict[str, str] = {}
+
+
+def ro_kind(d: dict) -> str:
+    """"c" = WhatsApp-Kanal, "r" = sonst nur lesen, "" = normal (d: Chat aus Beepers REST-API)."""
+    if not d.get("isReadOnly"):
+        return ""
+    acc = str(d.get("accountID") or d.get("network") or "").lower()
+    ppl = d.get("participants") or {}
+    total = int(ppl.get("total") or len(ppl.get("items") or []) or 0)
+    if acc.startswith("whatsapp") and d.get("type") == "group" and total <= 1:
+        return "c"
+    return "r"
+
+
+def _ro_map() -> dict[str, str]:
+    global _ro
+    if _ro is None:
+        try:
+            v = json.loads(push._kv("chat_ro") or "{}")
+            _ro = {str(k): str(x) for k, x in v.items() if x in ("c", "r")} if isinstance(v, dict) else {}
+        except ValueError:
+            _ro = {}
+    return _ro
+
+
+def note_ro(chats: list[dict]) -> None:
+    """Kanal/nur-lesen aus Beepers Chat-Daten merken (und wieder vergessen, wenn Beeper es nicht mehr meldet)."""
+    m, changed = _ro_map(), False
+    for d in chats:
+        cid = str(d.get("localChatID") or d.get("id") or "")
+        if not cid:
+            continue
+        k = ro_kind(d)
+        if k == "c":
+            _ro_title[cid] = (d.get("title") or "").strip()
+        if m.get(cid, "") != k:
+            if k:
+                m[cid] = k
+            else:
+                m.pop(cid, None)
+            changed = True
+    if changed:
+        push._kv_set("chat_ro", json.dumps(m))
+
+
+def ro_of(chat_id: str) -> str:
+    return _ro_map().get(chat_id, "")
+
+
+def apply_ro(items: list[dict]) -> None:
+    """Liste: „channel“/„read_only“ an die Chats; bei Kanälen ohne Absender in der Vorschau (der wäre der Bridge-Bot)."""
+    for c in items:
+        k = ro_of(str(c.get("id") or ""))
+        if not k:
+            continue
+        c["read_only"] = True
+        if k == "c":
+            c["channel"] = True
+            if isinstance(c.get("last"), dict):
+                c["last"]["sender"] = ""
+
+
 # Was ein Netzwerk kann, steht an jedem Chat (capabilities). Fehlt „edit“ (z. B. Snapchat), schlägt jede Bearbeitung fehl – Beeper zeigt dann
 # „Message Not Sent. this bridge does not support edits“, die REST-API liefert aber nur den neuen Text. 1 Stunde gemerkt.
 CAPS_TTL = 3600
@@ -201,8 +271,10 @@ async def chat_caps(chat_id: str) -> dict | None:
     caps = None
     try:
         r = await rest_get(f"/v1/chats/{quote(chat_id, safe='')}")
-        if r.status_code == 200 and isinstance((d := r.json()), dict) and isinstance(d.get("capabilities"), dict):
-            caps = d["capabilities"]
+        if r.status_code == 200 and isinstance((d := r.json()), dict):
+            note_ro([{**d, "localChatID": d.get("localChatID") or chat_id}])
+            if isinstance(d.get("capabilities"), dict):
+                caps = d["capabilities"]
     except (HTTPException, ValueError, httpx.HTTPError):
         return None
     if len(_caps) > 2000:
@@ -392,6 +464,7 @@ async def build_list(q: str = "", unread: bool = False, inbox: str = "primary", 
         items = await quiet_snaps(items)
     await fill_kinds(items)
     apply_read_hold(items)
+    apply_ro(items)
     from . import igstories
     igstories.apply_list(items)
     if unread:
@@ -529,6 +602,10 @@ async def rest_chats() -> list[dict]:
     if r.status_code != 200:
         raise HTTPException(502, "Beeper: Chats nicht lesbar")
     _chats_cache = (time.monotonic(), [c for c in r.json().get("items", []) if isinstance(c, dict)])
+    try:
+        note_ro(_chats_cache[1])
+    except Exception as e:  # noqa: BLE001 – darf die Liste nie verhindern
+        log.warning("Kanäle nicht merkbar: %s", e)
     return _chats_cache[1]
 
 
@@ -776,6 +853,14 @@ async def messages(chat_id: str, cursor: str = "", direction: str = "before"):
     out = shape_messages(d, chat_id)
     await mark_failed_edits(chat_id, out["items"])
     out["can_edit"] = caps_edit(await chat_caps(chat_id)) is not False   # die Seite bietet „Bearbeiten“ nur an, wo das Netzwerk es kann
+    if k := ro_of(chat_id):   # chat_caps hat den Chat gerade (oder vor < 1 h) gelesen
+        out["read_only"] = True
+        if k == "c":   # Kanal: Absender ist der Bridge-Bot – stattdessen der Kanal selbst
+            out["channel"] = True
+            name = _ro_title.get(chat_id) or ""
+            for m in out["items"]:
+                if not m.get("mine") and not m.get("sys"):
+                    m["sender"] = name
     if key:
         if len(_older) > 400:
             _older.clear()
@@ -1489,6 +1574,7 @@ class Send(BaseModel):
     reply_to: str | None = None
     mentions: list[Mention] = Field(default_factory=list, max_length=50)   # beim Tippen per @ ausgewählt
     by: str = Field("", max_length=60)   # Name des Agenten (Routine, Ida): beim Empfänger normal, in der App „Gesendet von …“
+    src: str = Field("", max_length=80, pattern=r"^((routine|reminder|chat):[A-Za-z0-9_-]{1,60})?$")   # Herkunft (Routine, Aufgabe, Chat in IDA): „Zur Routine“ im Menü
     want_id: bool = False   # auf die echte ID der neuen Nachricht warten (~7 s) und zurückgeben (chats_senden); mit `by` immer
 
 
@@ -1517,7 +1603,7 @@ async def send(chat_id: str, body: Send):
     key, t0, find = "", time.time(), bool(body.want_id or body.by.strip())
     before = await _own_ids(chat_id) if find else None   # was schon da war, ist sicher nicht die neue Nachricht
     if body.by.strip():
-        key = store.note_agent_send(chat_id, text, body.by)
+        key = store.note_agent_send(chat_id, text, body.by, body.src)
     rich = with_mentions(text, body.mentions) if body.mentions else text
     if rich != text:   # mit Erwähnung: über die REST-API (nimmt Markdown an)
         check_ids(chat_id)
@@ -2458,6 +2544,7 @@ async def pinned() -> list[dict]:
     seen = {x["id"] for x in loc}
     out = await fill_kinds(await fill_nets((loc + [x for x in b_pins if x["id"] not in seen])[:PIN_MAX]))
     apply_read_hold(out)
+    apply_ro(out)
     from . import igstories
     igstories.apply_list(out)
     _pins = (time.monotonic(), out)

@@ -81,11 +81,12 @@ def test_gesendete_nachricht_bekommt_echte_id(client, fake, monkeypatch):
     r = client.post(f"{API}/chats/1/send", json={"text": "Hi", "want_id": True}).json()
     assert r["id"] == "8"
     assert not store.agent_bound("1")   # ohne „by“: nichts markiert
-    r = client.post(f"{API}/chats/1/send", json={"text": "Hi", "by": "Lena"}).json()
+    assert client.post(f"{API}/chats/1/send", json={"text": "Hi", "by": "Lena", "src": "x:<script>"}).status_code == 422
+    r = client.post(f"{API}/chats/1/send", json={"text": "Hi", "by": "Lena", "src": "routine:248c237becab"}).json()
     assert r["id"] == "8" and store.agent_bound("1") == {"8"} and "send_id" not in r
     monkeypatch.undo()
     items = {m["id"]: m for m in client.get(f"{API}/chats/1/messages").json()["items"]}
-    assert items["8"]["by"] == "Lena"
+    assert items["8"]["by"] == "Lena" and items["8"]["by_src"] == "routine:248c237becab"   # „Zur Routine“ im Menü
 
 
 def test_bild_und_sprachnachricht(client, fake):
@@ -1465,3 +1466,37 @@ def test_prefs_keys_roundtrip(client):
     assert client.put("/api/v1/prefs", json={"keys": "{kaputt"}).status_code == 400
     assert client.put("/api/v1/prefs", json={"keys": _j.dumps({"search": "<script>"})}).status_code == 400
     assert client.put("/api/v1/prefs", json={"keys": ""}).json()["keys"] == ""
+
+
+def test_whatsapp_kanal_und_nur_lesen(client, monkeypatch):
+    """Kanal (WhatsApp, nur lesen, nur man selbst drin): „channel“, Absender = Kanal statt Bridge-Bot; SMS-Dienst ohne Antworten: nur „read_only“."""
+    from app import api
+    me = {"items": [{"id": "@me:beeper.com", "isSelf": True}], "total": 1}
+    kanal = {"localChatID": "k1", "title": "joko", "accountID": "whatsapp.49", "type": "group", "isReadOnly": True, "participants": me, "capabilities": {"reaction": 2}}
+    sms = {"localChatID": "s1", "title": "TikTok", "accountID": "gmessages.x", "type": "single", "isReadOnly": True, "participants": {"items": [], "total": 2}}
+    gruppe = {"localChatID": "g1", "title": "Klasse", "accountID": "whatsapp.49", "type": "group", "isReadOnly": False, "participants": {"items": [], "total": 20}}
+    assert [api.ro_kind(x) for x in (kanal, sms, gruppe)] == ["c", "r", ""]
+    api._caps.clear()
+
+    class R:
+        status_code = 200
+        def __init__(self, d): self.d = d
+        def json(self): return self.d
+
+    async def rest_get(path, **kw):
+        return R(kanal if path.endswith("/k1") else gruppe)
+
+    async def fetch(chat_id, cursor, direction, with_snaps=True):
+        return {"items": [{"id": "5", "timestamp": "2026-11-29T19:49:41Z", "text": "ich schaue wsmds", "senderID": "@whatsappbot:beeper.local",
+                           "senderName": "@whatsappbot:beeper.local", "isSender": False, "type": "TEXT", "isDeleted": False}], "hasMore": False}
+    monkeypatch.setattr(api, "rest_get", rest_get)
+    monkeypatch.setattr(api, "fetch_messages", fetch)
+    d = client.get("/api/v1/chats/k1/messages").json()
+    assert d["channel"] is True and d["read_only"] is True and d["items"][0]["sender"] == "joko"
+    d = client.get("/api/v1/chats/g1/messages").json()
+    assert "channel" not in d and "read_only" not in d
+    items = [{"id": "k1", "type": "group", "last": {"text": "x", "sender": "@whatsappbot:beeper.local"}}, {"id": "g1", "type": "group", "last": None}]
+    api.apply_ro(items)
+    assert items[0]["channel"] and items[0]["read_only"] and items[0]["last"]["sender"] == "" and "channel" not in items[1]
+    api.note_ro([{**kanal, "isReadOnly": False}])   # Beeper meldet es nicht mehr: vergessen
+    assert api.ro_of("k1") == ""

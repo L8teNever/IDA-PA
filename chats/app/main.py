@@ -109,6 +109,9 @@ def create_app() -> FastAPI:
     app.mount(f"/s/{version}", Static(directory=own, cache=imm), name="assets")
     app.mount("/icons", Static(directory=own / "icons", cache="public, max-age=86400"), name="icons")
     index_html = (own / "index.html").read_text(encoding="utf8").replace('"/static/', f'"/s/{version}/')
+    ida_pub = s.ida_public_url.strip().rstrip("/")
+    if ida_pub.startswith("https://"):   # Adresse von IDA für Links aus der App (z. B. „Zur Routine“ bei Nachrichten von Agenten)
+        index_html = index_html.replace("</head>", f'<meta name="ida-url" content="{html.escape(ida_pub, quote=True)}">\n</head>', 1)
     voice = s.voice_public_url.strip().rstrip("/")
     if voice.startswith("https://"):   # Mikrofon-Knopf: öffnet die Live-App und startet das Gespräch
         index_html = index_html.replace('id="voicebtn" hidden', f'id="voicebtn" href="{html.escape(voice, quote=True)}/?start=1"')

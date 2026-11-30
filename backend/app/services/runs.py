@@ -69,7 +69,7 @@ async def _connectors(db: AsyncSession, agent: Agent) -> tuple[dict, list[str], 
 async def prepare(db: AsyncSession, agent: Agent, prompt: str, *, model: str | None = None, account: Account | None = None,
                   interactive: bool = False, depth: int = 0, memory_on: bool | None = None, forced_skill: Skill | None = None,
                   session_id: str | None = None, fork: bool = False, persist: bool = False, extra: str = "", effort: str | None = None,
-                  code: dict | None = None, chat_id: str | None = None, advisor: str | None = None) -> Prepared:
+                  code: dict | None = None, chat_id: str | None = None, advisor: str | None = None, source: str = "") -> Prepared:
     """code: a code thread – {"path", "mode", "name", "repo_url", "branch", "env"}: tools in the project
     folder (Claude CLI or Antigravity ACP) instead of the empty sandbox; memory and internal tools stay."""
     s = get_settings()
@@ -101,7 +101,7 @@ async def prepare(db: AsyncSession, agent: Agent, prompt: str, *, model: str | N
     system += "\n" + prompts.now_line()  # last: everything above stays the same between runs (prompt cache)
     servers, allow, deny = await _connectors(db, agent)
     token = identity.issue(identity.Identity(agent_id=agent.id, is_main=agent.is_main, depth=depth, memory=memory_on, interactive=interactive,
-                                             chat_id=chat_id, code=bool(code)))
+                                             chat_id=chat_id, code=bool(code), source=source))
     servers[HUB] = {"type": "http", "url": f"{s.internal_url}/mcp/{token}"}
     allow.append(f"mcp__{HUB}")
     model = model or agent.model or s.default_model
@@ -124,7 +124,7 @@ async def prepared(*args, **kw):
 
 
 async def run_agent(agent_id: str, prompt: str, *, model: str | None = None, account_id: str | None = None,
-                    fallback: bool | None = None, memory_on: bool | None = None, depth: int = 0) -> RunResult:
+                    fallback: bool | None = None, memory_on: bool | None = None, depth: int = 0, source: str = "") -> RunResult:
     """Background run of an agent. If the account is at its limit, the SAME model runs on the next account."""
     async with session_scope() as db:
         agent = await db.get(Agent, agent_id)
@@ -146,7 +146,7 @@ async def run_agent(agent_id: str, prompt: str, *, model: str | None = None, acc
             continue
         async with session_scope() as db:
             agent = await db.get(Agent, agent_id)
-            p = await prepare(db, agent, prompt, model=model, account=acc, depth=depth, memory_on=memory_on)
+            p = await prepare(db, agent, prompt, model=model, account=acc, depth=depth, memory_on=memory_on, source=source)
         try:
             result = await runner.run(p.spec)
         finally:

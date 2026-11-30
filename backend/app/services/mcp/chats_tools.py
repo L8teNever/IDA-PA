@@ -121,7 +121,7 @@ def spec() -> list[tuple[str, str, str, dict]]:
 
 async def call(db, me, name: str, a: dict) -> dict:
     try:
-        return await _run(name, a, await _sender(db, me) if name == "chats_senden" else "")
+        return await _run(name, a, await _sender(db, me) if name == "chats_senden" else "", _source(me) if name == "chats_senden" else "")
     except cc.ChatsOffline as e:
         return {"error": str(e)}
     except (Invalid, NotFound, ValueError) as e:
@@ -174,7 +174,14 @@ async def _sender(db, me) -> str:
     return (agent.name if agent else (me.agent_id if me else "")) or "Ida"
 
 
-async def _run(name: str, a: dict, by: str = "") -> dict:
+def _source(me) -> str:
+    """Woher der Lauf kommt (Routine, geplante Aufgabe, Chat in IDA): IDA Chats bietet bei der Nachricht „Zur Routine“ usw. an."""
+    if not me:
+        return ""
+    return me.source or (f"chat:{me.chat_id}" if me.chat_id and not me.code else "")
+
+
+async def _run(name: str, a: dict, by: str = "", src: str = "") -> dict:
     if name == "chats_liste":
         return await _list(a)
     chat = str(a.get("chat") or "").strip()
@@ -189,7 +196,7 @@ async def _run(name: str, a: dict, by: str = "") -> dict:
     if name == "chats_sprachnachricht":
         return await _voice_text(chat, a)
     if name == "chats_senden":
-        return await _send(chat, a, by)
+        return await _send(chat, a, by, src)
     if name == "chats_zeigen":
         return await _show(chat, a)
     if name == "chats_merken":
@@ -382,7 +389,7 @@ async def _voice_text(chat: str, a: dict) -> dict:
     return {"nachricht": mid, "fertig": True, "text": text[:8000]}
 
 
-async def _send(chat: str, a: dict, by: str = "") -> dict:
+async def _send(chat: str, a: dict, by: str = "", src: str = "") -> dict:
     text = str(a.get("text") or "").strip()
     if not text:
         raise Invalid("text fehlt")
@@ -429,6 +436,8 @@ async def _send(chat: str, a: dict, by: str = "") -> dict:
         body["reply_to"] = reply
     if by and a.get("als_agent", True) is not False:
         body["by"] = by[:60]
+        if src:
+            body["src"] = src[:80]
     res = await cc.request("POST", f"/chats/{target}/send", json=body, timeout=60)
     out: dict = {"ok": True, "gesendet": {**where, "text": text}}
     if body.get("by"):

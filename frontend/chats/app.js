@@ -369,6 +369,20 @@ function autoSnaps() {   // „Nur per Knopf“: Snaps mit Bild bleiben ungeöff
 }
 // Bearbeitung, die das Netzwerk nicht kann (z. B. Snapchat): Beeper zeigt „Message Not Sent“, hier steht es genauso unter der Blase –
 // mit dem, was die anderen weiterhin sehen (die Fassung vor der Bearbeitung, falls gemerkt). Wo es nicht geht, gibt es „Bearbeiten“ gar nicht.
+// WhatsApp-Kanäle und Chats ohne Schreibrecht (api.py: ro_kind): aus der Liste (channel/read_only) und aus /messages.
+// Kanal: kein Absender je Nachricht, „Kanal“ statt „Gruppe“; beide: statt Eingabe eine Leiste „nur lesen“, kein Antworten, Reagieren geht.
+const RO = new Map();   // Chat → { channel, ro }
+const roHit = (id) => RO.get(id) || (cur()?.id === id ? { channel: !!cur()?.channel, ro: !!cur()?.read_only } : null);
+const isChan = (id = S.id) => !!roHit(id)?.channel;
+const isRO = (id = S.id) => !!roHit(id)?.ro;
+function roBar() {
+  const form = $("#form"), dock = $("#dock"); if (!form || !dock || isKept(S.id) || ownChat(S.id)) return;
+  const on = isRO(), chan = isChan();
+  form.hidden = on;
+  $("#robar")?.remove();
+  if (on) dock.insertAdjacentHTML("beforeend", `<div class="keptbar robar" id="robar"><span class="ms">${chan ? "campaign" : "block"}</span>${chan ? "Kanal · nur lesen, Reagieren geht" : "Antworten ist in diesem Chat nicht möglich"}</div>`);
+  const sub = $(".chead .t small"); if (sub && cur()?.type === "group") sub.textContent = chan ? "Kanal" : "Gruppe";
+}
 const CANEDIT = new Map();   // Chat → false, wenn das Netzwerk nicht bearbeiten kann (aus /messages: can_edit)
 function editFail(m) {
   if (!m.edit_failed) return "";
@@ -1930,7 +1944,7 @@ async function jumpPin() {
 }
 function head() {
   const c = cur(), title = clean(c?.title || "Chat");
-  const sub = [c?.ida ? "Deine Assistentin" : c?.untis ? "WebUntis" : "", c?.type === "group" ? "Gruppe" : ""].filter(Boolean).join(" · ");   // kein App-Name unter dem Namen (WhatsApp, Snapchat …)
+  const sub = [c?.ida ? "Deine Assistentin" : c?.untis ? "WebUntis" : "", c?.type === "group" ? (isChan(c.id) ? "Kanal" : "Gruppe") : ""].filter(Boolean).join(" · ");   // kein App-Name unter dem Namen (WhatsApp, Snapchat …)
   return `<div class="chead"><button class="icon-btn back float" data-a="back" aria-label="Zurück"><span class="ms">arrow_back</span></button><div class="cinfo float" data-a="info" role="button" title="Info anzeigen">${c ? igRing(c, avatar(title, c?.av || S.id)) : avatar(title, S.id)}
     <div class="t"><b>${esc(title)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</div></div>${c?.merged ? filterBtn() : ""}${callBtn()}</div>`;
 }
@@ -2054,6 +2068,7 @@ async function openChat() {
   $("#attachBtn").onclick = attachMenu;
   $("#aiBtn").onclick = aiSheet;
   if (isKept(S.id)) { $("#form").hidden = true; $("#dock").insertAdjacentHTML("beforeend", `<div class="keptbar"><span class="ms">inventory_2</span>Gesicherter Chat${keptOf(S.id)?.saved ? ` vom ${new Date(keptOf(S.id).saved * 1000).toLocaleDateString("de-DE")}` : ""} · nur lesen</div>`); }
+  roBar();
   if (ownChat(S.id)) { ta.placeholder = isIda(S.id) ? "Nachricht an Ida" : `Nachricht an ${clean(cur()?.title || "")} (WebUntis)`; sendMode(); }
   $("#toBtn").onclick = toMenu; toChip(); sendMode();
   $("#recbar").addEventListener("click", (e) => { const a = e.target.closest("[data-rec]")?.dataset.rec; if (a) recAction(a); });
@@ -2108,6 +2123,8 @@ async function loadMsgs({ first = false, quiet = false, older = false } = {}) {
     if (pk) PRE.delete(pk);
     if (id !== S.id || seq !== S.seq) return;
     if (!older && typeof d.can_edit === "boolean") CANEDIT.set(id, d.can_edit);
+    let roNew = false;
+    if (!older && !cur()?.merged) { const was = isRO(id), wc = isChan(id); RO.set(id, { channel: !!d.channel, ro: !!d.read_only }); if (was !== !!d.read_only || wc !== !!d.channel) { roBar(); roNew = true; } }
     let refit = false;
     if (!older) { const n = S.msgs.length; S.msgs = fitMsgs(S.msgs, grpMode(id, d.items)); if ((refit = S.msgs.length < n)) { S.oldest = null; S.more = d.more; } }   // gerade zusammengeführt oder aufgehoben
     // Liegen aus dem Speicher schon ältere Nachrichten vor als die neueste Seite, bleibt deren Stand für "Ältere laden"
@@ -2117,7 +2134,7 @@ async function loadMsgs({ first = false, quiet = false, older = false } = {}) {
     for (const m of d.items) keep.set(m.id, m);
     for (const m of OUTBOX) if (m.chatId === S.id && !m.cancelled) keep.set(m.id, m);   // nach Chatwechsel wieder da
     const sig = (l) => l.map((m) => `${m.id}|${m.text}|${m.edited ? 1 : 0}${m.edit_failed ? 1 : 0}${(m.prev || []).length}|${(m.read_by || []).length}|${(m.reactions || []).map((r) => r.key + r.n).join()}|${m.deleted}${m.was ? 1 : 0}|${m.pending ? 1 : 0}|${(m.options || []).join(",")}|${(m.refs || []).length}`).join(";");
-    const before = refit ? "" : sig(S.msgs);   // Speicher passte nicht: auf jeden Fall neu zeichnen
+    const before = refit || roNew ? "" : sig(S.msgs);   // Speicher passte nicht / Kanal erst jetzt erkannt: auf jeden Fall neu zeichnen
     const landed = (m) => m.pendingFile ? m.sentAt && d.items.some((x) => x.mine && x.files.length && Date.parse(x.at) >= Date.parse(m.at) - 10000)
       : m.pendingFwd ? d.items.some((x) => x.mine && x.ida_kind === "forward" && Date.parse(x.at) >= Date.parse(m.at) - 15000)
       : m.sentAt && d.items.some((x) => x.mine && x.text === m.text);
@@ -2406,6 +2423,24 @@ const sameMsg = (a, b) => !!(a && b && !a.deleted && !b.deleted && !a.pending &&
   && a.files.every((f, i) => sameFile(f, b.files[i])) && !snapClip(a) && !snapClip(b));
 const dupBadge = (m) => { const d = DUPS.get(m.id); return d ? `<button type="button" class="dupn" data-a="dupopen" data-first="${esc(d.first)}" title="${d.n}-mal hintereinander geschickt – antippen zeigt alle" aria-label="${d.n}-mal geschickt, alle zeigen">${d.n}×</button>` : ""; };
 
+// Von einer Routine oder Ida gesendet: der Empfänger sieht eine ganz normale Nachricht, hier steht darüber mittig, wer sie geschickt hat
+// („Lena hat Arne geschrieben“), die Blase ist warm rot getönt (.b.me.agent)
+// Herkunft einer Agent-Nachricht (by_src): Menü „Zur Routine“ / „Zur Aufgabe“ / „Zum Chat“ öffnet sie in IDA
+const IDA_URL = (document.querySelector('meta[name="ida-url"]')?.content || "").replace(/\/+$/, "");
+function agentSrc(m) {
+  const x = /^(routine|reminder|chat):([\w-]{1,60})$/.exec((m.mine && m.by && m.by_src) || "");
+  if (!x || !IDA_URL) return null;
+  const [, kind, id] = x;
+  return kind === "routine" ? { url: `${IDA_URL}/routinen/${id}`, icon: "event_repeat", label: "Zur Routine" }
+    : kind === "reminder" ? { url: `${IDA_URL}/erinnerungen/${id}`, icon: "task_alt", label: "Zur Aufgabe" }
+    : { url: `${IDA_URL}/chat/${id}`, icon: "forum", label: `Zum Chat mit ${m.by}` };
+}
+function agentRow(m) {
+  if (!m.mine || !m.by || m.deleted || isSys(m)) return "";
+  const c = cur(), to = c?.type === "group" ? "in die Gruppe" : clean(c?.title || "");
+  return `<div class="sysrow agentrow"><span class="ms" aria-hidden="true">smart_toy</span><span><b>${esc(m.by)}</b> hat ${to ? (c?.type === "group" ? `${to} ` : `${esc(to)} `) : ""}geschrieben</span></div>`;
+}
+
 function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rmode: "adj" = Zitierte steht direkt darüber, "cont" = wie die Nachricht davor
   if (isSys(m)) return `<div class="sysrow" id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="ms" aria-hidden="true">${sysIcon(m.text)}</span><span>${esc(m.text)}</span></div>`;
   if (m.typing) return `<div class="bw" id="m-typing" data-id="typing"><div class="bcol"><div class="b typing" aria-label="Ida schreibt"><span class="dots"><i></i><i></i><i></i></span></div></div></div>`;
@@ -2445,18 +2480,17 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   const ikind = isIda(S.id) ? (m.ida_kind || (m.notice ? "notice" : "chat")) : "";
   const itag = ikind === "notice" ? `<span class="ikind-tag"><span class="ms">notifications</span>${esc(m.sender && m.sender !== "Ida" ? `Mitteilung · ${clean(m.sender)}` : "Mitteilung von Ida")}</span>`
     : ikind === "forward" ? `<span class="ikind-tag"><span class="ms">forward</span>${m.mine ? "Weitergeleitet an Ida" : "Antwort zur Weiterleitung"}</span>`
-    // von einer Routine oder Ida gesendet: der Empfänger sieht eine ganz normale Nachricht, hier steht dabei, wer sie geschickt hat
-    : m.mine && m.by && !m.deleted ? `<span class="ikind-tag"><span class="ms">smart_toy</span>Gesendet von ${esc(m.by)}</span>` : "";
+    : "";   // von einer Routine oder Ida gesendet: Zeile darüber (agentRow), Blase rot getönt
   const fwdLoad = m.pendingFwd ? `<div class="fwd-wait"><span class="ms spin">progress_activity</span>Wird an Ida geschickt …</div>` : "";
   const refs = !m.mine && m.refs?.length ? m.refs.map(refHtml).join("") : "";
   const opts = !m.mine && m.options?.length ? `<div class="ida-opts">${m.options.map((o) => `<button type="button" class="ida-opt" data-a="ida-opt" data-opt="${esc(o)}">${esc(o)}</button>`).join("")}</div>` : "";
   const group = "";
-  const name = head && cur()?.type === "group" && !m.mine && clean(m.sender) ? `<div class="gname" style="color:${whoColor(m.sender_id || m.sender)}">${esc(clean(m.sender))}</div>` : "";
+  const name = head && cur()?.type === "group" && !isChan() && !m.mine && clean(m.sender) ? `<div class="gname" style="color:${whoColor(m.sender_id || m.sender)}">${esc(clean(m.sender))}</div>` : "";
   const quote = "";
   const more = refs + opts;
   const rx = m.reactions?.length ? `<div class="rx">${m.reactions.map((r) => `<span class="${r.mine ? "mine" : ""}" data-a="rx" data-id="${esc(m.id)}" data-k="${esc(r.key)}">${esc(r.key)}${r.n > 1 ? ` ${r.n}` : ""}</span>`).join("")}</div>` : "";
-  const tools = m.pending || m.deleted || (m.story && !storyLive(m)) ? "" : `<button class="rep" data-a="reply" data-id="${esc(m.id)}" aria-label="Antworten" title="Antworten"><span class="ms">reply</span></button>`;
-  const face = cur()?.type === "group" && !m.mine ? (tail ? avatar(clean(m.sender), cid(m), m.sender_id) : '<span class="av gap"></span>') : "";
+  const tools = m.pending || m.deleted || (m.story && !storyLive(m)) || isRO() ? "" : `<button class="rep" data-a="reply" data-id="${esc(m.id)}" aria-label="Antworten" title="Antworten"><span class="ms">reply</span></button>`;
+  const face = cur()?.type === "group" && !isChan() && !m.mine ? (tail ? avatar(clean(m.sender), cid(m), m.sender_id) : '<span class="av gap"></span>') : "";
   const prog = m.pendingFile ? `<div class="prog"><i style="width:${Math.round((m.progress || 0) * 100)}%"></i></div>` : "";
   const mc = cur()?.merged, net = mc ? netKey((mc.find((x) => x.id === (m.chat || target())) || {}).network) : null;
   const rh = m.reply_to && !m.deleted && rmode !== "cont";
@@ -2519,6 +2553,7 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
     const lm = L.slice(i, j + 1).some((x) => x.id === lastMine);
     // Antworten: mehrere hintereinander auf dieselbe Nachricht zeigen das Zitat nur einmal; steht die zitierte direkt darüber, gar nicht
     const rmode = !m.reply_to || m.deleted || !p || isSys(p) ? "" : p.reply_to === m.reply_to && !p.deleted && p.mine === m.mine && p.sender_id === m.sender_id ? "cont" : p.id === m.reply_to ? (p.mine === m.mine ? "adj" : "adjx") : "";   // adjx: Zitierte steht direkt darüber, aber auf der anderen Seite – nur ein kurzer Haken zur Mitte (kein Strich quer über den Chat)
+    html += agentRow(show);
     html += bubble(show, !n || isSys(n) || n.mine || n.sender_id !== m.sender_id || (n.at && dayKey(n.at) !== k), files, !p || isSys(p) || p.mine || p.sender_id !== m.sender_id || (p.at && dayKey(p.at) !== k), rmode);
     if (lm) html += seenRow(L.find((x) => x.id === lastMine));
     i = j;
@@ -2665,10 +2700,22 @@ function vadTime(v, p) {   // Anteil am Text (0…1) → Zeitpunkt in der Aufnah
   for (const [a, b] of v.segs) { if (left <= b - a) return a + left; left -= b - a; }
   return v.segs[v.segs.length - 1][1];
 }
+// Ein Wort beginnt nie in einer Pause: liegt der Beginn in der Stille, gilt der Anfang des nächsten Sprechstücks. Geschätzte Wörter, die
+// in den letzten 0,25 s vor einer Pause beginnen würden, gehören auch schon hinter die Pause (sonst leuchtet nach „Hallo …“ das nächste
+// Wort, obwohl es erst nach der Pause kommt). Echte Zeiten (Whisper) rechnen die Stille davor oft mit ein – deshalb auch für sie.
+const VAD_SNAP = 0.25;
+function snapStart(v, t, est) {
+  for (let i = 0; i < v.segs.length; i++) {
+    const [a, b] = v.segs[i];
+    if (t < a) return a;
+    if (t <= b) return est && i + 1 < v.segs.length && b - t < VAD_SNAP ? v.segs[i + 1][0] : t;
+  }
+  return t;
+}
 function wordStart(w, d, src) {   // Beginn eines Worts in s: echt (data-s), nach Pausen verteilt oder gleichmäßig geschätzt
-  if (w.dataset.s !== undefined) return +w.dataset.s;
-  const v = VAD.get(src);
-  return v && typeof v === "object" ? vadTime(v, +w.dataset.p) * (d && v.dur ? d / v.dur : 1) : +w.dataset.p * d;
+  const v = VAD.get(src), ok = v && typeof v === "object", k = ok && d && v.dur ? d / v.dur : 1;
+  if (w.dataset.s !== undefined) return ok ? snapStart(v, +w.dataset.s / k, false) * k : +w.dataset.s;
+  return ok ? snapStart(v, vadTime(v, +w.dataset.p), true) * k : +w.dataset.p * d;
 }
 const HI = { el: null, raf: 0 };
 function hiWords() {   // das gerade gesprochene Wort der laufenden (oder pausierten) Sprachnachricht markieren – nur das eine Element ändert sich
@@ -2677,7 +2724,7 @@ function hiWords() {   // das gerade gesprochene Wort der laufenden (oder pausie
   if (box) {
     const d = isFinite(audio.duration) && audio.duration > 0 ? audio.duration : +v.dataset.dur || 0;
     const t = SCRUB.src === cur$ ? SCRUB.p * d : audio.currentTime || 0;
-    if (box.querySelector(".w[data-p]")) vadLoad(cur$, v.dataset.mime || "");   // geschätzte Wörter: Pausen aus der Aufnahme holen (einmal)
+    if (box.querySelector(".w")) vadLoad(cur$, v.dataset.mime || "");   // Pausen aus der Aufnahme holen (einmal) – für geschätzte und echte Zeiten
     if (!audio.ended && (t > 0 || !audio.paused)) {
       for (const w of box.querySelectorAll(".w")) {
         const start = wordStart(w, d, cur$);
@@ -3216,7 +3263,8 @@ function menu(m) {
     <div class="ctx-more" hidden>${MORE.map(emo).join("")}</div>`}
     <div class="ctx-msg"></div>
     <div class="ctx-box">
-      <button data-c="reply"><span class="ms">reply</span>Antworten</button>
+      ${agentSrc(m) ? `<button data-c="src"><span class="ms">${agentSrc(m).icon}</span>${esc(agentSrc(m).label)}</button>` : ""}
+      ${isRO() ? "" : '<button data-c="reply"><span class="ms">reply</span>Antworten</button>'}
       ${!m.pending && !m.deleted && (m.text || m.files.length) ? '<button data-c="fwd"><span class="ms">forward</span>Weiterleiten</button>' : ""}
       ${m.pending ? "" : '<button data-c="info"><span class="ms">info</span>Info</button>'}
       ${m.text ? '<button data-c="copy" title="Gedrückt halten: Smart Copy"><span class="ms">content_copy</span>Text kopieren<span class="ms sc-hint" aria-hidden="true">auto_awesome</span></button>' : ""}
@@ -3247,6 +3295,7 @@ function menu(m) {
     if (e.target.closest(".ctx-msg")) return;
     closeMenu();
     if (c === "reply") setReply(m);
+    if (c === "src") window.open(agentSrc(m).url, "_blank", "noopener");
     if (c === "info") msgInfo(m);
     if (c === "edit") setEdit(m);
     if (c === "fwd") forwardPick(m);
@@ -3751,6 +3800,7 @@ function chatPick({ title, verb, tail = "", skip = new Set(), multi = false, fro
 // Laufende Instagram-Story (nur hier in IDA Chats): Antworten geht als echte Story-Antwort an Instagram (igstories.py), nur mit Text
 const storyLive = (m) => !!m?.story && !m.pending && (m.story.state || "live") === "live" && (!m.story.expires || new Date(m.story.expires) > new Date());
 function setReply(m) {
+  if (m && isRO()) return;   // Kanal / nur lesen: Antworten geht nicht
   if (m?.story && !storyLive(m)) return;   // gelöscht/abgelaufen: Instagram nimmt keine Antwort mehr an
   if (m && S.edit) setEdit(null);
   S.reply = m || null;

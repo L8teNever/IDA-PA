@@ -1151,8 +1151,15 @@ body.setts .ldock { display: none; }
 .b:not(.me)[data-ikind="forward"] { background: color-mix(in srgb, #d0bcff 18%, var(--surface-high)); border-left: 3px solid #d0bcff; }
 .b:not(.me)[data-ikind="forward"] .ikind-tag { background: rgba(208, 188, 255, .18); color: #d0bcff; }
 /* Von einem Agenten gesendet (Routine, Ida): eigene Blase mit „Gesendet von …“ – beim Empfänger kommt die Nachricht ganz normal an */
-.b.me.agent { background: color-mix(in srgb, #6dd58c 22%, var(--surface-high)); color: var(--on-surface, inherit); border-right: 3px solid #6dd58c; }
-.b.me.agent .ikind-tag { background: rgba(109, 213, 140, .18); color: #6dd58c; }
+.b.me.agent { background: #2b1a1a; color: #ffdad6; }
+.b.me.agent .tm { color: #ffdad6; opacity: .55; }
+.b.me.agent a { color: inherit; }
+.sysrow.agentrow { margin: 8px 0 3px; }
+.sysrow.agentrow .ms { font-size: 16px; color: #f6aea9; opacity: 1; }
+.sysrow.agentrow b { color: #f6aea9; font-weight: 600; }
+body.light .b.me.agent { background: #ffe4e0; color: #5c1a14; }
+body.light .b.me.agent .tm { color: #5c1a14; }
+body.light .sysrow.agentrow .ms, body.light .sysrow.agentrow b { color: #b3261e; }
 /* Ladezustand beim Weiterleiten an Ida */
 .b.pfwd { opacity: .88; }
 .b .fwd-wait { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 12px; font-weight: 500; opacity: .85; }

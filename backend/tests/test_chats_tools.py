@@ -166,7 +166,8 @@ def test_senden_nur_mit_bestaetigung_und_ueber_die_richtige_app(client, chats):
     r = result(chat(client, text='TOOL chats_senden {"chat": "w1", "text": "Bin gleich da", "app": "whatsapp", "bestaetigt": true}'))
     assert r["ok"] is True and r["gesendet"]["app"] == "WhatsApp"
     sent = [x for x in chats.requests if x["path"].endswith("/send")]
-    assert sent[-1]["path"] == "/api/v1/chats/w1/send" and sent[-1]["body"] == {"text": "Bin gleich da", "want_id": True, "by": "Ida"}   # in IDA Chats „Gesendet von Ida“
+    assert sent[-1]["path"] == "/api/v1/chats/w1/send" and {k: v for k, v in sent[-1]["body"].items() if k != "src"} == {"text": "Bin gleich da", "want_id": True, "by": "Ida"}   # in IDA Chats „Gesendet von Ida“
+    assert sent[-1]["body"]["src"].startswith("chat:")   # Herkunft: IDA Chats bietet „Zum Chat mit Ida“ an
     assert "Gesendet von Ida" in r["markiert"]
     assert r["nachricht"] == "w1~77" and "send_id" not in r   # echte ID wie bei chats_lesen, kein eigener Link je Sendung
     r = result(chat(client, text='TOOL chats_senden {"chat": "w1", "text": "Jo", "antwort_auf": "s1~9", "bestaetigt": true, "als_agent": false}'))
@@ -185,6 +186,9 @@ def test_ohne_chats_dienst_keine_tools_und_senden_nur_im_gespraech_oder_in_routi
     ok = lambda **kw: hub._allowed(chats_tools.SEND, "chats_senden", Identity(**kw))  # noqa: E731
     assert ok(agent_id="ida", is_main=True, interactive=True)        # Ida im Gespräch mit Simon
     assert ok(agent_id="lena", is_main=False)                         # Routine/geplante Aufgabe eines Agenten
+    me = Identity(agent_id="lena", is_main=False, source="routine:r1", chat_id="c1")
+    assert chats_tools._source(me) == "routine:r1" and chats_tools._source(Identity(agent_id="ida", is_main=True, chat_id="c1")) == "chat:c1"
+    assert chats_tools._source(Identity(agent_id="ida", is_main=True, chat_id="c1", code=True)) == ""
     assert not ok(agent_id="lena", is_main=False, interactive=True)   # Sub-Agent im Chat: nein
     assert not ok(agent_id="ida", is_main=True, interactive=True, code=True, chat_id="c")   # Code-Thread: nein
     get_settings().chats_url = ""

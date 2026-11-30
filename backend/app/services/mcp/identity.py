@@ -12,6 +12,7 @@ class Identity:
     interactive: bool = False  # a live chat with the user (management tools only then)
     chat_id: str | None = None  # the chat this run answers in
     code: bool = False  # a code thread (approvals go to the user through code_approve)
+    source: str = ""  # where the run comes from: "routine:<id>", "reminder:<id>" ("" = chat_id, if any) – IDA Chats links agent messages back
 
 
 _tokens: dict[str, Identity] = {}

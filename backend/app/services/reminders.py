@@ -145,7 +145,7 @@ async def _run_task(snap: dict) -> None:
             prompt = (f"Einmalige Aufgabe, die für jetzt ({snap['when']}) geplant war: {snap['text']}\n\n"
                       "Erledige sie jetzt. Dein Ergebnis bekommt der Nutzer automatisch als Benachrichtigung – "
                       "schreib es also kurz und direkt an ihn (notify_user ist dafür nicht nötig).")
-            out = await run_agent(snap["agent_id"], prompt)
+            out = await run_agent(snap["agent_id"], prompt, source=f"reminder:{snap['id']}")
         await record_run(snap["agent_id"], f"Erinnerung {short(snap['text'], 40)}", out.ok, out.text, out.tools, out.account)
         await _notify(snap["agent_id"], ("✅ " if out.ok else "⚠ ") + short(snap["text"]), out.text or "(kein Ergebnis)",
                       "normal" if out.ok else "high")

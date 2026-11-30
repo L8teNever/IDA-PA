@@ -232,7 +232,7 @@ async def _run(routine_id: str, via: str, context: str | None) -> None:
             if context:
                 prompt += (f"\n\nDiese Routine wurde durch einen Auslöser gestartet. {context}" if via == "trigger" else f"\n\n{context}")
             out = await run_agent(snap["agent_id"], prompt, model=snap["model"], account_id=snap["account_id"],
-                                  fallback=snap["fallback"], memory_on=snap["memory"])
+                                  fallback=snap["fallback"], memory_on=snap["memory"], source=f"routine:{routine_id}")
         ms = int((time.monotonic() - t0) * 1000)
         await record_run(snap["agent_id"], f"Routine {snap['name']}", out.ok, out.text, out.tools, out.account)
         async with session_scope() as db:

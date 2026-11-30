@@ -680,6 +680,8 @@ def _agent() -> sqlite3.Connection:
         cols = {r[1] for r in d.execute("PRAGMA table_info(agent_sent)")}
         if "key" not in cols:   # eigene ID je Sendung (seit 30.11.2026); ältere Einträge behalten ''
             d.execute("ALTER TABLE agent_sent ADD COLUMN key TEXT DEFAULT ''")
+        if "src" not in cols:   # Herkunft „routine:<id>“, „reminder:<id>“, „chat:<id>“ (seit 30.11.2026)
+            d.execute("ALTER TABLE agent_sent ADD COLUMN src TEXT DEFAULT ''")
         d.execute("CREATE INDEX IF NOT EXISTS agent_sent_key ON agent_sent (key)")
         d.commit()
         _agent_db = d
@@ -690,7 +692,7 @@ def _norm(t: str) -> str:
     return re.sub(r"\s+", " ", str(t or "")).strip()
 
 
-def note_agent_send(chat: str, text: str, by: str) -> str:
+def note_agent_send(chat: str, text: str, by: str, src: str = "") -> str:
     """Merkt sich vor dem Senden: in diesem Chat schickt gleich der Agent `by` diesen Text. Gibt einen internen Schlüssel der Sendung zurück
     (`s…`, nur zum Binden, nicht nach außen). Beeper liefert beim Senden keine endgültige ID: api.send bindet die
     Sendung gleich danach an die echte Nachricht (bind_agent_sent), mark_agent_sent ordnet beim Laden über Text und Zeit zu,
@@ -700,7 +702,7 @@ def note_agent_send(chat: str, text: str, by: str) -> str:
     with _lock:
         d = _agent()
         d.execute("DELETE FROM agent_sent WHERE id='' AND sent < ?", (time.time() - AGENT_KEEP_S,))
-        d.execute("INSERT INTO agent_sent (chat, text, sent, by, key) VALUES (?,?,?,?,?)", (chat, _norm(text), time.time(), by.strip()[:60], key))
+        d.execute("INSERT INTO agent_sent (chat, text, sent, by, key, src) VALUES (?,?,?,?,?,?)", (chat, _norm(text), time.time(), by.strip()[:60], key, src[:80]))
         d.commit()
     return key
 
@@ -747,10 +749,10 @@ def mark_agent_sent(chat: str, items: list[dict]) -> None:
     if not chat or not any(m.get("mine") for m in items):
         return
     with _lock:
-        rows = _agent().execute("SELECT n, text, sent, by, id FROM agent_sent WHERE chat=?", (chat,)).fetchall()
+        rows = _agent().execute("SELECT n, text, sent, by, id, src FROM agent_sent WHERE chat=?", (chat,)).fetchall()
     if not rows:
         return
-    by_id = {r[4]: r[3] for r in rows if r[4]}
+    by_id = {r[4]: (r[3], r[5] or "") for r in rows if r[4]}
     open_ = [list(r) for r in rows if not r[4]]
     done: list[tuple[str, int]] = []
     for m in items:
@@ -758,7 +760,9 @@ def mark_agent_sent(chat: str, items: list[dict]) -> None:
             continue
         mid = str(m["id"])
         if mid in by_id:
-            m["by"] = by_id[mid]
+            m["by"], src = by_id[mid]
+            if src:
+                m["by_src"] = src   # Herkunft: die Seite bietet „Zur Routine“ / „Zur Aufgabe“ / „Zum Chat“ an
             continue
         t, at = _norm(m.get("text") or ""), _ts(m.get("at") or "")
         if not t or at is None:
@@ -766,7 +770,9 @@ def mark_agent_sent(chat: str, items: list[dict]) -> None:
         hit = min((r for r in open_ if r[1] == t and abs(at - r[2]) <= AGENT_MATCH_S), key=lambda r: abs(at - r[2]), default=None)
         if hit:
             m["by"] = hit[3]
-            by_id[mid] = hit[3]
+            if hit[5]:
+                m["by_src"] = hit[5]
+            by_id[mid] = (hit[3], hit[5] or "")
             open_.remove(hit)
             done.append((mid, hit[0]))
     if done:
