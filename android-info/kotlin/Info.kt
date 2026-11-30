@@ -153,8 +153,8 @@ object Info {
         append(ctx, JSONObject().put("p", o))
     }
 
-    fun queueState(ctx: Context, key: String, value: String) {
-        append(ctx, JSONObject().put("s", JSONObject().put("t", System.currentTimeMillis()).put("key", key).put("value", value)))
+    fun queueState(ctx: Context, key: String, value: String, at: Long = System.currentTimeMillis()) {
+        append(ctx, JSONObject().put("s", JSONObject().put("t", at).put("key", key).put("value", value)))
     }
 
     private fun append(ctx: Context, line: JSONObject) = synchronized(lock) {

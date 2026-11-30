@@ -53,12 +53,14 @@ Die Zeitleiste wird laufend aus Positionen und Aktivität berechnet; abgeschloss
 Gleiche Schriften, Farben und Bausteine wie die anderen IDA-Apps (`frontend/css/tokens.css`, `components.css`, `frontend/fonts`).
 Karte: Leaflet + `protomaps-leaflet` (beide unter `frontend/vendor/`), Daten aus der lokalen Datei `/api/v1/map.pmtiles` (Range-Anfragen). Kein Aufruf an fremde Server.
 
+Layout: am Handy Reiter oben und Karte über dem Inhalt. Ab 760 px (Tablet) eine schmale Leiste links, ab 1180 px (Desktop) eine Seitenleiste mit Text und Gerät. Bei Jetzt, Zeitleiste, Karte und Bereichen steht links ein Seitenteil und rechts die Karte in voller Höhe.
+
 * **Jetzt:** Karte mit dem aktuellen Punkt, Kacheln für Aktivität, Ort/Bereich, Akku, Bildschirm, WLAN, Bluetooth – jeweils „vor 3 Min“.
   Knopf **„Jetzt abfragen“** (grob/normal/genau).
 * **Zeitleiste:** Tag für Tag – 🏠 Aufenthalte und 🚗 Wege. Klick zeigt die Strecke auf der Karte.
 * **Verlauf:** wie bei Home Assistant: Balken je Wert über die Zeit, Akku als Linie, Zeitraum wählbar.
 * **Karte:** Strecke über einen Zeitraum, farbig nach Aktivität.
-* **Bereiche:** ansehen, neu zeichnen (Kreis oder Fläche), verschieben, umbenennen, löschen.
+* **Bereiche:** ansehen, neu anlegen **am Handy-Standort** (fragt das Handy „genau“, Radius nach Genauigkeit), als Kreis oder Fläche zeichnen, verschieben, umbenennen, löschen. Beim Bearbeiten eines Kreises: „Mitte auf Handy-Standort“. Die Handy-Position ist auf der Karte zu sehen, der Knopf rechts unten springt dorthin.
 * **Geräte:** koppeln (QR-Code), Zustand, letzte Meldung, Abfrage-Protokoll, FCM-Dienstkonto, **Offline-Daten** (Karte: Baden-Württemberg / Deutschland laden, Ortsnamen laden, Fortschritt).
 
 ## API
@@ -75,7 +77,7 @@ nicht ungeprüft geglaubt – wer Port 8097 direkt erreicht, kommt damit nicht r
 | POST | `/request` | `{level: grob\|normal\|genau, by, wait_sec}` – weckt das Handy, wartet max. 30 s, sonst letzter Stand |
 | GET | `/timeline?day=JJJJ-MM-TT` oder `?from=&to=` | Aufenthalte und Wege |
 | GET | `/history?from=&to=&keys=activity,zone` | Zustandswechsel |
-| GET | `/track?from=&to=` | Punkte für die Karte (mit Aktivität) |
+| GET | `/track?from=&to=` | Punkte für die Karte (mit Aktivität). Sagt die Aktivität „ruhig“, der Punkt liegt aber deutlich weiter weg als die Ungenauigkeit, zählt das Tempo (`geschaetzt: true`) |
 | GET/POST | `/zones` | Bereiche; POST auch mit `address` statt Koordinaten |
 | PATCH/DELETE | `/zones/{id}` | Bereich ändern/löschen |
 | GET | `/devices`, PATCH/DELETE `/devices/{id}` | Geräte |

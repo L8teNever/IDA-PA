@@ -78,6 +78,9 @@ function newMap(el, opts = {}) {
     hint.addTo(map);
   }
   layers = L.layerGroup().addTo(map);
+  const ro = new ResizeObserver(() => map?.invalidateSize());
+  ro.observe(el);
+  map.on("unload", () => ro.disconnect());
   return map;
 }
 function zoneLayer(z, opts = {}) {
@@ -113,13 +116,16 @@ function render() {
   cleanup?.(); cleanup = null;
   if (map) { map.remove(); map = null; }
   const dev = S.devices.find((d) => d.id === S.device) || S.devices[0];
-  $("app").innerHTML = `<div class="if-wrap">
-    <div class="if-top"><h1><span class="ms">my_location</span><span>IDA Info</span>${dev ? `<small>· ${esc(dev.name)}</small>` : ""}</h1>
-      <span class="spacer"></span>
-      ${S.devices.length > 1 ? `<button class="btn-tonal sm" id="pickDev"><span class="ms">swap_horiz</span>Gerät</button>` : ""}
-    </div>
-    <div class="if-tabs">${TABS.map(([id, ic, t]) => `<button data-tab="${id}" class="${S.tab === id ? "on" : ""}"><span class="ms">${ic}</span>${t}</button>`).join("")}</div>
-    <div id="view" class="if-wrap"></div></div>`;
+  const online = dev?.last_seen && Date.now() - dev.last_seen < 3 * 3600e3;
+  $("app").innerHTML = `<div class="if-shell">
+    <nav class="if-nav">
+      <div class="if-brand"><img src="/info/icons/icon-192.png" alt=""><span class="if-brand-t">IDA Info</span></div>
+      <div class="if-tabs">${TABS.map(([id, ic, t]) => `<button data-tab="${id}" class="${S.tab === id ? "on" : ""}" title="${t}"><span class="ms">${ic}</span><span class="if-tab-t">${t}</span></button>`).join("")}</div>
+      ${dev ? `<button class="if-dev" id="pickDev" ${S.devices.length > 1 ? "" : "disabled"} title="${S.devices.length > 1 ? "Gerät wechseln" : esc(dev.name)}">
+        <span class="if-dev-dot ${online ? "on" : ""}"></span><span class="if-dev-t"><b>${esc(dev.name)}</b><small>${ago(dev.last_seen)}</small></span>
+        ${S.devices.length > 1 ? `<span class="ms">unfold_more</span>` : ""}</button>` : ""}
+    </nav>
+    <main id="view" class="if-main if-v-${S.tab}"></main></div>`;
   $("app").querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { S.tab = b.dataset.tab; history.replaceState(null, "", "#" + S.tab); render(); }));
   $("pickDev")?.addEventListener("click", () => {
     const i = S.devices.findIndex((d) => d.id === (dev?.id));
@@ -160,11 +166,14 @@ let refresh = null;
 
 // ---------------- Jetzt ----------------
 function viewNow(v) {
-  v.innerHTML = `<div class="card"><div class="if-satz"><span class="ms">info</span><span id="satz" class="muted">Lade …</span></div>
-      <div class="if-ask"><div class="seg-mini" id="lvl">${["grob", "normal", "genau"].map((l, i) => `<button data-l="${l}" class="${i === 0 ? "on" : ""}">${l}</button>`).join("")}</div>
-      <button class="btn-primary" id="ask"><span class="ms">refresh</span>Jetzt abfragen</button><span class="muted small" id="askNote"></span></div></div>
-    <div id="nowMap" class="if-map"></div>
-    <div class="tiles" id="tiles"></div>`;
+  v.innerHTML = `<div class="if-split">
+    <div class="if-side">
+      <div class="card"><div class="if-satz"><span class="ms">info</span><span id="satz" class="muted">Lade …</span></div>
+        <div class="if-ask"><div class="seg-mini" id="lvl">${["grob", "normal", "genau"].map((l, i) => `<button data-l="${l}" class="${i === 0 ? "on" : ""}">${l}</button>`).join("")}</div>
+        <button class="btn-primary" id="ask"><span class="ms">refresh</span>Jetzt abfragen</button></div><span class="muted small" id="askNote"></span></div>
+      <div class="tiles if-tiles" id="tiles"></div>
+    </div>
+    <div id="nowMap" class="if-map"></div></div>`;
   newMap($("nowMap"));
   let level = "grob";
   v.querySelectorAll("#lvl button").forEach((b) => (b.onclick = () => { level = b.dataset.l; v.querySelectorAll("#lvl button").forEach((x) => x.classList.toggle("on", x === b)); }));
@@ -229,9 +238,9 @@ function wireDay(v, onChange) {
   }));
 }
 function viewTimeline(v) {
-  v.innerHTML = `<div class="hp-cols" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px">
-    <div class="card"><div class="card-head wrap"><h3><span class="ms">timeline</span>Zeitleiste</h3>${dayBar()}</div><div id="tl" class="if-tl"><div class="muted pad">Lade …</div></div></div>
-    <div id="tlMap" class="if-map tall"></div></div>`;
+  v.innerHTML = `<div class="if-split">
+    <div class="if-side"><div class="card"><div class="card-head wrap"><h3><span class="ms">timeline</span>Zeitleiste</h3>${dayBar()}</div><div id="tl" class="if-tl"><div class="muted pad">Lade …</div></div></div></div>
+    <div id="tlMap" class="if-map"></div></div>`;
   newMap($("tlMap"));
   let track = [], segs = [], hi = null;
   const load = async () => {
@@ -269,16 +278,18 @@ function viewTimeline(v) {
 function drawTrack(pts) {
   layers.clearLayers();
   if (!pts.length) return;
-  // Strecke in Stücke gleicher Aktivität, jedes in seiner Farbe
-  let run = [[pts[0].lat, pts[0].lon]], cur = pts[0].a || "unbekannt";
+  // Strecke in Stücke gleicher Aktivität, jedes in seiner Farbe. Das Stück von Punkt i-1 zu i gehört zur
+  // Bewegung, mit der man bei i ankommt – sonst wäre der erste gelaufene Abschnitt noch „Ruhig“ gefärbt.
+  let run = [[pts[0].lat, pts[0].lon]], cur = null;
   const flush = () => { if (run.length > 1) layers.addLayer(L.polyline(run, { color: act(cur).c, weight: 4, opacity: .85 })); };
   for (let i = 1; i < pts.length; i++) {
-    const p = pts[i], a = p.a || "unbekannt";
+    const p = pts[i], a = p.a || "unbekannt", prev = pts[i - 1];
+    if (cur !== null && a !== cur) { flush(); run = [[prev.lat, prev.lon]]; }
+    cur = a;
     run.push([p.lat, p.lon]);
-    if (a !== cur) { flush(); run = [[p.lat, p.lon]]; cur = a; }
   }
   flush();
-  pts.forEach((p, i) => { if (i % Math.max(1, Math.floor(pts.length / 300)) === 0) layers.addLayer(L.circleMarker([p.lat, p.lon], { radius: 2.5, color: act(p.a).c, weight: 1, fillOpacity: .9 }).bindTooltip(`${hm(p.t)}${p.a ? " · " + act(p.a).t : ""}`)); });
+  pts.forEach((p, i) => { if (i % Math.max(1, Math.floor(pts.length / 300)) === 0) layers.addLayer(L.circleMarker([p.lat, p.lon], { radius: 2.5, color: act(p.a).c, weight: 1, fillOpacity: .9 }).bindTooltip(`${hm(p.t)}${p.a ? " · " + act(p.a).t : ""}${p.geschaetzt ? " (nach Tempo)" : ""}`)); });
   const last = pts[pts.length - 1];
   layers.addLayer(L.marker([last.lat, last.lon], { icon: meIcon() }));
   map.fitBounds(L.latLngBounds(pts.map((p) => [p.lat, p.lon])), { padding: [30, 30], maxZoom: 16 });
@@ -335,13 +346,15 @@ function viewHistory(v) {
 function viewTrack(v) {
   const now = new Date(), start = new Date(); start.setHours(0, 0, 0, 0);
   const loc = (d) => `${isoDay(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  v.innerHTML = `<div class="card"><div class="card-head wrap"><h3><span class="ms">map</span>Strecke</h3>
-    <div class="if-draw"><input type="datetime-local" class="cd-input" id="from" value="${loc(start)}" style="width:auto">
-    <span class="muted">bis</span><input type="datetime-local" class="cd-input" id="to" value="${loc(now)}" style="width:auto">
-    <button class="btn-primary" id="show"><span class="ms">search</span>Zeigen</button></div></div>
-    <div class="filter-row">${Object.entries(ACT).filter(([k]) => k !== "unterwegs").map(([, a]) => `<span class="pill" style="background:transparent;color:${a.c}"><span class="ms sm">${a.ic}</span>${a.t}</span>`).join("")}</div>
-    <div class="muted small" id="trInfo"></div></div>
-    <div id="trMap" class="if-map tall"></div>`;
+  v.innerHTML = `<div class="if-split">
+    <div class="if-side"><div class="card"><div class="card-head"><h3><span class="ms">map</span>Strecke</h3></div>
+      <div class="if-form"><label>Von<input type="datetime-local" class="cd-input" id="from" value="${loc(start)}"></label>
+      <label>Bis<input type="datetime-local" class="cd-input" id="to" value="${loc(now)}"></label>
+      <div class="btn-row"><div class="seg-mini" id="quick"><button data-q="0">Heute</button><button data-q="1">Gestern</button><button data-q="7">7 Tage</button></div>
+      <span class="spacer"></span><button class="btn-primary" id="show"><span class="ms">search</span>Zeigen</button></div></div>
+      <div class="filter-row">${Object.entries(ACT).filter(([k]) => k !== "unterwegs").map(([, a]) => `<span class="pill" style="background:transparent;color:${a.c}"><span class="ms sm">${a.ic}</span>${a.t}</span>`).join("")}</div>
+      <div class="muted small" id="trInfo"></div></div></div>
+    <div id="trMap" class="if-map"></div></div>`;
   newMap($("trMap"));
   const load = async () => {
     const from = new Date($("from").value).getTime(), to = new Date($("to").value).getTime();
@@ -352,20 +365,52 @@ function viewTrack(v) {
     } catch (e) { toast(e.message); }
   };
   $("show").onclick = load;
+  v.querySelectorAll("#quick button").forEach((b) => (b.onclick = () => {
+    const q = +b.dataset.q, a = new Date(), e = new Date();
+    a.setHours(0, 0, 0, 0);
+    if (q === 1) { a.setDate(a.getDate() - 1); e.setTime(a.getTime()); e.setHours(23, 59, 0, 0); }
+    if (q === 7) a.setDate(a.getDate() - 6);
+    $("from").value = loc(a); $("to").value = loc(e); load();
+  }));
   load();
 }
 
 // ---------------- Bereiche ----------------
 const ZCOLORS = ["#7fd3ff", "#81c995", "#fde293", "#fbbc6e", "#f28b82", "#c3b9f5", "#d7aefb", "#78d9ec"];
 function viewZones(v) {
-  v.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;align-items:start">
-    <div class="card"><div class="card-head"><h3><span class="ms">fence</span>Bereiche</h3>
-      <div class="btn-row"><button class="btn-tonal sm" id="newC"><span class="ms">radio_button_unchecked</span>Kreis</button><button class="btn-tonal sm" id="newP"><span class="ms">pentagon</span>Fläche</button></div></div>
+  v.innerHTML = `<div class="if-split">
+    <div class="if-side"><div class="card"><div class="card-head"><h3><span class="ms">fence</span>Bereiche</h3></div>
+      <div class="if-newz">
+        <button class="if-newb main" id="newH" ${S.devices.length ? "" : "disabled"}><span class="ms">my_location</span><span><b>Am Handy-Standort</b><small>Kreis um die aktuelle Position</small></span></button>
+        <button class="if-newb" id="newC"><span class="ms">radio_button_unchecked</span><span><b>Kreis</b><small>Mitte auf der Karte</small></span></button>
+        <button class="if-newb" id="newP"><span class="ms">pentagon</span><span><b>Fläche</b><small>Ecken antippen</small></span></button>
+      </div>
       <div id="draw" class="if-draw" hidden></div>
-      <div id="zl" class="if-zones"></div></div>
-    <div id="zMap" class="if-map tall"></div></div>`;
+      <div id="zl" class="if-zones"></div></div></div>
+    <div class="if-mapbox"><div id="zMap" class="if-map"></div>
+      ${S.devices.length ? `<button class="if-fab" id="goMe" title="Zum Handy"><span class="ms">my_location</span></button>` : ""}</div></div>`;
   newMap($("zMap"));
-  let mode = null, poly = [], tmp = null, fit = true;
+  let mode = null, poly = [], tmp = null, fit = true, mePos = null, meLayer = null;
+  // Handy-Position auf der Karte (Punkt + Genauigkeit); frisch = vorher das Handy fragen
+  const showMe = (p) => {
+    if (!p || p.lat == null) return;
+    mePos = p;
+    if (meLayer) map.removeLayer(meLayer);
+    meLayer = L.layerGroup([
+      ...(p.acc ? [L.circle([p.lat, p.lon], { radius: p.acc, color: "#7fd3ff", weight: 1, fillOpacity: .08, interactive: false })] : []),
+      L.marker([p.lat, p.lon], { icon: meIcon(), interactive: false }),
+    ]).addTo(map);
+  };
+  const phonePos = async (fresh) => {
+    if (fresh) {
+      toast("Frage das Handy nach dem Standort …");
+      try { const r = await api("POST", "/request", { device: S.device, level: "genau", by: "website: bereich" }); if (r.note) toast(r.note); showMe(r.now?.pos); return mePos; }
+      catch (e) { toast(e.message); }
+    }
+    try { showMe((await get("/now", devQ())).pos); } catch { /* kein Handy */ }
+    return mePos;
+  };
+  if (S.devices.length) phonePos(false);
   const list = () => {
     $("zl").innerHTML = S.zones.length ? S.zones.map((z) => `<div class="if-zone" data-id="${z.id}"><span class="sw-c" style="background:${z.color || "#7fd3ff"}"></span>
       <div class="grow"><div>${esc(z.name)}</div><small>${z.kind === "polygon" ? `Fläche · ${z.points.length} Punkte` : `Kreis · ${Math.round(z.radius)} m`}</small></div>
@@ -412,31 +457,58 @@ function viewZones(v) {
     }
   });
   $("newC").onclick = () => startDraw("circle");
+  $("newH").onclick = async () => {
+    const b = $("newH"); b.disabled = true;
+    const p = await phonePos(true);
+    b.disabled = false;
+    if (!p) return toast("Vom Handy ist noch keine Position da");
+    stopDraw();
+    map.setView([p.lat, p.lon], 16);
+    newZone({ kind: "circle", lat: p.lat, lon: p.lon, radius: Math.max(80, Math.min(500, Math.round((p.acc || 0) * 2 / 10) * 10 || 100)) }, p);
+  };
+  $("goMe")?.addEventListener("click", async () => { const p = mePos || (await phonePos(false)); if (p) map.setView([p.lat, p.lon], 16); else toast("Vom Handy ist noch keine Position da"); });
   $("newP").onclick = () => startDraw("polygon");
 
   const form = (z) => `<div class="if-form">
     <label>Name<input class="cd-input" id="zName" value="${esc(z.name || "")}" placeholder="z. B. Schule" maxlength="60"></label>
-    ${z.kind !== "polygon" ? `<label>Radius: <b id="zRv">${Math.round(z.radius || 100)} m</b><input type="range" class="if-range" id="zR" min="20" max="2000" step="10" value="${Math.round(z.radius || 100)}"></label>` : ""}
+    ${z.kind !== "polygon" ? `<label>Radius: <b id="zRv">${Math.round(z.radius || 100)} m</b><input type="range" class="if-range" id="zR" min="20" max="2000" step="10" value="${Math.round(z.radius || 100)}"></label>
+      ${S.devices.length ? `<div class="btn-row"><button type="button" class="btn-tonal sm" id="zHere"><span class="ms">my_location</span>Mitte auf Handy-Standort</button><span class="muted small" id="zHereN"></span></div>` : ""}` : ""}
     <label>Farbe<div class="if-colors" id="zCol">${ZCOLORS.map((c) => `<button type="button" data-c="${c}" style="background:${c}" class="${(z.color || ZCOLORS[0]) === c ? "on" : ""}"></button>`).join("")}</div></label></div>`;
   const wireForm = (el, z, preview) => {
     let color = z.color || ZCOLORS[0];
     el.querySelectorAll("#zCol button").forEach((b) => (b.onclick = () => { color = b.dataset.c; el.querySelectorAll("#zCol button").forEach((x) => x.classList.toggle("on", x === b)); preview?.setStyle({ color }); }));
     const r = el.querySelector("#zR");
     if (r) r.oninput = () => { el.querySelector("#zRv").textContent = r.value + " m"; preview?.setRadius?.(+r.value); };
-    return () => ({ name: el.querySelector("#zName").value.trim(), color, ...(r ? { radius: +r.value } : {}) });
+    let center = null;
+    const here = el.querySelector("#zHere");
+    if (here) here.onclick = async () => {
+      here.disabled = true;
+      const p = await phonePos(true);
+      here.disabled = false;
+      if (!p) return toast("Vom Handy ist noch keine Position da");
+      center = { lat: p.lat, lon: p.lon };
+      preview?.setLatLng([p.lat, p.lon]);
+      map.setView([p.lat, p.lon], Math.max(map.getZoom(), 15));
+      el.querySelector("#zHereN").textContent = `Position ${ago(p.t)} · ±${Math.round(p.acc || 0)} m`;
+    };
+    return () => ({ name: el.querySelector("#zName").value.trim(), color, ...(r ? { radius: +r.value } : {}), ...(center || {}) });
   };
-  function newZone(z) {
+  function newZone(z, p) {
     const preview = (z.kind === "polygon" ? L.polygon(z.points, { color: ZCOLORS[0] }) : L.circle([z.lat, z.lon], { radius: z.radius, color: ZCOLORS[0] })).addTo(map);
     const m = openModal(`${sheetHead("Neuer Bereich", "add_location")}${form(z)}<div class="sheet-actions"><button class="btn-tonal" data-close>Abbrechen</button><button class="btn-primary" id="zSave">Speichern</button></div>`,
       { onClose: () => map?.removeLayer(preview) });
     const vals = wireForm(m.el, z, preview);
+    if (p) m.el.querySelector("#zHereN").textContent = `Position ${ago(p.t)} · ±${Math.round(p.acc || 0)} m`;
     m.el.querySelector("#zName").focus();
     m.el.querySelector("#zSave").onclick = async () => { if (await save(null, { ...z, ...vals() }, "Bereich angelegt")) m.close(); };
   }
   function editZone(z) {
+    let preview = null;
+    if (z.kind !== "polygon") preview = L.circle([z.lat, z.lon], { radius: z.radius, color: "#fff", dashArray: "6 6", weight: 2, fillOpacity: 0 }).addTo(map);
     const m = openModal(`${sheetHead(z.name, "edit_location")}${form(z)}
-      <div class="sheet-actions"><button class="btn-danger" id="zDel"><span class="ms">delete</span>Löschen</button><span class="spacer"></span><button class="btn-tonal" data-close>Abbrechen</button><button class="btn-primary" id="zSave">Speichern</button></div>`);
-    const vals = wireForm(m.el, z, null);
+      <div class="sheet-actions"><button class="btn-danger" id="zDel"><span class="ms">delete</span>Löschen</button><span class="spacer"></span><button class="btn-tonal" data-close>Abbrechen</button><button class="btn-primary" id="zSave">Speichern</button></div>`,
+      { onClose: () => preview && map?.removeLayer(preview) });
+    const vals = wireForm(m.el, z, preview);
     m.el.querySelector("#zSave").onclick = async () => { if (await save(z.id, vals(), "Gespeichert")) m.close(); };
     m.el.querySelector("#zDel").onclick = async () => {
       m.close();
@@ -450,7 +522,7 @@ function viewZones(v) {
 
 // ---------------- Geräte ----------------
 function viewDevices(v) {
-  v.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px;align-items:start">
+  v.innerHTML = `<div class="if-grid">
     <div class="card"><div class="card-head"><h3><span class="ms">smartphone</span>Geräte</h3><button class="btn-primary" id="pair"><span class="ms">qr_code_2</span>Koppeln</button></div><div id="devs"></div></div>
     <div class="card"><div class="card-head"><h3><span class="ms">notifications</span>Push (Jetzt abfragen)</h3></div><div id="push" class="small"></div></div>
     <div class="card"><div class="card-head"><h3><span class="ms">cloud_off</span>Offline-Daten</h3></div><div id="offline" class="small"></div></div>

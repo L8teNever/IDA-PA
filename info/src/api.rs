@@ -565,15 +565,40 @@ async fn track(State(st): State<AppState>, User(_): User, Query(q): Query<RangeQ
     let mut ai = 0usize;
     let out: Vec<Value> = pts
         .iter()
-        .map(|(p, speed, src)| {
+        .enumerate()
+        .map(|(i, (p, speed, src))| {
             while ai + 1 < acts.len() && acts[ai + 1].0 <= p.t {
                 ai += 1;
             }
             let a = acts.get(ai).filter(|x| x.0 <= p.t).map(|x| x.1.clone());
-            json!({"t": p.t, "lat": p.lat, "lon": p.lon, "acc": p.acc, "speed": speed, "src": src, "a": a})
+            // Laut Aktivität ruhig, aber der Punkt ist klar woanders als der vorige: Android hat die Bewegung
+            // (noch) nicht erkannt. Dann zählt das Tempo – sonst steht ein gelaufener Weg als „Ruhig“ da.
+            let guess = i.checked_sub(1).map(|j| &pts[j].0).and_then(|q| moved_by_speed(q, p));
+            let (a, guessed) = match (a.as_deref(), guess) {
+                (None | Some("still" | "unbekannt" | "schlafen"), Some(g)) => (Some(g.to_string()), true),
+                _ => (a, false),
+            };
+            json!({"t": p.t, "lat": p.lat, "lon": p.lon, "acc": p.acc, "speed": speed, "src": src, "a": a, "geschaetzt": guessed})
         })
         .collect();
     Ok(Json(json!({"device": d.id, "from": from, "to": to, "points": out})))
+}
+
+/// Bewegung zwischen zwei Punkten nach Tempo – nur wenn die Strecke größer ist als die Ungenauigkeit beider Punkte.
+fn moved_by_speed(a: &crate::timeline::Pt, b: &crate::timeline::Pt) -> Option<&'static str> {
+    let d = crate::geo::distance(a.lat, a.lon, b.lat, b.lon);
+    let noise = (a.acc.unwrap_or(30.0) + b.acc.unwrap_or(30.0)).max(40.0);
+    let secs = (b.t - a.t) as f64 / 1000.0;
+    if d < noise || secs <= 0.0 || secs > 3600.0 {
+        return None;
+    }
+    let kmh = d / secs * 3.6;
+    Some(match kmh {
+        k if k < 2.0 => return None,
+        k if k > 25.0 => "auto",
+        k if k > 12.0 => "fahrrad",
+        _ => "gehen",
+    })
 }
 
 async fn zones(State(st): State<AppState>, User(_): User) -> R {
@@ -766,6 +791,18 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
+
+    #[test]
+    fn speed_guess_only_beyond_noise() {
+        use crate::timeline::Pt;
+        let p = |t: i64, lat: f64, acc: f64| Pt { t, lat, lon: 9.4, acc: Some(acc) };
+        // 120 m in 90 s ≈ 4,8 km/h → gehen
+        assert_eq!(moved_by_speed(&p(0, 48.8760, 15.0), &p(90_000, 48.87708, 15.0)), Some("gehen"));
+        // nur GPS-Zittern innerhalb der Ungenauigkeit → nichts
+        assert_eq!(moved_by_speed(&p(0, 48.8760, 40.0), &p(60_000, 48.87650, 40.0)), None);
+        // 3 km in 5 Min → auto
+        assert_eq!(moved_by_speed(&p(0, 48.8760, 20.0), &p(300_000, 48.9030, 20.0)), Some("auto"));
+    }
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 

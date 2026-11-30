@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.location.Location
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.ActivityRecognition
 import com.google.android.gms.location.ActivityTransition
@@ -210,9 +211,12 @@ class ActivityReceiver : BroadcastReceiver() {
         val ev = ActivityTransitionResult.extractResult(intent)?.transitionEvents?.lastOrNull() ?: return
         val act = actName(ev.activityType)
         if (act == "UNKNOWN" || act == Tracker.activity(ctx)) return
+        // Android meldet den Wechsel oft erst Minuten später – zählen soll der Zeitpunkt, an dem er passiert ist
+        val ago = ((SystemClock.elapsedRealtimeNanos() - ev.elapsedRealTimeNanos) / 1_000_000L).coerceIn(0L, 30 * 60_000L)
+        val at = System.currentTimeMillis() - ago
         later(ctx) { c ->
             Info.prefs(c).edit().putString("activity", act).remove("guess_until").apply()
-            Info.queueState(c, "activity", act)
+            Info.queueState(c, "activity", act, at)
             if (act == "STILL") Tracker.still(c) else {
                 Tracker.last(c)?.let { Info.queuePoint(c, it, "activity") }
                 Tracker.moving(c, act)
