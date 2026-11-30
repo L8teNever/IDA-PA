@@ -1,0 +1,70 @@
+# IDA Info: APK für den Emulator (x86_64) bauen, im Android-Emulator starten und das Protokoll (logcat) ausgeben.
+# Nur von Hand (workflow_dispatch) – zum Finden von Abstürzen beim Start. Veröffentlicht nichts.
+name: Android-APK (Info) – Emulator-Test
+
+on:
+  workflow_dispatch:
+
+env:
+  NDK_VERSION: 26.3.11579264
+  BUILD_TOOLS: 34.0.0
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - name: Android-SDK, Build-Tools und NDK
+        run: |
+          SM=$(ls -d "${ANDROID_HOME}"/cmdline-tools/*/bin/sdkmanager | tail -1)
+          yes | "${SM}" --licenses > /dev/null || true
+          "${SM}" "platforms;android-34" "build-tools;${BUILD_TOOLS}" "ndk;${NDK_VERSION}" > /dev/null
+          echo "NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "x86_64-linux-android" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - name: APK bauen (x86_64, Release wie echt)
+        working-directory: android-info
+        env:
+          INFO_ANDROID_PACKAGE: ${{ vars.INFO_ANDROID_PACKAGE }}
+          ANDROID_PACKAGE: ${{ vars.ANDROID_PACKAGE }}
+        run: |
+          npm install --no-audit --no-fund
+          python3 scripts/configure.py
+          npx tauri icon ../frontend/chats/icons/icon-512.png
+          npx tauri android init --ci
+          npx tauri icon ../frontend/chats/icons/icon-512.png
+          python3 scripts/patch-android.py > /dev/null
+          npx tauri android build --apk --target x86_64 --ci
+          APK=$(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -1)
+          keytool -genkeypair -keystore "${RUNNER_TEMP}/t.jks" -storepass testtest -keypass testtest -alias t -keyalg RSA -dname CN=t -validity 2 > /dev/null 2>&1
+          BT="${ANDROID_HOME}/build-tools/${BUILD_TOOLS}"
+          "${BT}/zipalign" -f -p 4 "${APK}" "${RUNNER_TEMP}/a.apk"
+          "${BT}/apksigner" sign --ks "${RUNNER_TEMP}/t.jks" --ks-pass pass:testtest --out "${GITHUB_WORKSPACE}/test.apk" "${RUNNER_TEMP}/a.apk"
+          python3 -c "import json;print(json.load(open('src-tauri/tauri.conf.json'))['identifier'])" > "${GITHUB_WORKSPACE}/pkg.txt"
+      - name: KVM freischalten
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Im Emulator starten und Protokoll ausgeben
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          script: |
+            adb install -r test.apk
+            adb logcat -c
+            adb shell am start -W -n "$(cat pkg.txt)/.MainActivity" || true
+            sleep 25
+            adb shell pidof "$(cat pkg.txt)" || echo "PROZESS LÄUFT NICHT MEHR"
+            adb logcat -d -v brief > logcat.txt || true
+            echo "===== Absturz ====="; grep -n -A40 "FATAL EXCEPTION\|Fatal signal\|AndroidRuntime" logcat.txt | head -200 || true
+            echo "===== App ====="; grep -i "$(cat pkg.txt)\|RustStdoutStderr\|Tauri\|chromium\|IDA" logcat.txt | tail -150 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: info-logcat, path: logcat.txt }
