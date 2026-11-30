@@ -4652,7 +4652,7 @@ function upload(file, { text, voice, duration, sticker, id, rep, to, local, tmp 
       }
       ok();
     };
-    x.onerror = () => { fail("Keine Verbindung"); ok(); };
+    x.onerror = () => { if (voice) recLog("rec-upload-fehler", { size: file.size }); fail("Keine Verbindung"); ok(); };
     x.send(fd);
     function fail(msg) { unhold(tmp); S.msgs = S.msgs.filter((m) => m !== tmp); URL.revokeObjectURL(local); if (id === S.id) drawMsgs(); toast(`Nicht gesendet: ${msg}`); }
   });
@@ -4664,6 +4664,8 @@ function recMime() {
   for (const t of ["audio/ogg;codecs=opus", "audio/webm;codecs=opus", "audio/mp4", "audio/webm"]) if (window.MediaRecorder?.isTypeSupported?.(t)) return t;
   return "";
 }
+// Schritte der Aufnahme ins Server-Log (api.py /clientlog): so sieht man, woran es am Handy hängt
+const recLog = (what, info = {}) => { try { fetch(`${API}/clientlog`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ what, info: { ...info, app: !!window.IDAChatsNative, ua: navigator.userAgent.slice(0, 120) } }), keepalive: true }).catch(() => {}); } catch { /* egal */ } };
 let recBusy = false;
 async function startRec() {
   // Hängt noch eine alte Aufnahme (Recorder vom System beendet, Leiste weg), wird sie verworfen. Vorher kam man hier nie weiter,
@@ -4678,7 +4680,7 @@ async function startRec() {
       R.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, sampleRate: 48000, echoCancellation: false, noiseSuppression: true, autoGainControl: true } });
     } catch (e) {
       try { R.stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }   // manche WebViews mögen die Wünsche oben nicht
-      catch (e2) { return toast(micError(e2 || e)); }
+      catch (e2) { recLog("rec-mic-fehler", { e: String(e?.name), e2: String(e2?.name) }); return toast(micError(e2 || e)); }
     }
     const mime = recMime();
     try { R.rec = new MediaRecorder(R.stream, mime ? { mimeType: mime, audioBitsPerSecond: 128000 } : undefined); }
@@ -4686,8 +4688,9 @@ async function startRec() {
   } finally { recBusy = false; }
   R.chunks = []; R.levels = []; R.start = Date.now(); R.paused = 0; R.pauseAt = 0;
   R.rec.ondataavailable = (e) => e.data.size && R.chunks.push(e.data);
-  R.rec.onerror = () => { toast("Aufnahme abgebrochen"); discardRec(); };
-  try { R.rec.start(250); } catch (e) { toast(`Aufnehmen geht nicht (${e?.name || "Fehler"})`); return discardRec(); }
+  R.rec.onerror = (e) => { recLog("rec-fehler", { e: String(e?.error?.name || e?.type) }); toast("Aufnahme abgebrochen"); discardRec(); };
+  try { R.rec.start(250); } catch (e) { recLog("rec-start-fehler", { e: String(e?.name), mime }); toast(`Aufnehmen geht nicht (${e?.name || "Fehler"})`); return discardRec(); }
+  recLog("rec-start", { mime: R.rec.mimeType || mime, state: R.rec.state });
   try {
     R.ctx = new (window.AudioContext || window.webkitAudioContext)();
     R.ana = R.ctx.createAnalyser(); R.ana.fftSize = 512;
@@ -4740,15 +4743,29 @@ function recAction(a) {
   }
   const dur = recElapsed();
   R.rec = null;
-  r.onstop = () => {
+  // Fertig machen genau einmal: normal über onstop. Hat Android die Aufnahme schon selbst beendet (Recorder „inactive“), kommt kein
+  // onstop mehr – dann sofort; und falls onstop ausbleibt, nach 2 s mit dem, was da ist. Vorher passierte beim Senden dann gar nichts.
+  let done = false, guard = 0, why = "";
+  const finish = (how) => {
+    if (done) return; done = true; why = typeof how === "string" ? how : "onstop"; clearTimeout(guard);
     stopRec();
     if (a !== "send") return;
     if (dur < 0.7) return toast("Zu kurz – zum Aufnehmen antippen, dann sprechen");
-    const type = (r.mimeType || "audio/webm").split(";")[0];
+    const chunks = R.chunks.slice();
+    recLog("rec-senden", { state: r.state, chunks: chunks.length, bytes: chunks.reduce((n, c) => n + c.size, 0), dur, mime: r.mimeType, via: why });
+    if (!chunks.length || !chunks.reduce((n, c) => n + c.size, 0)) return toast("Aufnahme ist leer – das Mikrofon hat nichts geliefert. Nochmal versuchen");
+    const type = (r.mimeType || chunks[0].type || "audio/webm").split(";")[0] || "audio/webm";
     const ext = type.includes("ogg") ? "ogg" : type.includes("mp4") ? "m4a" : "webm";
-    sendFile(new File(R.chunks, `Sprachnachricht.${ext}`, { type }), { voice: true, duration: Math.round(dur * 10) / 10 });
+    try { sendFile(new File(chunks, `Sprachnachricht.${ext}`, { type }), { voice: true, duration: Math.round(dur * 10) / 10 }); }
+    catch (e) { toast(`Nicht gesendet: ${e?.message || e}`); }
   };
-  r.stop();
+  r.onstop = finish;
+  r.onerror = null;
+  if (r.state === "inactive") finish("schon-beendet");
+  else {
+    guard = setTimeout(() => finish("zeitlimit"), 2000);
+    try { r.stop(); } catch { finish("stop-fehler"); }
+  }
   if (a === "cancel") buzz(10);
 }
 

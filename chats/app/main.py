@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import api, communities, export, ida, igstories, keep, live, mailcodes, org, push, schedule, smartcopy, stats, stt, untis
+from . import api, communities, compact, export, ida, igstories, keep, live, mailcodes, org, push, schedule, smartcopy, stats, stt, untis
 from .config import get_settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -47,8 +47,10 @@ async def lifespan(app: FastAPI):
     mail_task = asyncio.create_task(mailcodes.loop())   # Codes aus Mails (nur wenn eingeschaltet und die App offen ist)
     stats_task = asyncio.create_task(stats.startup_loop()) if get_settings().archive_poll_s > 0 else None
     ig_task = asyncio.create_task(igstories.loop()) if get_settings().igstories_url else None   # Instagram-Storys im Chat
+    compact_task = asyncio.create_task(compact.loop())   # gleiche Dateien nur einmal, nachts die Datenbank verkleinern
     log.info("Chats bereit")
     yield
+    compact_task.cancel()
     task.cancel()
     ida_task.cancel()
     untis_task.cancel()
@@ -63,7 +65,7 @@ async def lifespan(app: FastAPI):
 
 
 # POSTs, die nur etwas ausrechnen und nichts an Chats ändern – sie lassen die gemerkte Chatliste stehen (api.list_dirty)
-READ_ONLY = re.compile(r"^/api/v1/(korrektur|korrektur/stil|korrektur/antwort|smartcopy|fcm/test|export|ui|bg/image|chats/[^/]+/(name|stats/(sync|enabled)))$")
+READ_ONLY = re.compile(r"^/api/v1/(clientlog|korrektur|korrektur/stil|korrektur/antwort|smartcopy|fcm/test|export|ui|bg/image|chats/[^/]+/(name|stats/(sync|enabled)))$")
 
 
 def create_app() -> FastAPI:

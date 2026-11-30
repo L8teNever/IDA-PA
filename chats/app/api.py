@@ -2757,6 +2757,19 @@ class Drafts(BaseModel):
     items: dict[str, dict] = Field(default_factory=dict, max_length=200)
 
 
+class ClientLog(BaseModel):
+    what: str = Field(max_length=60)
+    info: dict = Field(default_factory=dict)
+
+
+@router.post("/clientlog")
+async def client_log(body: ClientLog):
+    """Kurze Meldungen der App (z. B. Sprachaufnahme: Format, Größe, Fehler) – nur fürs Log, damit Fehler am Handy sichtbar werden."""
+    info = json.dumps(body.info, ensure_ascii=False)[:500]
+    log.info("App: %s %s", re.sub(r"[^\w .:-]", "", body.what)[:60], info)
+    return {"ok": True}
+
+
 @router.get("/drafts")
 async def draft_list():
     return {"items": store.drafts()}

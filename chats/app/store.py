@@ -1,5 +1,6 @@
 """Merkzettel für Nachrichten (SQLite in DATA_DIR): Was der Dienst einmal gesehen hat, bleibt hier liegen. Löscht jemand eine
 Nachricht später, zeigt die Seite trotzdem, was drinstand. Außerdem: was du "für mich" gelöscht hast, bleibt ausgeblendet."""
+import hashlib
 import json
 import logging
 import re
@@ -173,10 +174,40 @@ def sync_transcripts(items: list[dict]) -> None:
 MAX_SNAP_FILE = 25 * 1024 * 1024
 
 
+# Gleiche Dateien nur einmal (verlustfrei Platz sparen): h = SHA-256 des Inhalts. Die erste Zeile mit einem Inhalt hält die Daten
+# (ref = ''), jede weitere gleiche Datei (weitergeleitet, mehrfach gesichert) hat leere Daten und ref = src dieser Zeile.
+# Altbestand ohne h rechnet compact.py nach und nach im Hintergrund nach.
+_files_ready: sqlite3.Connection | None = None   # Verbindung, für die Tabelle und Spalten schon geprüft sind
+
+
 def _files() -> sqlite3.Connection:
+    global _files_ready
     d = db()
-    d.execute("CREATE TABLE IF NOT EXISTS files (src TEXT PRIMARY KEY, data BLOB NOT NULL, ct TEXT DEFAULT '', at REAL)")
+    if _files_ready is not d:
+        d.execute("CREATE TABLE IF NOT EXISTS files (src TEXT PRIMARY KEY, data BLOB NOT NULL, ct TEXT DEFAULT '', at REAL)")
+        cols = {r[1] for r in d.execute("PRAGMA table_info(files)")}
+        if "h" not in cols:
+            d.execute("ALTER TABLE files ADD COLUMN h TEXT DEFAULT ''")
+        if "ref" not in cols:
+            d.execute("ALTER TABLE files ADD COLUMN ref TEXT DEFAULT ''")
+        d.commit()
+        _files_ready = d
     return d
+
+
+# h und ref stehen in der Zeile hinter den Dateidaten: ohne Index müsste jede Suche danach alle Dateien (GB) durchlesen. Den Index baut
+# compact.py einmal im Hintergrund (liest dabei einmal alles); bis dahin wird nur gespeichert, nicht nach Gleichem gesucht.
+_files_indexed: sqlite3.Connection | None = None
+
+
+def index_files() -> None:
+    global _files_indexed
+    with _lock:
+        d = _files()
+        d.execute("CREATE INDEX IF NOT EXISTS files_h ON files (h) WHERE h != ''")
+        d.execute("CREATE INDEX IF NOT EXISTS files_ref ON files (ref) WHERE ref != ''")
+        d.commit()
+        _files_indexed = d
 
 
 def has_file(src: str) -> bool:
@@ -186,16 +217,60 @@ def has_file(src: str) -> bool:
 
 def load_file(src: str) -> tuple[bytes, str] | None:
     with _lock:
-        r = _files().execute("SELECT data, ct FROM files WHERE src=?", (tkey(src),)).fetchone()
+        d = _files()
+        r = d.execute("SELECT data, ct, ref FROM files WHERE src=?", (tkey(src),)).fetchone()
+        if r and r[2]:   # gleiche Datei liegt schon einmal da
+            k = d.execute("SELECT data FROM files WHERE src=?", (r[2],)).fetchone()
+            r = (k[0], r[1], "") if k else None
     return (bytes(r[0]), r[1] or "application/octet-stream") if r else None
+
+
+def _keeper(d: sqlite3.Connection, h: str, src: str) -> str:
+    if _files_indexed is not d:
+        return ""
+    r = d.execute("SELECT src FROM files WHERE h=? AND ref='' AND src!=? LIMIT 1", (h, src)).fetchone()
+    return r[0] if r else ""
 
 
 def save_file(src: str, data: bytes, ct: str) -> None:
     if not data or len(data) > MAX_SNAP_FILE:
         return
+    h = hashlib.sha256(data).hexdigest()
     with _lock:
-        _files().execute("INSERT OR IGNORE INTO files (src, data, ct, at) VALUES (?,?,?,?)", (tkey(src), data, ct, time.time()))
-        db().commit()
+        d = _files()
+        k = _keeper(d, h, tkey(src))
+        d.execute("INSERT OR IGNORE INTO files (src, data, ct, at, h, ref) VALUES (?,?,?,?,?,?)",
+                  (tkey(src), b"" if k else data, ct, time.time(), h, k))
+        d.commit()
+
+
+def dedupe_files(batch: int = 40) -> int:
+    """Altbestand: die nächsten batch Dateien (nach rowid, Stand in kv „files_dedupe“) prüfen; gleiche Dateien verlieren ihre Kopie.
+    Gibt die Zahl geprüfter zurück (0 = fertig)."""
+    with _lock:
+        d = _files()
+        if _files_indexed is not d:
+            return 0
+        d.execute("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT)")
+        r = d.execute("SELECT v FROM kv WHERE k='files_dedupe'").fetchone()
+        last = int(r[0]) if r and str(r[0]).isdigit() else 0
+        rows = d.execute("SELECT rowid, src FROM files WHERE rowid > ? ORDER BY rowid LIMIT ?", (last, batch)).fetchall()
+        for rowid, src in rows:
+            last = rowid
+            r = d.execute("SELECT data, h, ref FROM files WHERE rowid=?", (rowid,)).fetchone()
+            if not r or r[1] or r[2]:
+                continue
+            data = bytes(r[0])
+            h = hashlib.sha256(data).hexdigest() if data else "leer"
+            k = _keeper(d, h, src) if data else ""
+            if k:
+                d.execute("UPDATE files SET data=?, h=?, ref=? WHERE src=?", (b"", h, k, src))
+            else:
+                d.execute("UPDATE files SET h=? WHERE src=?", (h, src))
+        if rows:
+            d.execute("INSERT OR REPLACE INTO kv (k, v) VALUES ('files_dedupe', ?)", (str(last),))
+        d.commit()
+    return len(rows)
 
 
 # ---------------- Sticker-Favoriten ----------------
@@ -659,9 +734,16 @@ def drop_files(srcs: list[str]) -> None:
     """Gesicherte Dateien wegwerfen (z. B. beim Löschen einer Chat-Sicherung)."""
     if not srcs:
         return
+    keys = {tkey(s) for s in srcs}
     with _lock:
-        _files().executemany("DELETE FROM files WHERE src=?", [(tkey(s),) for s in srcs])
-        db().commit()
+        d = _files()
+        for k in keys:   # hält die Zeile die Daten für andere gleiche Dateien, übernimmt sie eine davon
+            heirs = [r[0] for r in d.execute("SELECT src FROM files WHERE ref=?", (k,)) if r[0] not in keys]
+            if heirs:
+                d.execute("UPDATE files SET data=(SELECT data FROM files WHERE src=?), ref='' WHERE src=?", (k, heirs[0]))
+                d.execute("UPDATE files SET ref=? WHERE ref=? AND src!=?", (heirs[0], k, heirs[0]))
+        d.executemany("DELETE FROM files WHERE src=?", [(k,) for k in keys])
+        d.commit()
 
 
 # ---------------- Von Agenten gesendet (Routinen, Ida): beim Empfänger ganz normal, in der App als „Gesendet von …“ ----------------

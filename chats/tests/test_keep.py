@@ -66,3 +66,26 @@ def test_chat_loeschen_api_zusammengefuehrt(client, monkeypatch):
     # ohne Zeit: ab jetzt – ältere Chats bleiben weg, eine neue Nachricht holt sie zurück
     assert store.drop_hidden([{"id": "a1", "at": "2026-01-01T00:00:00Z"}, {"id": "b2", "at": "2999-01-01T00:00:00Z"}]) == [{"id": "b2", "at": "2999-01-01T00:00:00Z"}]
     assert client.post(f"{API}/chats/kept:1/hide", json={}).status_code == 400
+
+
+def test_gleiche_dateien_nur_einmal(client):
+    """Gleiche Dateien liegen nur einmal in chats.db; Löschen der Daten-Zeile reicht die Daten weiter; Altbestand wird nachgezogen."""
+    store.index_files()
+    store.save_file("mxc://x/a", b"GLEICH", "image/jpeg")
+    store.save_file("mxc://x/b?enc=1", b"GLEICH", "image/png")
+    store.save_file("mxc://x/c", b"ANDERS", "image/jpeg")
+    d = store.db()
+    assert d.execute("SELECT length(data), ref FROM files WHERE src='mxc://x/b'").fetchone() == (0, "mxc://x/a")
+    assert store.load_file("mxc://x/b") == (b"GLEICH", "image/png") and store.load_file("mxc://x/c") == (b"ANDERS", "image/jpeg")
+    store.drop_files(["mxc://x/a"])
+    assert store.load_file("mxc://x/a") is None and store.load_file("mxc://x/b") == (b"GLEICH", "image/png")
+    # Altbestand (vor dieser Fassung gesichert, ohne h): wird im Hintergrund zusammengelegt
+    for s in ("old:1", "old:2", "old:3"):
+        d.execute("INSERT INTO files (src, data, ct, at) VALUES (?,?,?,0)", (s, b"ALT", "audio/ogg"))
+    d.commit()
+    while store.dedupe_files(2):
+        pass
+    assert d.execute("SELECT count(*) FROM files WHERE src LIKE 'old:%' AND length(data) > 0").fetchone()[0] == 1
+    assert [store.load_file(s) for s in ("old:1", "old:2", "old:3")] == [(b"ALT", "audio/ogg")] * 3
+    store.drop_files(["old:1", "old:2"])
+    assert store.load_file("old:3") == (b"ALT", "audio/ogg")
