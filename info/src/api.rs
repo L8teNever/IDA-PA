@@ -521,6 +521,7 @@ async fn timeline(State(st): State<AppState>, User(_): User, Query(q): Query<Ran
             let to_name = if i + 1 < segs.len() && segs[i + 1].0.kind == "stay" { names[i + 1].clone() } else { s.to.map(|p| name_at(p[0], p[1], None)).unwrap_or_default() };
             v["aktivitaet"] = json!(s.activity);
             v["km"] = json!((s.distance_m / 100.0).round() / 10.0);
+            v["meter"] = json!(s.distance_m.round());
             v["von_ort"] = json!(from_name);
             v["nach_ort"] = json!(to_name);
             v["from"] = json!(s.from);

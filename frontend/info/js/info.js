@@ -248,6 +248,8 @@ function viewTimeline(v) {
     const [tl, tr] = await Promise.all([get("/timeline", q), get("/track", q)]).catch((e) => { $("tl").innerHTML = `<div class="muted pad">${esc(e.message)}</div>`; return [null, null]; });
     if (!tl) return;
     segs = tl.segments; track = tr.points;
+    // kurze Wege (quer über das Schulgelände) in Metern statt „0,1 km“
+    const dist = (s) => (s.meter >= 1000 ? ` · ${String(s.km).replace(".", ",")} km` : s.meter >= 10 ? ` · ${Math.round(s.meter / 10) * 10} m` : "");
     drawTrack(track);
     S.zones.forEach((z) => layers.addLayer(zoneLayer(z, { fillOpacity: .06 })));
     if (!segs.length) { $("tl").innerHTML = `<div class="if-empty"><span class="ms">event_busy</span><div>Keine Daten an diesem Tag</div></div>`; return; }
@@ -258,7 +260,7 @@ function viewTimeline(v) {
       }
       const a = act(s.aktivitaet);
       return `<div class="if-seg trip" data-i="${i}" style="--c:${a.c}"><div class="tm">${hm(s.start)}</div><div class="rail"><div class="dot"><span class="ms">${a.ic}</span></div></div>
-        <div class="body"><b>${esc(a.t)}${s.km ? ` · ${String(s.km).replace(".", ",")} km` : ""}</b><small>${esc(s.von_ort || "?")} → ${esc(s.nach_ort || "?")} · ${dur(s.minuten)}${s.open ? " · läuft" : ""}</small></div></div>`;
+        <div class="body"><b>${esc(a.t)}${dist(s)}</b><small>${s.von_ort && s.von_ort === s.nach_ort ? `in ${esc(s.von_ort)}` : `${esc(s.von_ort || "?")} → ${esc(s.nach_ort || "?")}`} · ${dur(s.minuten)}${s.open ? " · läuft" : ""}</small></div></div>`;
     }).join("");
     $("tl").querySelectorAll(".if-seg").forEach((el) => (el.onclick = () => {
       $("tl").querySelectorAll(".if-seg").forEach((x) => x.classList.toggle("sel", x === el));

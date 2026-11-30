@@ -12,6 +12,9 @@ pub const MIN_STAY_MS: i64 = 5 * 60_000;
 pub const MIN_STAY_ZONE_MS: i64 = 2 * 60_000;
 /// Zwei Aufenthalte am selben Ort mit so kurzer Lücke dazwischen werden einer.
 pub const MERGE_GAP_MS: i64 = 10 * 60_000;
+/// So lange muss das Handy „Gehen“/„Fahrrad“/… melden, damit ein Weg innerhalb eines Aufenthalts (z. B. quer durch die
+/// Schule) als eigener Weg in der Zeitleiste steht.
+pub const MIN_INNER_MOVE_MS: i64 = 2 * 60_000;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pt {
@@ -103,6 +106,28 @@ fn first_move(acts: &[(i64, String)], after: i64, until: i64) -> Option<i64> {
     None
 }
 
+/// Bewegungsabschnitte (Start, Ende) mitten in einem Aufenthalt [start, end): mindestens MIN_INNER_MOVE_MS lang und mit
+/// genug Ruhe davor und danach (am offenen Ende reicht es, dass der Weg vorbei ist). Kurze Pausen beim Gehen zählen mit.
+fn inner_moves(acts: &[(i64, String)], start: i64, end: i64, open: bool) -> Vec<(i64, i64)> {
+    let mut runs: Vec<(i64, i64)> = vec![];
+    for (i, (t, a)) in acts.iter().enumerate() {
+        if !is_moving(a) {
+            continue;
+        }
+        let next = acts.get(i + 1).map(|x| x.0).unwrap_or(i64::MAX);
+        let (s, e) = ((*t).max(start), next.min(end));
+        if e <= s {
+            continue;
+        }
+        match runs.last_mut() {
+            Some(r) if s - r.1 < MIN_STAY_ZONE_MS => r.1 = r.1.max(e),
+            _ => runs.push((s, e)),
+        }
+    }
+    runs.retain(|&(s, e)| e - s >= MIN_INNER_MOVE_MS && s - start >= MIN_STAY_ZONE_MS && (end - e >= MIN_STAY_ZONE_MS || (open && e < end)));
+    runs
+}
+
 fn zone_of(zones: &[Zone], p: &Pt) -> Option<String> {
     geo::zones_at(zones, p.lat, p.lon, &[], 0.0).first().map(|z| z.id.clone())
 }
@@ -160,6 +185,8 @@ pub fn compute(pts: &[Pt], acts: &[(i64, String)], zones: &[Zone], now: i64) -> 
         lon: f64,
         zone: Option<String>,
         open: bool,
+        /// beginnt nach einem Weg innerhalb desselben Ortes – der Weg davor steht immer da
+        after_inner: bool,
     }
     let mut stays: Vec<Stay> = vec![];
     for c in &clusters {
@@ -178,7 +205,7 @@ pub fn compute(pts: &[Pt], acts: &[(i64, String)], zones: &[Zone], now: i64) -> 
             kmh > 15.0
         });
         if dur >= min && vehicle < 0.5 && !passing {
-            stays.push(Stay { first: c.first, last: c.last, start, end, lat: c.lat / c.n, lon: c.lon / c.n, zone: c.zone.clone(), open: next_t.is_none() && end == now });
+            stays.push(Stay { first: c.first, last: c.last, start, end, lat: c.lat / c.n, lon: c.lon / c.n, zone: c.zone.clone(), open: next_t.is_none() && end == now, after_inner: false });
         }
     }
 
@@ -200,6 +227,27 @@ pub fn compute(pts: &[Pt], acts: &[(i64, String)], zones: &[Zone], now: i64) -> 
         }
         merged.push(s);
     }
+
+    // 3b) Wege innerhalb eines Aufenthalts: meldet das Handy mitten im Aufenthalt eine Weile Bewegung (quer über das
+    // Schulgelände), wird der Aufenthalt dort geteilt – sonst bleibt der Weg unsichtbar, weil alle Punkte im Bereich liegen.
+    let mut split: Vec<Stay> = vec![];
+    for s in merged {
+        let moves = inner_moves(acts, s.start, s.end, s.open);
+        if moves.is_empty() {
+            split.push(s);
+            continue;
+        }
+        let (mut start, mut first, mut after_inner) = (s.start, s.first, s.after_inner);
+        for (a, b) in moves {
+            // letzter Punkt vor dem Losgehen und erster nach dem Ankommen (innerhalb des Aufenthalts)
+            let before = (s.first..=s.last).rev().find(|&i| pts[i].t <= a).unwrap_or(first).max(first);
+            let after = (s.first..=s.last).find(|&i| pts[i].t >= b).unwrap_or(s.last).max(before);
+            split.push(Stay { first, last: before, start, end: a, lat: s.lat, lon: s.lon, zone: s.zone.clone(), open: false, after_inner });
+            (start, first, after_inner) = (b, after, true);
+        }
+        split.push(Stay { first, last: s.last.max(first), start, end: s.end, lat: s.lat, lon: s.lon, zone: s.zone, open: s.open, after_inner });
+    }
+    let merged = split;
 
     // 4) Wege dazwischen
     let mut out: Vec<Segment> = vec![];
@@ -238,7 +286,7 @@ pub fn compute(pts: &[Pt], acts: &[(i64, String)], zones: &[Zone], now: i64) -> 
         if let Some((idx, t)) = cursor {
             // Weg vom Ende des vorigen Aufenthalts bis zum Beginn dieses
             if let Some(tr) = trip(idx, s.first, t, s.start, false) {
-                if s.first > idx || tr.distance_m > 0.0 {
+                if s.first > idx || tr.distance_m > 0.0 || s.after_inner {
                     out.push(tr);
                 }
             }
@@ -358,6 +406,38 @@ mod tests {
         let segs = compute(&pts, &[], &[], 60 * MIN);
         let trip = segs.iter().find(|s| s.kind == "trip").expect("Weg");
         assert_eq!(trip.activity.as_deref(), Some("auto"), "{segs:#?}");
+    }
+
+    /// Echte Daten vom 30.11.: zweimal quer über das Schulgelände gelaufen, alle Punkte im Bereich „Schule“.
+    #[test]
+    fn walk_inside_zone_is_shown() {
+        let z = vec![zone("schule", 48.869212, 9.386545, 100.0)];
+        let s = |m: i64, sec: i64| m * MIN + sec * 1000;
+        let q = |t: i64, lat: f64, lon: f64| Pt { t, lat, lon, acc: Some(20.0) };
+        let pts = vec![
+            q(s(0, 13), 48.869402, 9.385624),
+            q(s(7, 11), 48.869209, 9.386534),
+            q(s(14, 53), 48.869212, 9.386545),
+            q(s(26, 17), 48.869337, 9.386248),
+            q(s(27, 23), 48.869349, 9.385545),
+            q(s(29, 16), 48.869737, 9.385735),
+            q(s(32, 24), 48.869673, 9.385353),
+            q(s(32, 54), 48.869673, 9.385353),
+            q(s(38, 5), 48.869835, 9.385823),
+        ];
+        let acts = vec![act(0, "still"), act(4, "walking"), act(8, "still"), act(26, "walking"), act(34, "still")];
+        let segs = compute(&pts, &acts, &z, 40 * MIN);
+        let kinds: Vec<_> = segs.iter().map(|s| s.kind.as_str()).collect();
+        assert_eq!(kinds, vec!["stay", "trip", "stay", "trip", "stay"], "{segs:#?}");
+        assert!(segs.iter().filter(|s| s.kind == "stay").all(|s| s.zone_id.as_deref() == Some("schule")));
+        assert_eq!((segs[1].start, segs[1].end), (4 * MIN, 8 * MIN));
+        assert_eq!((segs[3].start, segs[3].end), (26 * MIN, 34 * MIN));
+        assert!(segs[1].activity.as_deref() == Some("gehen") && segs[3].activity.as_deref() == Some("gehen"));
+        assert!(segs[3].distance_m > 50.0, "{}", segs[3].distance_m);
+        assert!(segs[4].open && !segs[0].open);
+        // eine Minute „Gehen“ im Klassenzimmer teilt nichts
+        let acts = vec![act(0, "still"), act(10, "walking"), act(11, "still")];
+        assert_eq!(compute(&pts, &acts, &z, 40 * MIN).len(), 1);
     }
 
     #[test]

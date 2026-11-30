@@ -48,6 +48,10 @@ Handy-App        ──HTTPS + Geräteschlüssel──► info.kulbarts.com/api/
 Die Zeitleiste wird laufend aus Positionen und Aktivität berechnet; abgeschlossene Abschnitte landen in `segments`, nur der letzte
 (offene) wird bei jeder Abfrage frisch berechnet. Dadurch bleibt sie auch nach dem Ausdünnen der Positionen vollständig.
 
+Wege innerhalb eines Ortes: Meldet das Handy mitten in einem Aufenthalt mindestens 2 Minuten Bewegung (z. B. quer über das
+Schulgelände), wird der Aufenthalt dort geteilt: „Schule – zu Fuß in Schule – Schule“. Das gilt auch, wenn alle Punkte im
+Bereich liegen. Kürzere Bewegung (eine Minute im Klassenzimmer) teilt nichts. Wege unter 1 km stehen in Metern da.
+
 ## Website `info.kulbarts.com`
 
 Gleiche Schriften, Farben und Bausteine wie die anderen IDA-Apps (`frontend/css/tokens.css`, `components.css`, `frontend/fonts`).
