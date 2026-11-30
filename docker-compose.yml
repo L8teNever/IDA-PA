@@ -560,6 +560,8 @@ services:
     profiles: ["autoupdate"]
     restart: unless-stopped
     command: --label-enable --cleanup --interval 600 --enable-lifecycle-hooks
+    environment:
+      DOCKER_API_VERSION: "1.44"   # containrrr/watchtower spricht sonst API 1.25, Docker 29 verlangt mindestens 1.40
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${DOCKER_CONFIG_DIR:-~/.docker}/config.json:/config.json:ro   # Login für private GHCR-Images
