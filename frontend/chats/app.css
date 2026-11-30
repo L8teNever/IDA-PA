@@ -1151,14 +1151,18 @@ body.setts .ldock { display: none; }
 .b:not(.me)[data-ikind="forward"] { background: color-mix(in srgb, #d0bcff 18%, var(--surface-high)); border-left: 3px solid #d0bcff; }
 .b:not(.me)[data-ikind="forward"] .ikind-tag { background: rgba(208, 188, 255, .18); color: #d0bcff; }
 /* Von einem Agenten gesendet (Routine, Ida): eigene Blase mit „Gesendet von …“ – beim Empfänger kommt die Nachricht ganz normal an */
-.b.me.agent { background: #2b1a1a; color: #ffdad6; }
-.b.me.agent .tm { color: #ffdad6; opacity: .55; }
-.b.me.agent a { color: inherit; }
+/* gilt auch in Chats mit App-Farbe (WhatsApp grün usw.): die Regel dort ist spezifischer, deshalb hier mit [data-net] */
+.b.me.agent, [data-net]:not([data-net=""]) .b.me.agent { background: #2b1a1a; color: #ffdad6; }
+.b.me.agent .tm, [data-net]:not([data-net=""]) .b.me.agent .tm { color: #ffdad6; opacity: .55; }
+.b.me.agent a, [data-net]:not([data-net=""]) .b.me.agent a { color: inherit; }
+[data-net]:not([data-net=""]) .b.me.agent .play .ms { color: #2b1a1a; }
+[data-net]:not([data-net=""]) .b.me.agent .spd, [data-net]:not([data-net=""]) .b.me.agent .vtbtn, [data-net]:not([data-net=""]) .b.me.agent .quote { background: rgba(255, 218, 214, .12); }
 .sysrow.agentrow { margin: 8px 0 3px; }
 .sysrow.agentrow .ms { font-size: 16px; color: #f6aea9; opacity: 1; }
 .sysrow.agentrow b { color: #f6aea9; font-weight: 600; }
-body.light .b.me.agent { background: #ffe4e0; color: #5c1a14; }
-body.light .b.me.agent .tm { color: #5c1a14; }
+body.light .b.me.agent, body.light [data-net]:not([data-net=""]) .b.me.agent { background: #ffe4e0; color: #5c1a14; }
+body.light .b.me.agent .tm, body.light [data-net]:not([data-net=""]) .b.me.agent .tm { color: #5c1a14; }
+body.light [data-net]:not([data-net=""]) .b.me.agent .play .ms { color: #ffe4e0; }
 body.light .sysrow.agentrow .ms, body.light .sysrow.agentrow b { color: #b3261e; }
 /* Ladezustand beim Weiterleiten an Ida */
 .b.pfwd { opacity: .88; }
@@ -1827,6 +1831,10 @@ body.light ::-webkit-scrollbar-thumb:hover { background-color: rgba(0,0,0,.35); 
 .sheet.kai .kai-btn:disabled { opacity: .4; cursor: default; filter: none; }
 /* Umschreiben */
 .kai-styles { display: flex; flex-wrap: wrap; gap: 6px; }
+.kai-ctxn { display: flex; flex-direction: column; gap: 6px; }
+.kai-ctxn small { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--muted); }
+.kai-ctxn small .ms { font-size: 15px; }
+.sheet.kai .kai-ctxn .kai-style { height: 30px; padding: 0 12px; font-size: 13px; }
 .sheet.kai .kai-style { height: 34px; padding: 0 13px 0 10px; border-radius: 17px; display: inline-flex; align-items: center; gap: 6px; background: var(--surface-high); color: var(--on-surface); font-size: 13.5px; max-width: 100%; }
 .sheet.kai .kai-style .ms { font-size: 17px; }
 .sheet.kai .kai-style.on { background: var(--container); color: var(--on-container); }

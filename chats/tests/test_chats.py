@@ -1500,3 +1500,25 @@ def test_whatsapp_kanal_und_nur_lesen(client, monkeypatch):
     assert items[0]["channel"] and items[0]["read_only"] and items[0]["last"]["sender"] == "" and "channel" not in items[1]
     api.note_ro([{**kanal, "isReadOnly": False}])   # Beeper meldet es nicht mehr: vergessen
     assert api.ro_of("k1") == ""
+
+
+def test_merge_ohne_luecke(client, monkeypatch):
+    """Zusammengeführt: Hat WhatsApp noch ältere Seiten, steht ein älterer Instagram-Beitrag nicht schon über dieser Lücke, sondern kommt
+    erst beim Weiterblättern – zusammen mit den fehlenden WhatsApp-Nachrichten (Sprachnachrichten), in der richtigen Reihenfolge."""
+    from app import api, store
+    wa = [{"id": str(i), "sortKey": str(100 + i), "timestamp": f"2026-11-29T19:2{i}:00Z", "text": f"wa{i}", "type": "TEXT", "isDeleted": False} for i in (5, 6)]
+    wa_old = [{"id": "3", "sortKey": "103", "timestamp": "2026-11-29T19:10:00Z", "text": "", "type": "VOICE", "isDeleted": False}]
+    ig = [{"id": "9", "sortKey": "500", "timestamp": "2026-11-26T12:00:00Z", "text": "ig alt", "type": "TEXT", "isDeleted": False}]
+
+    async def fake(chat_id, cursor, direction, with_snaps=True):
+        if chat_id == "wa":
+            return {"items": list(reversed(wa)), "hasMore": True, "oldestCursor": "105"} if not cursor else {"items": wa_old, "hasMore": False}
+        return {"items": ig, "hasMore": False, "oldestCursor": "500"} if not cursor else {"items": [], "hasMore": False}
+    monkeypatch.setattr(api, "fetch_messages", fake)
+    client.post("/api/v1/merges", json={"chats": [{"id": "wa", "network": "whatsapp"}, {"id": "ig", "network": "instagram"}]})
+    d = client.get("/api/v1/chats/wa/messages").json()
+    assert [m["id"] for m in d["items"]] == ["wa~5", "wa~6"] and d["more"]   # „ig alt“ wartet
+    d2 = client.get("/api/v1/chats/wa/messages", params={"cursor": d["oldest"]}).json()
+    assert [m["id"] for m in d2["items"]] == ["ig~9", "wa~3"]
+    for g in list(store.groups()):
+        client.delete(f"/api/v1/merges/{g}")

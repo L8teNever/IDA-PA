@@ -304,7 +304,7 @@ async def mark_failed_edits(chat_id: str, items: list[dict]) -> None:
 def message(m: dict, me: set[str] | None = None, names: dict[str, str] | None = None) -> dict:
     return {
         "read_by": seen_by(m, me or set(), names or {}), "sender_id": m.get("senderID") or "",
-        "id": m.get("id"), "at": m.get("timestamp"), "mine": bool(m.get("isSender")), "unseen": bool(m.get("isUnread")) and not m.get("isSender"), "sender": m.get("senderName") or "",
+        "id": m.get("id"), "sk": str(m.get("sortKey") or ""), "at": m.get("timestamp"), "mine": bool(m.get("isSender")), "unseen": bool(m.get("isUnread")) and not m.get("isSender"), "sender": m.get("senderName") or "",
         "type": (m.get("type") or "TEXT").upper(), "sys": is_system(m), "poll": is_poll(m), "text": plain(m.get("text") or ""), "deleted": bool(m.get("isDeleted")), "edited": real_edit(m),
         **({"snap": True} if is_snap(m) else {}),
         "reply_to": m.get("linkedMessageID") or None, "reactions": reactions(m, me),
@@ -1251,6 +1251,21 @@ async def group_messages(members: list[str], cursor: str) -> dict:
     pages = await asyncio.gather(*(one(c) for c in todo))
     if all(p is None for _, p in pages) and pages:
         raise HTTPException(502, "Beeper: Chats nicht lesbar")
+    # Lücken vermeiden: Jede App liefert ihre neueste Seite. Hat eine App noch ältere Seiten, reicht ihr Verlauf erst bis zu ihrer
+    # ältesten geladenen Nachricht (Grenze). Ältere Nachrichten anderer Apps stünden sonst über dieser Lücke – es sähe so aus, als
+    # fehlten Nachrichten (z. B. WhatsApp-Sprachnachrichten zwischen einem Instagram-Beitrag vom 26. und WhatsApp ab dem 29.).
+    # Solche älteren Nachrichten kommen erst beim Weiterblättern: der Cursor der App setzt bei ihrer ältesten gezeigten Nachricht an.
+    edge = max((min(m.get("at") or "" for m in p["items"]) for _, p in pages if p and p["more"] and p["oldest"] and p["items"]), default="")
+    if edge:
+        for c, p in pages:
+            if not p or not p["items"]:
+                continue
+            keep = [m for m in p["items"] if (m.get("at") or "") >= edge or not m.get("sk")]
+            if len(keep) == len(p["items"]):
+                continue
+            ks = [m["sk"] for m in keep if m.get("sk")]
+            p["items"], p["more"] = keep, True
+            p["oldest"] = min(ks, key=lambda k: (len(k), k)) if ks else cur.get(c, "")
     items, nxt = [], {}
     for c, p in pages:
         if not p:
@@ -1260,8 +1275,8 @@ async def group_messages(members: list[str], cursor: str) -> dict:
             if m.get("reply_to"):
                 m["reply_to"] = f"{c}~{m['reply_to']}"
         items += p["items"]
-        if p["more"] and p["oldest"]:
-            nxt[c] = p["oldest"]
+        if p["more"] and (p["oldest"] or p["oldest"] == ""):   # "" = diese App noch einmal von vorn (nichts davon gezeigt)
+            nxt[c] = p["oldest"] or ""
     items.sort(key=lambda m: m.get("at") or "")
     return {"items": items, "more": bool(nxt), "oldest": _enc(nxt) if nxt else None, "newest": None}
 
@@ -1882,7 +1897,7 @@ class RundeReq(BaseModel):
 class AntwortReq(BaseModel):
     name: str = Field(default="", max_length=120)
     me: str = Field(default="", max_length=80)
-    context: list[FixCtx] = Field(default_factory=list, max_length=40)
+    context: list[FixCtx] = Field(default_factory=list, max_length=120)   # KI-Antwort: Verlauf wählbar bis 100 Nachrichten
     entwurf: str = Field(default="", max_length=4000)
     wuensche: list[str] = Field(default_factory=list, max_length=12)
     runden: list[RundeReq] = Field(default_factory=list, max_length=12)   # kleiner Chat mit der KI (älteste zuerst, letzte = aktuelle)

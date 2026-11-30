@@ -4016,7 +4016,25 @@ function aiSheet(tab) {
 
 // Antwort vorschlagen: Verlauf (mit Sprachnachrichten als Text, Hinweisen auf Fotos) → drei Vorschläge. Jeder Wunsch ist eine neue Runde,
 // alle früheren Runden gehen mit (die KI weiß, was schon vorgeschlagen war und was dir daran nicht gepasst hat).
-const replyCtx = () => (S.msgs || []).filter((m) => !m.deleted && !m.pending && !m.sys).slice(-30).map((m) => {
+// Wie viel Verlauf die KI für Antwortvorschläge bekommt: Auswahl im Fenster (gemerkt pro Gerät). Fehlen geladene Nachrichten, holt ctxMsgs ältere
+// Seiten nach (ohne den Chat selbst zu ändern).
+const AI_CTX_KEY = "chats-ai-ctx", AI_CTX = [[1, "Nur letzte"], [10, "10"], [30, "30"], [100, "100"]];
+const aiCtxN = () => { try { const n = +localStorage.getItem(AI_CTX_KEY); return AI_CTX.some(([k]) => k === n) ? n : 30; } catch { return 30; } };
+const ctxOk = (m) => !m.deleted && !m.pending && !m.sys;
+async function ctxMsgs(n) {
+  const id = S.id;
+  let list = (S.msgs || []).filter(ctxOk), cursor = S.oldest, more = S.more;
+  for (let i = 0; list.length < n && more && cursor && i < 8; i++) {
+    try {
+      const d = await api(`/chats/${encodeURIComponent(id)}/messages?cursor=${encodeURIComponent(cursor)}&direction=before`);
+      const have = new Set(list.map((m) => m.id));
+      list = [...(d.items || []).filter((m) => ctxOk(m) && !have.has(m.id)), ...list];
+      cursor = d.oldest; more = d.more;
+    } catch { break; }
+  }
+  return list;
+}
+const replyCtx = (n = 30, src = S.msgs || []) => src.filter(ctxOk).slice(-n).map((m) => {
   const f = m.files?.[0], tr = f?.kind === "audio" ? (S.voice[f.src] || f.transcript || "") : "";
   const media = !f ? "" : f.kind === "audio" ? `[Sprachnachricht${tr ? `: ${tr}` : ""}]` : f.sticker ? "[Sticker]" : f.kind === "image" ? "[Foto]" : f.kind === "video" ? "[Video]" : "[Datei]";
   const text = [media, m.text || ""].filter(Boolean).join(" ").trim();
@@ -4025,8 +4043,9 @@ const replyCtx = () => (S.msgs || []).filter((m) => !m.deleted && !m.pending && 
 function aiReply() {
   const ta = $("#txt"); if (!ta) return;
   closeMenu(); hideFix();
-  const chatId = S.id, name = clean(cur()?.title || ""), context = replyCtx(), draft = ta.value.trim();
-  const last = [...context].reverse().find((c) => c.who !== "Ich");
+  const chatId = S.id, name = clean(cur()?.title || ""), draft = ta.value.trim();
+  let ctxN = aiCtxN(), context = replyCtx(ctxN), ctxBusy = false;
+  const last = [...replyCtx(30)].reverse().find((c) => c.who !== "Ich");
   const rounds = [{ wish: "", base: "", list: null, err: "" }];
   let sel = null, seq = 0;   // sel: { r, i } – gewählter Vorschlag
   const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
@@ -4035,7 +4054,9 @@ function aiReply() {
   const pickText = () => (sel ? rounds[sel.r]?.list?.[sel.i] || "" : "");
   const draw = (scroll = false) => {
     const lr = rounds.length - 1;
-    body.innerHTML = (last ? `<div class="kai-ctx"><small>${esc(last.who)} schrieb</small><p>${esc(kaiShort(last.text, 260))}</p></div>` : "")
+    body.innerHTML = `<div class="kai-ctxn"><small><span class="ms">history</span>Verlauf für die KI${ctxBusy ? " · lädt …" : ` · ${context.length} ${context.length === 1 ? "Nachricht" : "Nachrichten"}`}</small><div class="kai-styles">${
+      AI_CTX.map(([k, t]) => `<button type="button" class="kai-style ${ctxN === k ? "on" : ""}" data-ctx="${k}">${esc(t)}</button>`).join("")}</div></div>`
+      + (last ? `<div class="kai-ctx"><small>${esc(last.who)} schrieb</small><p>${esc(kaiShort(last.text, 260))}</p></div>` : "")
       + (draft ? `<div class="kai-ctx draft"><small>Dein Entwurf</small><p>${esc(draft)}</p></div>` : "")
       + rounds.map((r, ri) => (r.wish ? `<div class="kai-me">${r.base ? `<span class="kai-q">„${esc(kaiShort(r.base, 60))}“</span>` : ""}${esc(r.wish)}</div>` : "")
         + `<div class="kai-ai${ri < lr ? " old" : ""}"><span class="kai-av" aria-hidden="true"><span class="ms">auto_awesome</span></span><div class="kai-cards">${
@@ -4065,6 +4086,13 @@ function aiReply() {
   d.querySelector(".kai-in").addEventListener("submit", (e) => { e.preventDefault(); wish(inp.value); inp.value = ""; });
   d.addEventListener("click", (e) => {
     if (e.target.closest("[data-tab=rewrite]")) return aiSheet("rewrite");
+    const cn = e.target.closest("[data-ctx]");
+    if (cn) {   // mehr oder weniger Verlauf: neu vorschlagen lassen
+      const n = +cn.dataset.ctx; if (n === ctxN || ctxBusy) return;
+      ctxN = n; try { localStorage.setItem(AI_CTX_KEY, String(n)); } catch {}
+      ctxBusy = true; draw();
+      return ctxMsgs(n).then((list) => { ctxBusy = false; context = replyCtx(n, list); if (d.isConnected) { sel = null; ask(); } });
+    }
     const c = e.target.closest(".kai-card");
     if (c) { const r = +c.dataset.r, i = +c.dataset.i; sel = sel && sel.r === r && sel.i === i ? null : { r, i }; return draw(); }
     const w = e.target.closest("[data-w]")?.dataset.w; if (w) return wish(w);
@@ -4074,7 +4102,9 @@ function aiReply() {
     if (x === "close" || e.target.classList.contains("ctx-back")) return closeMenu();
     if (x === "take" || x === "send") return kaiFinish(d, ta, chatId, pickText().trim(), x);
   });
-  document.body.append(d); ask();
+  document.body.append(d);
+  if (ctxN > context.length && S.more) { ctxBusy = true; draw(); ctxMsgs(ctxN).then((list) => { ctxBusy = false; context = replyCtx(ctxN, list); if (d.isConnected) ask(); }); }
+  else ask();
 }
 
 // ---------------- Später senden ----------------

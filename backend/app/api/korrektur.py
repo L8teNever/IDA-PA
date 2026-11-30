@@ -185,7 +185,7 @@ class Runde(BaseModel):
 class Antwort(BaseModel):
     name: str = Field(default="", max_length=120)          # Chat/Gegenüber
     me: str = Field(default="", max_length=80)
-    context: list[Ctx] = Field(default_factory=list, max_length=40)
+    context: list[Ctx] = Field(default_factory=list, max_length=120)   # KI-Antwort: Verlauf wählbar bis 100 Nachrichten
     entwurf: str = Field(default="", max_length=4000)      # was schon im Eingabefeld steht
     wuensche: list[str] = Field(default_factory=list, max_length=12)   # „kürzer“, „sag zu“ … (älteste zuerst)
     runden: list[Runde] = Field(default_factory=list, max_length=12)    # der kleine Chat mit der KI, älteste zuerst; die letzte ist die aktuelle
