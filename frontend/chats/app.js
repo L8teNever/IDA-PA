@@ -4623,7 +4623,8 @@ function prepFile(file, { text = "", voice = false, duration = 0, sticker = fals
     type: voice ? "VOICE" : "MEDIA", sender: "", progress: 0, files: [{ local, kind: voice ? "audio" : kindOf(file.type), mime: file.type, name: file.name, size: file.size, duration, sticker }] };
   const to = rep?.chat || target(), go = hold(tmp, id, Promise.resolve(), () => URL.revokeObjectURL(local));
   S.msgs.push(tmp); drawMsgs({ stick: true });
-  return () => go.then((ok) => ok && upload(file, { text, voice, duration, sticker, id, rep, to, local, tmp }));
+  return () => go.then((ok) => { if (voice) recLog("rec-warten-fertig", { ok, to, cancelled: !!tmp.cancelled }); return ok && upload(file, { text, voice, duration, sticker, id, rep, to, local, tmp }); },
+    (e) => { if (voice) recLog("rec-warten-fehler", { e: String(e?.message || e) }); });
 }
 function upload(file, { text, voice, duration, sticker, id, rep, to, local, tmp }) {
   const fd = new FormData();
@@ -4642,17 +4643,20 @@ function upload(file, { text, voice, duration, sticker, id, rep, to, local, tmp 
     x.upload.onprogress = (e) => { if (e.lengthComputable) { tmp.progress = e.loaded / e.total; const bar = document.querySelector(`#m-${CSS.escape(tmp.id)} .prog i`); if (bar) bar.style.width = `${Math.round(tmp.progress * 100)}%`; } };
     x.onload = () => {
       if (x.status >= 200 && x.status < 300) {
+        if (voice) recLog("rec-upload-ok", { status: x.status });
         tmp.sentAt = Date.now();
         STATS.delete(id); STATS.delete(to); STATS_OVERVIEW = null;
         setTimeout(() => loadMsgs({ quiet: true }), 1500); setTimeout(() => loadMsgs({ quiet: true }), 5000);
         loadChats({ quiet: true });
       } else {
         let msg = `Fehler ${x.status}`; try { msg = JSON.parse(x.responseText).detail || msg; } catch {}
+        if (voice) recLog("rec-upload-antwort", { status: x.status, msg: String(msg).slice(0, 200), body: String(x.responseText || "").slice(0, 120) });
         fail(msg);
       }
       ok();
     };
     x.onerror = () => { if (voice) recLog("rec-upload-fehler", { size: file.size }); fail("Keine Verbindung"); ok(); };
+    if (voice) recLog("rec-upload-start", { size: file.size, type: file.type, to });
     x.send(fd);
     function fail(msg) { unhold(tmp); S.msgs = S.msgs.filter((m) => m !== tmp); URL.revokeObjectURL(local); if (id === S.id) drawMsgs(); toast(`Nicht gesendet: ${msg}`); }
   });
@@ -4666,6 +4670,9 @@ function recMime() {
 }
 // Schritte der Aufnahme ins Server-Log (api.py /clientlog): so sieht man, woran es am Handy hängt
 const recLog = (what, info = {}) => { try { fetch(`${API}/clientlog`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ what, info: { ...info, app: !!window.IDAChatsNative, ua: navigator.userAgent.slice(0, 120) } }), keepalive: true }).catch(() => {}); } catch { /* egal */ } };
+let jsErrs = 0;   // JavaScript-Fehler der App mitloggen (höchstens 20 je Sitzung)
+window.addEventListener("error", (e) => { if (e.message && jsErrs++ < 20) recLog("js-fehler", { m: String(e.message).slice(0, 200), at: `${e.filename || ""}:${e.lineno}:${e.colno}` }); });
+window.addEventListener("unhandledrejection", (e) => { if (jsErrs++ < 20) recLog("js-promise", { m: String(e.reason?.stack || e.reason).slice(0, 300) }); });
 let recBusy = false;
 async function startRec() {
   // Hängt noch eine alte Aufnahme (Recorder vom System beendet, Leiste weg), wird sie verworfen. Vorher kam man hier nie weiter,
@@ -4756,8 +4763,9 @@ function recAction(a) {
     if (!chunks.length || !chunks.reduce((n, c) => n + c.size, 0)) return toast("Aufnahme ist leer – das Mikrofon hat nichts geliefert. Nochmal versuchen");
     const type = (r.mimeType || chunks[0].type || "audio/webm").split(";")[0] || "audio/webm";
     const ext = type.includes("ogg") ? "ogg" : type.includes("mp4") ? "m4a" : "webm";
+    recLog("rec-sendfile", { type });
     try { sendFile(new File(chunks, `Sprachnachricht.${ext}`, { type }), { voice: true, duration: Math.round(dur * 10) / 10 }); }
-    catch (e) { toast(`Nicht gesendet: ${e?.message || e}`); }
+    catch (e) { recLog("rec-sendfile-fehler", { e: String(e?.stack || e).slice(0, 300) }); toast(`Nicht gesendet: ${e?.message || e}`); }
   };
   r.onstop = finish;
   r.onerror = null;
