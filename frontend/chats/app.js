@@ -2826,6 +2826,9 @@ const SCRUB = { src: null, id: 0, p: 0 };
 const speedTxt = () => `${speed}×`.replace("1.5", "1,5");
 const barOn = (i, n, p) => p > 0 && (i + 0.5) / n <= p;   // Balken gilt als gespielt, sobald der Griff über seiner Mitte steht – Farbe und Strich passen zusammen
 function vState(src, dur) {   // {p, time, playing, cls} eines Players – für fileHtml (beim Zeichnen) und paint (bei jedem Tick)
+  // Ohne Adresse (Sprachnachricht wartet noch aufs Hochladen): nichts läuft. Sonst galt undefined === undefined als Treffer, SCRUB.hold
+  // fehlte – Absturz beim Zeichnen, und die Aufnahme wurde nie hochgeladen.
+  if (!src) return { p: 0, time: +dur ? mmss(+dur) : "", playing: false, cls: "" };
   const on = src === cur$, scrub = src === SCRUB.src, d = on && isFinite(audio.duration) && audio.duration > 0 ? audio.duration : +dur || 0;
   const hold = SCRUB.hold?.src === src ? SCRUB.hold.p : null;
   const t = on ? audio.currentTime || 0 : 0, p = scrub ? SCRUB.p : hold !== null ? hold : on && d ? Math.min(1, t / d) : 0, playing = on && !audio.paused && !audio.ended;
