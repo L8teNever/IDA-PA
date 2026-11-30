@@ -75,7 +75,6 @@
   .if-dev { justify-content: flex-start; padding: 12px 14px; }
   .if-dev-t, .if-dev .ms { display: flex; }
   .if-side { width: 400px; }
-  .if-v-verlauf > *, .if-v-geraete > * { width: 100%; max-width: 1280px; margin: 0 auto; }
 }
 
 /* Bereich anlegen */
