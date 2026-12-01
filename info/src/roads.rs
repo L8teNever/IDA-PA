@@ -175,7 +175,7 @@ mod tests {
         // 20 km nach Osten, Punkt alle ~200 m; Bereich „Tankstelle“ in der Mitte
         let pts: Vec<Pt> = (0..=100).map(|i| p(i, 48.8, 9.3 + i as f64 * 0.0027)).collect();
         let tank = Zone { id: "t".into(), name: "Tankstelle".into(), color: String::new(), icon: String::new(), kind: "circle".into(), lat: 48.8, lon: 9.3 + 50.0 * 0.0027, radius: 50.0, points: vec![] };
-        let chunks = shareable(&pts, &[tank.clone()]);
+        let chunks = shareable(&pts, std::slice::from_ref(&tank));
         let sent: Vec<&Pt> = chunks.iter().flatten().map(|&i| &pts[i]).collect();
         assert!(!sent.is_empty());
         let (a, b) = (&pts[0], &pts[100]);

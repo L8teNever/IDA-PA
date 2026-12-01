@@ -183,6 +183,7 @@ fn moved(a: &Pt, b: &Pt, min: f64) -> bool {
 /// 1) „Auto“ ohne Ortsänderung (im Zimmer) → ruhig.
 /// 2) Fahrt endet, wenn das Handy danach länger an derselben Stelle steht (geparkt), nicht erst beim nächsten Wechsel.
 /// 3) Mehrere Punkte hintereinander mit Auto-Tempo → Auto, auch wenn Android „ruhig“ oder nichts gemeldet hat.
+///
 /// Ergebnis ist normiert und sortiert; Auslöser für Routinen bleiben bei den echten Meldungen.
 pub fn clean_acts(pts: &[Pt], acts: &[(i64, String)]) -> Vec<(i64, String)> {
     let mut acts: Vec<(i64, String)> = acts.iter().map(|(t, a)| (*t, norm_activity(a))).collect();
