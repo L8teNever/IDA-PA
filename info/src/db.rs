@@ -40,6 +40,9 @@ CREATE TABLE IF NOT EXISTS segments (
   lat REAL NOT NULL, lon REAL NOT NULL, zone_id TEXT, activity TEXT, distance_m REAL NOT NULL DEFAULT 0, points INTEGER NOT NULL DEFAULT 0,
   from_lat REAL, from_lon REAL, to_lat REAL, to_lon REAL, place TEXT);
 CREATE INDEX IF NOT EXISTS segments_t ON segments(device, start);
+CREATE TABLE IF NOT EXISTS routes (
+  device TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, geom TEXT, t INTEGER NOT NULL,
+  PRIMARY KEY (device, start, end)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS zones (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, color TEXT NOT NULL DEFAULT '', icon TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL,
   lat REAL NOT NULL, lon REAL NOT NULL, radius REAL NOT NULL DEFAULT 0, points TEXT NOT NULL DEFAULT '[]',
@@ -324,7 +327,7 @@ impl Store {
 
     pub fn delete_device(&self, id: &str) -> bool {
         let c = self.c();
-        for t in ["positions", "states", "segments", "requests"] {
+        for t in ["positions", "states", "segments", "requests", "routes"] {
             let _ = c.execute(&format!("DELETE FROM {t} WHERE device=?1"), [id]);
         }
         c.execute("DELETE FROM devices WHERE id=?1", [id]).unwrap_or(0) > 0
@@ -690,6 +693,68 @@ impl Store {
         out
     }
 
+    /// Rechnet die Zeitleiste neu, wenn sich ihre Berechnung geändert hat (`timeline::VERSION`) – nur so weit zurück,
+    /// wie die Positionen noch vollständig sind; Älteres bleibt, wie es war. → Zahl der gelöschten Abschnitte
+    pub fn recompute_if_changed(&self, now: i64, exact_days: i64) -> usize {
+        let v = timeline::VERSION.to_string();
+        if self.kv("timeline_version").as_deref() == Some(v.as_str()) {
+            return 0;
+        }
+        let since = now - exact_days.max(1) * DAY;
+        let c = self.c();
+        let tx = c.unchecked_transaction().expect("Transaktion");
+        // ab dem ersten Abschnitt, der in den genauen Zeitraum reicht
+        let first: Option<i64> = tx.query_row("SELECT MIN(start) FROM segments WHERE end >= ?1", [since], |r| r.get(0)).unwrap_or(None);
+        let gone = match first {
+            Some(f) => {
+                let n = tx.execute("DELETE FROM segments WHERE start >= ?1", [f]).unwrap_or(0);
+                let _ = tx.execute("UPDATE devices SET finalized_until = MIN(finalized_until, ?1)", [f]);
+                n
+            }
+            None => 0,
+        };
+        let _ = tx.execute("INSERT OR REPLACE INTO kv (k, v) VALUES ('timeline_version', ?1)", [&v]);
+        let _ = tx.commit();
+        gone
+    }
+
+    // ---------------- Strecken auf der Straße (roads.rs) ----------------
+    /// Fertige Auto-/Fahrradfahrten ab `since` ohne Strecke (oder mit „ging nicht“ vor `retry_before`). → (Gerät, Start, Ende, Aktivität)
+    pub fn trips_without_route(&self, since: i64, retry_before: i64, min_m: f64, limit: usize) -> Vec<(String, i64, i64, String)> {
+        let c = self.c();
+        let mut st = c
+            .prepare(
+                "SELECT s.device, s.start, s.end, s.activity FROM segments s
+                 LEFT JOIN routes r ON r.device=s.device AND r.start=s.start AND r.end=s.end
+                 WHERE s.kind='trip' AND s.activity IN ('auto','fahrrad') AND s.distance_m >= ?2 AND s.end >= ?1
+                   AND (r.t IS NULL OR (r.geom IS NULL AND r.t < ?3))
+                 ORDER BY s.start DESC LIMIT ?4",
+            )
+            .unwrap();
+        st.query_map(params![since, min_m, retry_before, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect()
+    }
+
+    /// Ergebnis speichern; `None` = ging nicht (wird später noch einmal versucht).
+    pub fn set_route(&self, device: &str, start: i64, end: i64, line: Option<&[[f64; 2]]>, now: i64) {
+        let geom = line.map(|l| serde_json::to_string(l).unwrap_or_default());
+        let _ = self.c().execute("INSERT OR REPLACE INTO routes (device, start, end, geom, t) VALUES (?1,?2,?3,?4,?5)", params![device, start, end, geom, now]);
+    }
+
+    /// Strecke auf der Straße für eine Fahrt, falls vorhanden.
+    pub fn route(&self, device: &str, start: i64, end: i64) -> Option<Vec<[f64; 2]>> {
+        let g: Option<String> = self
+            .c()
+            .query_row("SELECT geom FROM routes WHERE device=?1 AND start=?2 AND end=?3", params![device, start, end], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+            .flatten();
+        g.and_then(|g| serde_json::from_str(&g).ok())
+    }
+
     /// Aufenthalte ohne Bereich und ohne Ortsnamen (für den Ortsnamen-Dienst).
     pub fn segments_without_place(&self, limit: usize) -> Vec<(i64, f64, f64)> {
         let c = self.c();
@@ -919,6 +984,26 @@ mod tests {
         let tl3 = s.timeline(&dev, day0, now, now);
         assert_eq!(tl3.len(), 3);
         assert_eq!(tl3[0].0.points, 3);
+    }
+
+    #[test]
+    fn recompute_after_version_change() {
+        let s = Store::memory();
+        let dev = paired(&s);
+        let day0 = 100 * DAY;
+        let pts = vec![pt(day0, 48.0, 9.0), pt(day0 + 60 * MIN, 48.0, 9.0), pt(day0 + 70 * MIN, 48.1, 9.0), pt(day0 + 80 * MIN, 48.2, 9.0), pt(day0 + 200 * MIN, 48.2, 9.0)];
+        s.report(&dev, Report { points: pts, ..Default::default() }, day0 + 200 * MIN);
+        let now = day0 + 300 * MIN;
+        let before = s.timeline(&dev, day0, now, now);
+        let saved: i64 = s.c().query_row("SELECT COUNT(*) FROM segments", [], |r| r.get(0)).unwrap();
+        assert!(saved > 0);
+        // erster Start: alte Version → alles im genauen Zeitraum neu
+        assert_eq!(s.recompute_if_changed(now, 30), saved as usize);
+        assert_eq!(s.c().query_row("SELECT finalized_until FROM devices", [], |r| r.get::<_, i64>(0)).unwrap(), day0);
+        // zweiter Start: nichts mehr zu tun
+        assert_eq!(s.recompute_if_changed(now, 30), 0);
+        let after = s.timeline(&dev, day0, now, now);
+        assert_eq!(before.iter().map(|x| (x.0.kind.clone(), x.0.start, x.0.end)).collect::<Vec<_>>(), after.iter().map(|x| (x.0.kind.clone(), x.0.start, x.0.end)).collect::<Vec<_>>());
     }
 
     #[test]

@@ -346,6 +346,7 @@ services:
       MAP_REGION: ${INFO_MAP_REGION:-bw}               # Offline-Karte, beim ersten Start einmal geladen: bw (~1 GB), de (~3,5 GB), de15 (~7,4 GB); leer = nur von Hand
       GEONAMES_URL: ${INFO_GEONAMES_URL:-https://download.geonames.org/export/dump/DE.zip}   # Ortsnamen, einmal geladen; leer = keine
       IDA_WEBHOOK_URL: http://app:8000/api/v1/ext/info
+      ROUTING_URL: ${INFO_ROUTING_URL-https://routing.openstreetmap.de}   # Fahrten auf die Straße legen (FOSSGIS, anonym: nur Mitte der Fahrt, ohne Zeiten); leer = aus
     ports:
       - "${INFO_PORT:-8097}:8000"
     volumes:

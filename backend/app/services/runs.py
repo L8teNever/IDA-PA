@@ -83,6 +83,8 @@ async def prepare(db: AsyncSession, agent: Agent, prompt: str, *, model: str | N
         system = prompts.persona(agent) + prompts.team_section(agent, main.id, unread, interactive)
     if interactive:
         system += prompts.CONFIRM_RULE
+    if advisor:  # nur bei Claude gesetzt (chat.py) – sonst gibt es das Tool nicht
+        system += prompts.ADVISOR_RULE
     system += await mcp_context.for_agents(db, {agent.id})
     system += prompts.skills_section(await prompts.skills_for(db, agent.id), forced_skill)
     if memory_on:

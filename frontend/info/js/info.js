@@ -250,7 +250,8 @@ function viewTimeline(v) {
     segs = tl.segments; track = tr.points;
     // kurze Wege (quer über das Schulgelände) in Metern statt „0,1 km“
     const dist = (s) => (s.meter >= 1000 ? ` · ${String(s.km).replace(".", ",")} km` : s.meter >= 10 ? ` · ${Math.round(s.meter / 10) * 10} m` : "");
-    drawTrack(track);
+    // Fahrten, die schon auf die Straße gelegt sind (route), ersetzen dort die rohen Punkte
+    drawTrack(withRoutes(track, segs));
     S.zones.forEach((z) => layers.addLayer(zoneLayer(z, { fillOpacity: .06 })));
     if (!segs.length) { $("tl").innerHTML = `<div class="if-empty"><span class="ms">event_busy</span><div>Keine Daten an diesem Tag</div></div>`; return; }
     $("tl").innerHTML = segs.map((s, i) => {
@@ -260,7 +261,13 @@ function viewTimeline(v) {
       }
       const a = act(s.aktivitaet);
       return `<div class="if-seg trip" data-i="${i}" style="--c:${a.c}"><div class="tm">${hm(s.start)}</div><div class="rail"><div class="dot"><span class="ms">${a.ic}</span></div></div>
-        <div class="body"><b>${esc(a.t)}${dist(s)}</b><small>${s.von_ort && s.von_ort === s.nach_ort ? `in ${esc(s.von_ort)}` : `${esc(s.von_ort || "?")} → ${esc(s.nach_ort || "?")}`} · ${dur(s.minuten)}${s.open ? " · läuft" : ""}</small></div></div>`;
+        <div class="body"><b>${esc(a.t)}${dist(s)} · ${dur(s.minuten)}</b>${
+          s.von_ort && s.von_ort === s.nach_ort
+            ? `<small>in ${esc(s.von_ort)}${s.open ? " · läuft" : ""}</small>`
+            // Fahrten und Wege von A nach B: wann und wo los, wann und wo angekommen
+            : `<small class="if-leg"><span class="ms">trip_origin</span>${s.aktivitaet === "auto" || s.aktivitaet === "fahrrad" ? "losgefahren" : "los"} ${hm(s.start)} · ${esc(s.von_ort || "?")}</small>
+               <small class="if-leg"><span class="ms">${s.open ? "more_horiz" : "flag"}</span>${s.open ? "unterwegs seit " + dur(s.minuten) : `angekommen ${hm(s.end)} · ${esc(s.nach_ort || "?")}`}</small>`
+        }</div></div>`;
     }).join("");
     $("tl").querySelectorAll(".if-seg").forEach((el) => (el.onclick = () => {
       $("tl").querySelectorAll(".if-seg").forEach((x) => x.classList.toggle("sel", x === el));
@@ -268,14 +275,31 @@ function viewTimeline(v) {
       if (hi) { map.removeLayer(hi); hi = null; }
       if (s.kind === "stay") { map.setView([s.lat, s.lon], 16); hi = L.marker([s.lat, s.lon], { icon: pinIcon("location_on", "var(--accent)") }).addTo(map); }
       else {
-        const pts = track.filter((p) => p.t >= s.start && p.t <= s.end).map((p) => [p.lat, p.lon]);
-        if (s.from) pts.unshift(s.from); if (s.to) pts.push(s.to);
+        const pts = s.route ? s.route.slice() : track.filter((p) => p.t >= s.start && p.t <= s.end).map((p) => [p.lat, p.lon]);
+        if (!s.route) { if (s.from) pts.unshift(s.from); if (s.to) pts.push(s.to); }
         if (pts.length > 1) { hi = L.polyline(pts, { color: "#fff", weight: 6, opacity: .9 }).addTo(map); map.fitBounds(hi.getBounds(), { padding: [30, 30] }); }
       }
     }));
   };
   wireDay(v, load);
   load();
+}
+// Punkte einer Fahrt mit Straßen-Linie (route) durch die Linie ersetzen; Linienpunkte haben keine Zeit und kein Pünktchen
+function withRoutes(track, segs) {
+  const routed = segs.filter((s) => s.kind === "trip" && s.route?.length > 1);
+  if (!routed.length) return track;
+  const out = [];
+  let r = 0;
+  for (const p of track) {
+    while (r < routed.length && routed[r].end < p.t) r++;
+    const s = routed[r];
+    if (s && p.t > s.start && p.t < s.end) {
+      if (!s.done) { s.done = true; s.route.forEach(([lat, lon]) => out.push({ lat, lon, a: s.aktivitaet, line: true })); }
+      continue;
+    }
+    out.push(p);
+  }
+  return out;
 }
 function drawTrack(pts) {
   layers.clearLayers();
@@ -291,7 +315,8 @@ function drawTrack(pts) {
     run.push([p.lat, p.lon]);
   }
   flush();
-  pts.forEach((p, i) => { if (i % Math.max(1, Math.floor(pts.length / 300)) === 0) layers.addLayer(L.circleMarker([p.lat, p.lon], { radius: 2.5, color: act(p.a).c, weight: 1, fillOpacity: .9 }).bindTooltip(`${hm(p.t)}${p.a ? " · " + act(p.a).t : ""}${p.geschaetzt ? " (nach Tempo)" : ""}`)); });
+  const dots = pts.filter((p) => !p.line);
+  dots.forEach((p, i) => { if (i % Math.max(1, Math.floor(dots.length / 300)) === 0) layers.addLayer(L.circleMarker([p.lat, p.lon], { radius: 2.5, color: act(p.a).c, weight: 1, fillOpacity: .9 }).bindTooltip(`${hm(p.t)}${p.a ? " · " + act(p.a).t : ""}${p.geschaetzt ? " (nach Tempo)" : ""}`)); });
   const last = pts[pts.length - 1];
   layers.addLayer(L.marker([last.lat, last.lon], { icon: meIcon() }));
   map.fitBounds(L.latLngBounds(pts.map((p) => [p.lat, p.lon])), { padding: [30, 30], maxZoom: 16 });

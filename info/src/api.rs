@@ -540,6 +540,10 @@ async fn timeline(State(st): State<AppState>, User(_): User, Query(q): Query<Ran
             v["nach_ort"] = json!(to_name);
             v["from"] = json!(s.from);
             v["to"] = json!(s.to);
+            // auf die Straße gelegt (roads.rs) – fehlt das, zeigt die Oberfläche die Punkte wie bisher
+            if let Some(r) = (!s.open).then(|| st.store.route(&d.id, s.start, s.end)).flatten() {
+                v["route"] = json!(r);
+            }
         }
         out.push(v);
     }
@@ -554,7 +558,15 @@ async fn history(State(st): State<AppState>, User(_): User, Query(q): Query<Rang
     let zones = st.store.zones();
     let mut series = serde_json::Map::new();
     for k in &keys {
-        let rows = st.store.states(&d.id, k, from, to);
+        let mut rows = st.store.states(&d.id, k, from, to);
+        if k == "activity" {
+            // wie Zeitleiste und Karte; die Auslöser für Routinen bleiben bei den echten Meldungen des Handys
+            let pts: Vec<crate::timeline::Pt> = st.store.positions(&d.id, from - crate::db::HOUR, to, 0).into_iter().map(|x| x.0).collect();
+            rows = crate::timeline::clean_acts(&pts, &rows);
+            // wie vorher: nur der Stand direkt vor `from`, dann die Wechsel im Zeitraum
+            let skip = rows.iter().rposition(|(t, _)| *t < from).unwrap_or(0);
+            rows.drain(..skip);
+        }
         let vals: Vec<Value> = rows
             .iter()
             .map(|(t, v)| {
@@ -576,7 +588,9 @@ async fn track(State(st): State<AppState>, User(_): User, Query(q): Query<RangeQ
     let d = device_of(&st, &q.device)?;
     let (from, to) = range(&st, &q, DAY)?;
     let pts = st.store.positions(&d.id, from, to, q.limit.unwrap_or(5000).clamp(10, 20_000));
-    let acts = st.store.states(&d.id, "activity", from, to);
+    // dieselbe bereinigte Aktivität wie die Zeitleiste (kein „Auto“ im Zimmer, Fahrt endet beim Parken)
+    let plain: Vec<crate::timeline::Pt> = pts.iter().map(|x| x.0).collect();
+    let acts = crate::timeline::clean_acts(&plain, &st.store.states(&d.id, "activity", from, to));
     let mut ai = 0usize;
     let out: Vec<Value> = pts
         .iter()

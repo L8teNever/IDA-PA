@@ -11,6 +11,7 @@ mod geo;
 mod geocode;
 mod offline;
 mod push;
+mod roads;
 mod timeline;
 
 use std::io::{Read, Write};
@@ -42,6 +43,10 @@ async fn main() {
 
     std::fs::create_dir_all(&cfg.data_dir).expect("Datenordner");
     let store = db::Store::open(&cfg.data_dir.join("info.db")).expect("info.db öffnen");
+    let gone = store.recompute_if_changed(db::now_ms(), cfg.keep_exact_days);
+    if gone > 0 {
+        tracing::info!("Zeitleiste: Berechnung geändert, {gone} gespeicherte Abschnitte werden neu gerechnet");
+    }
     let port = cfg.port;
     if cfg.ida_token.is_empty() && (cfg.access_team.is_empty() || cfg.access_aud.is_empty()) && !cfg.allow_open {
         tracing::warn!("Nicht abgesichert: INFO_IDA_TOKEN bzw. INFO_ACCESS_TEAM + INFO_ACCESS_AUD fehlen – Oberfläche und API bleiben zu (503).");
@@ -70,6 +75,7 @@ async fn main() {
         });
     }
     tokio::spawn(geocode::worker(st.clone()));
+    tokio::spawn(roads::worker(st.clone()));
     tokio::spawn(offline::autostart(st.clone()));
 
     let app = api::router(st);

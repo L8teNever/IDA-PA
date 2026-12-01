@@ -7,6 +7,8 @@
 use crate::geo::{self, Zone};
 use serde::Serialize;
 
+/// Erhöhen, wenn sich die Berechnung ändert – dann rechnet der Dienst beim Start die letzten Wochen neu.
+pub const VERSION: u32 = 2;
 pub const STAY_RADIUS: f64 = 120.0;
 pub const MIN_STAY_MS: i64 = 5 * 60_000;
 pub const MIN_STAY_ZONE_MS: i64 = 2 * 60_000;
@@ -128,6 +130,122 @@ fn inner_moves(acts: &[(i64, String)], start: i64, end: i64, open: bool) -> Vec<
     runs
 }
 
+/// Fahrt ohne echte Ortsänderung (weiter als das) zählt nicht – Android meldet im Zimmer manchmal „Auto“.
+pub const VEHICLE_MIN_MOVE_M: f64 = 300.0;
+/// Steht das Handy während einer Fahrt so lange ohne neuen Punkt an derselben Stelle, ist das Auto geparkt:
+/// angekommen beim letzten Punkt, an dem es sich noch bewegt hat (Android sagt oft noch 10 Min „Auto“).
+pub const PARKED_MS: i64 = 3 * 60_000;
+/// Ab diesem Tempo zwischen Punkten gilt „Auto“, auch wenn Android nichts gemerkt hat.
+pub const DRIVE_KMH: f64 = 25.0;
+
+/// Aktivität zum Zeitpunkt t (letzter Wechsel davor).
+fn act_at(acts: &[(i64, String)], t: i64) -> String {
+    acts.iter().rev().find(|(x, _)| *x <= t).map(|(_, a)| a.clone()).unwrap_or_else(|| "unbekannt".into())
+}
+
+/// Setzt in [s, e) die Aktivität `val`; ab e gilt wieder, was vorher galt.
+fn set_act(acts: &[(i64, String)], s: i64, e: i64, val: &str) -> Vec<(i64, String)> {
+    let after = act_at(acts, e);
+    let mut out: Vec<(i64, String)> = acts.iter().filter(|(t, _)| *t < s).cloned().collect();
+    out.push((s, val.to_string()));
+    if e < i64::MAX {
+        out.push((e, after));
+        out.extend(acts.iter().filter(|(t, _)| *t > e).cloned());
+    }
+    // gleiche Werte hintereinander zusammenfassen
+    out.dedup_by(|b, a| a.1 == b.1);
+    out
+}
+
+/// Fahrten (Auto/Fahrrad) am Stück: (Beginn, Ende) – Ende = nächster Wechsel zu etwas anderem.
+fn vehicle_runs(acts: &[(i64, String)]) -> Vec<(i64, i64)> {
+    let mut runs: Vec<(i64, i64)> = vec![];
+    for (i, (t, a)) in acts.iter().enumerate() {
+        if !is_vehicle(a) {
+            continue;
+        }
+        let next = acts.get(i + 1).map(|x| x.0).unwrap_or(i64::MAX);
+        match runs.last_mut() {
+            Some(r) if r.1 == *t => r.1 = next,
+            _ => runs.push((*t, next)),
+        }
+    }
+    runs
+}
+
+/// Bewegt zwischen zwei Punkten – weiter als die Ungenauigkeit beider.
+fn moved(a: &Pt, b: &Pt, min: f64) -> bool {
+    let noise = (a.acc.unwrap_or(30.0).min(250.0) + b.acc.unwrap_or(30.0).min(250.0)).max(min);
+    geo::distance(a.lat, a.lon, b.lat, b.lon) > noise
+}
+
+/// Aktivität mit den Punkten abgleichen – Android allein liegt bei Fahrten oft daneben:
+/// 1) „Auto“ ohne Ortsänderung (im Zimmer) → ruhig.
+/// 2) Fahrt endet, wenn das Handy danach länger an derselben Stelle steht (geparkt), nicht erst beim nächsten Wechsel.
+/// 3) Mehrere Punkte hintereinander mit Auto-Tempo → Auto, auch wenn Android „ruhig“ oder nichts gemeldet hat.
+/// Ergebnis ist normiert und sortiert; Auslöser für Routinen bleiben bei den echten Meldungen.
+pub fn clean_acts(pts: &[Pt], acts: &[(i64, String)]) -> Vec<(i64, String)> {
+    let mut acts: Vec<(i64, String)> = acts.iter().map(|(t, a)| (*t, norm_activity(a))).collect();
+    acts.sort_by_key(|x| x.0);
+    // 3) Tempo: Paare schneller als DRIVE_KMH, mindestens zwei hintereinander
+    let fast = |i: usize| -> bool {
+        let (a, b) = (&pts[i], &pts[i + 1]);
+        let secs = (b.t - a.t) as f64 / 1000.0;
+        secs > 0.0 && secs <= 600.0 && moved(a, b, 100.0) && geo::distance(a.lat, a.lon, b.lat, b.lon) / secs * 3.6 > DRIVE_KMH
+    };
+    let mut i = 0;
+    while i + 1 < pts.len() {
+        if !fast(i) {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j + 1 < pts.len() && fast(j) {
+            j += 1;
+        }
+        // Paare i..j-1 sind schnell, also Punkte i..=j
+        if j - i >= 2 {
+            let (s, e) = (pts[i].t, pts[j].t);
+            if share(&acts, s, e, is_vehicle) < 0.5 {
+                acts = set_act(&acts, s, e, "auto");
+            }
+        }
+        i = j;
+    }
+    // 1) + 2) je Fahrt
+    for (s, e) in vehicle_runs(&acts) {
+        let anchor = pts.iter().rev().find(|p| p.t <= s);
+        let inside: Vec<&Pt> = pts.iter().filter(|p| p.t > s && p.t < e).collect();
+        // für „gar nicht bewegt“ zählt auch der Punkt direkt nach der Fahrt (oft kommt beim Wechsel genau einer)
+        let after = pts.iter().find(|p| p.t >= e && e != i64::MAX && p.t - e <= PARKED_MS);
+        let check: Vec<&Pt> = inside.iter().copied().chain(after).collect();
+        if let (Some(base), false) = (anchor.or(check.first().copied()), check.is_empty()) {
+            let far = check.iter().map(|p| geo::distance(base.lat, base.lon, p.lat, p.lon)).fold(0.0, f64::max);
+            if far < VEHICLE_MIN_MOVE_M {
+                acts = set_act(&acts, s, e, "still");
+                continue;
+            }
+        }
+        let Some(&last) = inside.last() else { continue };
+        // letzter Punkt, an dem sich noch etwas bewegt hat
+        let mut seq: Vec<&Pt> = anchor.into_iter().collect();
+        seq.extend(inside.iter().copied());
+        let k = (1..seq.len()).rev().find(|&k| moved(seq[k - 1], seq[k], 50.0)).unwrap_or(0);
+        let stop = seq[k].t;
+        let tail_end = if e == i64::MAX { last.t } else { e };
+        // auch der erste Punkt nach der Fahrt muss noch in der Nähe sein – sonst fehlen nur Punkte und es ging weiter
+        let still_after = seq[k..].iter().copied().chain(after).all(|p| geo::distance(seq[k].lat, seq[k].lon, p.lat, p.lon) <= 150.0);
+        if stop > s && tail_end - stop >= PARKED_MS && still_after {
+            acts = set_act(&acts, stop, e, "still");
+        }
+    }
+    acts
+}
+
+fn in_vehicle(acts: &[(i64, String)], t: i64) -> bool {
+    is_vehicle(&act_at(acts, t))
+}
+
 fn zone_of(zones: &[Zone], p: &Pt) -> Option<String> {
     geo::zones_at(zones, p.lat, p.lon, &[], 0.0).first().map(|z| z.id.clone())
 }
@@ -151,13 +269,17 @@ pub fn compute(pts: &[Pt], acts: &[(i64, String)], zones: &[Zone], now: i64) -> 
     if pts.is_empty() {
         return vec![];
     }
-    let acts: Vec<(i64, String)> = acts.iter().map(|(t, a)| (*t, norm_activity(a))).collect();
+    let acts = clean_acts(pts, acts);
     let acts = &acts[..];
     // 1) Punkte zu Häufchen zusammenfassen: gleicher Bereich oder nah an der Mitte
     let mut clusters: Vec<Cluster> = vec![];
     for (i, p) in pts.iter().enumerate() {
         let z = zone_of(zones, p);
-        if let Some(c) = clusters.last_mut() {
+        // Punkte während einer Fahrt hängen nicht am Ort davor – sonst endet der Aufenthalt erst beim ersten Punkt
+        // außerhalb und „losgefahren“ steht Minuten zu spät da
+        // (der Punkt genau beim Losfahren gehört noch zum Ort)
+        let driving = in_vehicle(acts, p.t - 1);
+        if let Some(c) = clusters.last_mut().filter(|c| driving == in_vehicle(acts, pts[c.last].t - 1)) {
             let (clat, clon) = (c.lat / c.n, c.lon / c.n);
             let near = geo::distance(clat, clon, p.lat, p.lon) <= STAY_RADIUS.max(p.acc.unwrap_or(0.0).min(250.0));
             let same_zone = z.is_some() && z == c.zone;
@@ -438,6 +560,35 @@ mod tests {
         // eine Minute „Gehen“ im Klassenzimmer teilt nichts
         let acts = vec![act(0, "still"), act(10, "walking"), act(11, "still")];
         assert_eq!(compute(&pts, &acts, &z, 40 * MIN).len(), 1);
+    }
+
+    /// Echte Daten vom 30.11. ab 13:00 (Sekunden): Schule/Internat, nachmittags Auto nach Schorndorf (geparkt, zu Fuß
+    /// weiter), abends zurück. Android meldete zweimal „Auto“ im Internat ohne Bewegung und nach dem Parken noch 10 Min „Auto“.
+    #[test]
+    fn real_day_2026_11_30() {
+        let d: serde_json::Value = serde_json::from_str(include_str!("../testdata/2026-11-30.json")).unwrap();
+        let t = |s: i64| 13 * 60 * MIN + s * 1000;
+        let pts: Vec<Pt> = d["PTS"].as_array().unwrap().iter().map(|x| Pt { t: t(x[0].as_i64().unwrap()), lat: x[1].as_f64().unwrap(), lon: x[2].as_f64().unwrap(), acc: x[3].as_f64() }).collect();
+        let acts: Vec<(i64, String)> = d["ACTS"].as_array().unwrap().iter().map(|x| (t(x[0].as_i64().unwrap()), x[1].as_str().unwrap().to_string())).collect();
+        let zones = vec![zone("internat", 48.8679197, 9.3867286, 20.0), zone("schule", 48.86907971107309, 9.385330092573168, 110.0)];
+        let hm = |ms: i64| format!("{:02}:{:02}", ms / (60 * MIN), ms / MIN % 60);
+        let segs = compute(&pts, &acts, &zones, t(24600));
+        let desc: Vec<String> = segs.iter().map(|s| format!("{} {}-{} {} {:?} {:?} {}m", s.kind, hm(s.start), hm(s.end), s.zone_id.clone().unwrap_or_default(), s.activity, s.to, s.distance_m)).collect();
+        let txt = desc.join("\n");
+        let autos: Vec<&Segment> = segs.iter().filter(|s| s.activity.as_deref() == Some("auto")).collect();
+        // nur die zwei echten Fahrten – keine „Auto“-Wege ohne Strecke im Internat
+        assert_eq!(autos.len(), 2, "{txt}");
+        assert!(autos.iter().all(|s| s.distance_m > 15_000.0), "{txt}");
+        // hin: losgefahren 16:58 an der Schule, angekommen 17:47 in Schorndorf (geparkt), nicht erst 18:11
+        assert!(["16:57", "16:58"].contains(&hm(autos[0].start).as_str()), "{txt}");
+        assert_eq!(hm(autos[0].end), "17:46", "{txt}");
+        // zurück: 19:16 → 19:35/36 an der Schule
+        assert!(["19:15", "19:16"].contains(&hm(autos[1].start).as_str()), "{txt}");
+        assert!(["19:35", "19:36", "19:37", "19:38"].contains(&hm(autos[1].end).as_str()), "{txt}");
+        // in Schorndorf gibt es eigene Wege zu Fuß
+        assert!(segs.iter().any(|s| s.activity.as_deref() == Some("gehen") && s.start > autos[0].end && s.end < autos[1].start), "{txt}");
+        // Internat 15:29–16:50 ist ein einziger Aufenthalt (die Fehl-Meldung „Auto“ um 15:38 teilt ihn nicht)
+        assert!(segs.iter().any(|s| s.kind == "stay" && hm(s.start).as_str() <= "15:40" && hm(s.end).as_str() >= "16:50"), "{txt}");
     }
 
     #[test]

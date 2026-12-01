@@ -15,6 +15,16 @@ CONFIRM_RULE = (
     "(\"Willst du nicht noch drueberschauen?\"); bestaetigt er, mach es sofort.\n")
 
 
+# Nur wenn im Chat/Thread ein Advisor gewählt ist (Modell-Menü): ein stärkeres Modell, das den ganzen Verlauf sieht.
+ADVISOR_RULE = (
+    "Advisor: In diesem Gespraech hast du das Tool advisor (ein staerkeres Modell, es sieht den ganzen Verlauf, keine Parameter). "
+    "Nutze es aktiv: bevor du dich bei groesseren Aufgaben auf einen Weg festlegst (nach dem Umsehen, vor dem Schreiben/Aendern), "
+    "wenn du unsicher bist, eine Frage nicht sicher beantworten kannst oder zwischen Moeglichkeiten waehlen musst, wenn du feststeckst "
+    "(Fehler wiederholen sich, nichts klappt) und bevor du eine laengere Aufgabe als fertig meldest. Frag lieber den Advisor als zu raten "
+    "oder den Nutzer mit Rueckfragen zu bremsen, die der Advisor klaeren kann. Nimm seinen Rat ernst; widersprechen ihm deine eigenen "
+    "Ergebnisse, frag ihn noch einmal mit beidem. Bei kurzen, eindeutigen Antworten brauchst du ihn nicht.\n")
+
+
 async def labels(db: AsyncSession) -> dict[str, str]:
     """id -> display name for every agent plus the pseudo ids used in messages and memory."""
     rows = (await db.execute(select(Agent.id, Agent.name))).all()

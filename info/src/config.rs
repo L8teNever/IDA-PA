@@ -28,6 +28,8 @@ pub struct Config {
     pub map_region: String,
     pub pmtiles_bin: String,
     pub ida_webhook_url: String,
+    /// freier OSRM-Dienst, um Fahrten auf die Straße zu legen (anonym, siehe roads.rs); leer = aus
+    pub routing_url: String,
     /// Daten jünger als das gelten als frisch (kein Wecken nötig)
     pub fresh_sec: i64,
     /// „genau“ (GPS) höchstens so oft
@@ -64,6 +66,7 @@ impl Config {
             map_region: std::env::var("MAP_REGION").unwrap_or_else(|_| "bw".into()).trim().to_string(),
             pmtiles_bin: env("PMTILES_BIN", "/app/pmtiles"),
             ida_webhook_url: std::env::var("IDA_WEBHOOK_URL").unwrap_or_else(|_| "http://app:8000/api/v1/ext/info".into()).trim().to_string(),
+            routing_url: std::env::var("ROUTING_URL").unwrap_or_else(|_| "https://routing.openstreetmap.de".into()).trim().trim_end_matches('/').to_string(),
             fresh_sec: num("FRESH_SEC", 120),
             precise_every_sec: num("PRECISE_EVERY_SEC", 600),
             request_wait_sec: num("REQUEST_WAIT_SEC", 30),
@@ -91,6 +94,7 @@ impl Config {
             map_region: String::new(),
             pmtiles_bin: "pmtiles".into(),
             ida_webhook_url: String::new(),
+            routing_url: String::new(),
             fresh_sec: 120,
             precise_every_sec: 600,
             request_wait_sec: 1,

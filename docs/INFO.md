@@ -18,7 +18,7 @@ Handy-App        ──HTTPS + Geräteschlüssel──► info.kulbarts.com/api/
 | Frage | Entscheidung |
 | --- | --- |
 | Google Play Services | **ja** – Zonen (Geofencing), Aktivitätserkennung und Ortung kommen von Android selbst. Der größte Hebel beim Akku. |
-| Karte und Ortsnamen | **komplett lokal.** Karte: eine PMTiles-Datei (OpenStreetMap-Vektordaten von Protomaps) in `/data/map/`, vom Dienst selbst ausgeliefert und im Browser mit `protomaps-leaflet` gezeichnet. Ortsnamen: GeoNames-Tabelle (Orte, Stadtteile, Gebäude) in `info.db`. Beides wird **einmal** geladen (Website → Geräte → Offline-Daten, oder automatisch beim ersten Start), danach fragt Info keinen fremden Dienst mehr. |
+| Karte und Ortsnamen | **komplett lokal.** Karte: eine PMTiles-Datei (OpenStreetMap-Vektordaten von Protomaps) in `/data/map/`, vom Dienst selbst ausgeliefert und im Browser mit `protomaps-leaflet` gezeichnet. Ortsnamen: GeoNames-Tabelle (Orte, Stadtteile, Gebäude) in `info.db`. Beides wird **einmal** geladen (Website → Geräte → Offline-Daten, oder automatisch beim ersten Start), danach fragt Info keinen fremden Dienst mehr – **Ausnahme:** Fahrten auf die Straße legen (FOSSGIS, abschaltbar, siehe Zeitleiste). |
 | Aufbewahrung | Positionen **30 Tage genau**, danach höchstens eine pro 5 Minuten. Zeitleiste und Zustandswechsel bleiben dauerhaft. |
 | Verschlüsselung | **TLS + Geräteschlüssel** (nicht Ende-zu-Ende: der Server muss die Daten lesen, um Zeitleiste und Auslöser zu berechnen). Der Schlüssel liegt auf dem Server nur als SHA-256. |
 
@@ -39,6 +39,7 @@ Handy-App        ──HTTPS + Geräteschlüssel──► info.kulbarts.com/api/
 | `positions` | Position, Genauigkeit, Geschwindigkeit, Quelle – je Gerät und Zeitpunkt (WITHOUT ROWID) |
 | `states` | **nur Wechsel**: Aktivität, Bereich, Laden, Bildschirm, WLAN, Bluetooth, Akku (in 1-%-Schritten) |
 | `segments` | fertige Zeitleiste: **Aufenthalt** (Ort/Bereich, von–bis) und **Weg** (Aktivität, von → nach, km) |
+| `routes` | Fahrten auf der Straße (Linie je Gerät + Start + Ende, leer = ging nicht) |
 | `zones` | Bereiche: Kreis (Mitte + Radius) oder Fläche (Punkte), Name, Farbe, Symbol |
 | `requests` | Protokoll: wer wann was abgefragt hat, Stufe, Ergebnis |
 | `places` | Ortsnamen aus GeoNames (Orte, Stadtteile, Gebäude), Suche über ein Raster von ~2 km |
@@ -51,6 +52,29 @@ Die Zeitleiste wird laufend aus Positionen und Aktivität berechnet; abgeschloss
 Wege innerhalb eines Ortes: Meldet das Handy mitten in einem Aufenthalt mindestens 2 Minuten Bewegung (z. B. quer über das
 Schulgelände), wird der Aufenthalt dort geteilt: „Schule – zu Fuß in Schule – Schule“. Das gilt auch, wenn alle Punkte im
 Bereich liegen. Kürzere Bewegung (eine Minute im Klassenzimmer) teilt nichts. Wege unter 1 km stehen in Metern da.
+
+Fahrten erkennt die Zeitleiste nicht nur an Androids Aktivität, sondern gleicht sie mit den Punkten ab (`timeline::clean_acts`):
+
+* **„Auto“ ohne Ortsänderung** (weniger als 300 m, z. B. im Zimmer) zählt nicht – kein „Auto 0 km“ mehr, der Aufenthalt bleibt ganz.
+* **Angekommen = geparkt:** steht das Handy während einer Fahrt mind. 3 Minuten an derselben Stelle, endet die Fahrt beim
+  letzten Punkt mit Bewegung (Android meldet oft noch 10 Minuten „Auto“). Der Fußweg danach ist ein eigener Weg.
+* **Losgefahren:** Punkte während einer Fahrt hängen nicht mehr am Ort davor, die Abfahrt steht also nicht Minuten zu spät da.
+* **Tempo:** mindestens drei Punkte hintereinander mit über 25 km/h gelten als Auto, auch wenn Android nichts gemerkt hat.
+* Karte (`/track`) und Verlauf (`/history`) zeigen dieselbe bereinigte Aktivität; Auslöser für Routinen bleiben bei den echten Meldungen.
+* Ändert sich die Berechnung, wird `timeline::VERSION` erhöht: beim Start rechnet der Dienst dann die gespeicherte Zeitleiste
+  im genauen Zeitraum (`INFO_KEEP_EXACT_DAYS`) neu.
+
+In der Zeitleiste stehen Wege von A nach B als „losgefahren 16:58 · Schule“ und „angekommen 17:46 · Schorndorf“.
+
+**Fahrten auf der Straße** (`roads.rs`): Fertige Auto- und Fahrradfahrten ab 1,5 km legt der Dienst im Hintergrund über einen
+freien OSRM-Dienst auf die Straße (Standard: FOSSGIS e. V., `routing.openstreetmap.de`, ohne Konto/Schlüssel; `INFO_ROUTING_URL`,
+leer = aus). Das Ergebnis steht in der Tabelle `routes` und bleibt auch nach dem Ausdünnen der Positionen.
+**Was FOSSGIS sieht:** nackte Koordinaten aus der Mitte der Fahrt und die IP des Servers – keine Uhrzeiten, kein Gerät, kein Name,
+kein Konto (User-Agent nur „IDA-Info“). Die ersten und letzten 500 m und alles bis 300 m um einen Bereich (Zuhause, Schule …)
+gehen nie raus. Die Stücke (max. 10 Punkte) kommen nacheinander von derselben IP, ließen sich also zur Strecke zusammensetzen –
+nur ohne Start und Ziel. **Fallback:** passt ein Stück nicht (unplausible Länge, „NoMatch“), bleibt es, wie es ist; ist der
+Dienst nicht erreichbar, wird nichts gespeichert und die Zeitleiste zeigt die Punkte wie bisher – neuer Versuch nach einem Tag.
+Nutzungsregeln von FOSSGIS: max. 1 Anfrage pro Sekunde, keine Massennutzung – Info schickt höchstens eine alle 3 s, nur im Hintergrund.
 
 ## Website `info.kulbarts.com`
 
@@ -193,4 +217,5 @@ sonst `ANDROID_PACKAGE` + `.info`. Signiert mit demselben Schlüssel wie IDA Cha
 | `INFO_KEEP_DAYS` | 0 | danach ganz löschen (0 = nie) |
 | `INFO_MAP_REGION` | `bw` | Offline-Karte beim ersten Start: `bw` (~1 GB, volle Details), `de` (~3,5 GB, bis Zoom 14), `de15` (~7,4 GB); leer = nur von Hand |
 | `INFO_GEONAMES_URL` | `…/export/dump/DE.zip` | Ortsnamen (einmal geladen); leer = keine |
+| `INFO_ROUTING_URL` | `https://routing.openstreetmap.de` | Fahrten auf die Straße legen (anonym, s. o.); leer = aus |
 | `IDA_WEBHOOK_URL` | `http://app:8000/api/v1/ext/info` | Wechsel an IDA; leer = aus |

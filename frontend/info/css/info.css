@@ -124,6 +124,8 @@
 .if-seg .body { padding: 10px 0 14px; min-width: 0; }
 .if-seg .body b { font-weight: 500; font-size: 15px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .if-seg .body small { color: var(--muted); font-size: 12.5px; }
+.if-seg .body small.if-leg { display: flex; align-items: center; gap: 6px; margin-top: 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.if-seg .body small.if-leg .ms { font-size: 14px; flex: none; }
 
 /* Verlauf (wie Home Assistant) */
 .if-hist { display: flex; flex-direction: column; gap: 14px; }

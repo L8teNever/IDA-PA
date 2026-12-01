@@ -582,6 +582,10 @@ def test_chat_advisor_reaches_claude(client):
     assert msg["meta"]["advisor"] == "claude-opus-5-5" and len(msg["meta"]["models"]) == 2
     ev = chat(client, text="Hallo")  # without one: no advisor
     assert not any("tool" in e for e in ev)
+    # the system prompt tells the model to use the advisor – only when one is on
+    sys_on = "".join(e.get("text", "") for e in chat(client, text="SHOWSYS", advisor="claude-opus-5-5"))
+    sys_off = "".join(e.get("text", "") for e in chat(client, text="SHOWSYS"))
+    assert "Advisor:" in sys_on and "Advisor:" not in sys_off
     assert client.post(f"{API}/chat", json={"text": "x", "advisor": "opus; rm -rf /"}).status_code == 422
     for c in client.get(f"{API}/chats").json():
         client.delete(f"{API}/chats/{c['id']}")
