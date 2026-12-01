@@ -48,9 +48,16 @@ def account_env(account: Account, code: bool = False) -> dict[str, str]:
     env.pop("SANDBOX_SECRET", None)  # die KI darf mehr RAM nur über die Bestätigung des Nutzers bekommen
     if not code:  # code threads work in a real repo: there git instructions help
         env["CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"] = "1"
+    if code and 0 < get_settings().code_compact_pct < 100:  # Kontext früh zusammenfassen: spart Tokens, weniger Ballast
+        env["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = str(get_settings().code_compact_pct)
     if account.oauth_token:
         env["CLAUDE_CODE_OAUTH_TOKEN"] = account.oauth_token
     return env
+
+
+def context_window(model: str) -> int:
+    """Context size of a model when the CLI does not tell (1M variants carry [1m] in the id)."""
+    return 1_000_000 if "[1m]" in model.lower() else 200_000
 
 
 def norm(name: str) -> str:
@@ -128,7 +135,8 @@ def _command(args: list[str]) -> list[str]:
 async def stream(spec: RunSpec) -> AsyncIterator[dict]:
     """Yields normalised events:
     {"type":"text","text"}, {"type":"tool","id","server","name","input"},
-    {"type":"tool_result","id","error","content"}, {"type":"done","ok","result","session_id","models"?}.
+    {"type":"tool_result","id","error","content"}, {"type":"done","ok","result","session_id","models"?,"window"?}.
+    {"type":"context","used","window"}: how full the context is; {"type":"compact","trigger","pre_tokens"}: Claude summarised it.
     The advisor shows up as tool "advisor" (its advice is encrypted – only that it was asked), subagents as
     tool "Agent"/"Task" with subagent_type and model in the input; "models" lists every model the run used.
     Antigravity accounts run through the agy CLI (services/antigravity.py) with the same events.
@@ -202,7 +210,15 @@ def _events(ev: dict, spec: RunSpec) -> list[dict]:
         d = (ev.get("event") or {}).get("delta") or {}
         if d.get("type") == "text_delta":
             out.append({"type": "text", "text": d.get("text", "")})
+    elif t == "system" and ev.get("subtype") == "compact_boundary":
+        m = ev.get("compact_metadata") or {}
+        out.append({"type": "compact", "trigger": m.get("trigger") or "auto", "pre_tokens": m.get("pre_tokens")})
     elif t in ("assistant", "user"):
+        u = (ev.get("message") or {}).get("usage") if t == "assistant" and not ev.get("parent_tool_use_id") else None
+        if u:  # how full the context is now (the last call of the main agent; subagents have their own)
+            used = sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"))
+            if used:
+                out.append({"type": "context", "used": used, "window": context_window(spec.model)})
         for b in (ev.get("message") or {}).get("content") or []:
             if b.get("type") == "tool_use":
                 m = re.match(r"^mcp__(.+?)__(.+)$", b.get("name", ""))
@@ -221,8 +237,12 @@ def _events(ev: dict, spec: RunSpec) -> list[dict]:
                 text = "\n".join(x.get("text", "") for x in c) if isinstance(c, list) else str(c or "")
                 out.append({"type": "tool_result", "id": b.get("tool_use_id"), "error": bool(b.get("is_error")), "content": text[:4000]})
     elif t == "result":
+        mu = ev.get("modelUsage") or {}
+        own = mu.get(spec.model) or next((v for k, v in mu.items() if k.startswith(spec.model)), None) or {}
+        windows = [int(v.get("contextWindow") or 0) for v in mu.values() if isinstance(v, dict)]
+        window = int(own.get("contextWindow") or 0) or max(windows, default=0)
         out.append({"type": "done", "ok": not ev.get("is_error"), "result": str(ev.get("result") or ""), "session_id": ev.get("session_id"),
-                    "models": [m for m in (ev.get("modelUsage") or {})]})
+                    "models": [m for m in mu], **({"window": window} if window else {})})
     return out
 
 

@@ -10,7 +10,8 @@ Events (NDJSON lines to the browser):
   {"tool": {id, server, name, input}} / {"tool_result": {id, error, content}}
   {"sys": "…"}     info line (e.g. switched account because of the limit)
   {"approval": {id, tool, input}} / {"approval_done": {id, decision}}   code threads: a request waits for the user
-  {"done": {"ok", "error"?, "message_id"}}
+  {"context": {used, window}}  how full Claude's context is (code threads show it); {"compact": {pre_tokens, trigger}} it was summarised
+  {"done": {"ok", "error"?, "message_id", "ctx"?}}
 
 Code threads (kind="code") are chats of a code project: the main agent works in the project folder with real
 tools (services/code), with the same memory and internal tools as every chat.
@@ -384,6 +385,8 @@ async def _answer(state: dict, order: list[Account], text: str, skill_id: str | 
     tools: dict[str, dict] = {}
     result: dict = {"ok": False, "result": "Keine Antwort"}
     used: Account | None = None
+    ctx: dict | None = None  # context fill of the last call: {"used", "window"}
+    compacted: list[dict] = []  # Claude summarised its context during this answer
     route = state.get("route")
     if route:  # shown under the answer right away
         yield {"route": route}
@@ -423,8 +426,17 @@ async def _answer(state: dict, order: list[Account], text: str, skill_id: str | 
                     if ev["id"] in tools:
                         tools[ev["id"]].update(out=ev["content"][:2000], error=ev["error"])
                     yield {"tool_result": {"id": ev["id"], "error": ev["error"], "content": ev["content"][:2000]}}
+                elif t == "context":
+                    ctx = {"used": ev["used"], "window": (ctx or {}).get("window") or ev["window"],
+                           **({"at": get_settings().code_compact_pct} if state.get("code") and getattr(acc, "provider", "claude") == "claude" else {})}
+                    yield {"context": ctx}
+                elif t == "compact":
+                    compacted.append({"pre_tokens": ev.get("pre_tokens"), "trigger": ev.get("trigger")})
+                    yield {"compact": compacted[-1]}
                 elif t == "done":
                     result = ev
+                    if ctx and ev.get("window"):
+                        ctx["window"] = ev["window"]
         finally:
             identity.revoke(p.token)
         if stopped.is_set():
@@ -440,7 +452,8 @@ async def _answer(state: dict, order: list[Account], text: str, skill_id: str | 
     async with session_scope() as db:
         chat = await db.get(Chat, state["chat_id"])
         meta = {"model": state["model"], "account": used.name if used else None, "ms": ms, **({"route": route} if route else {}),
-                **({"advisor": advisor} if advisor else {}), **({"models": result["models"]} if result.get("models") else {})}
+                **({"advisor": advisor} if advisor else {}), **({"models": result["models"]} if result.get("models") else {}),
+                **({"ctx": ctx} if ctx else {}), **({"compacted": compacted} if compacted else {})}
         if result.get("stopped"):
             meta["stopped"] = True
             chat.session_id = None  # the cut-off turn is not in Claude's session – the next message carries the history
@@ -456,4 +469,4 @@ async def _answer(state: dict, order: list[Account], text: str, skill_id: str | 
         await db.flush()
         mid = msg.id
     yield {"done": {"ok": result["ok"], "message_id": mid, "ms": ms, "model": state["model"], "account": used.name if used else None,
-                    **({"models": result["models"]} if result.get("models") else {}), **({"advisor": advisor} if advisor else {}), **({"stopped": True} if result.get("stopped") else {} if result["ok"] else {"error": result["result"][:800]})}}
+                    **({"models": result["models"]} if result.get("models") else {}), **({"ctx": ctx} if ctx else {}), **({"advisor": advisor} if advisor else {}), **({"stopped": True} if result.get("stopped") else {} if result["ok"] else {"error": result["result"][:800]})}}

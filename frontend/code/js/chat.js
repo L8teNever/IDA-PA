@@ -49,6 +49,7 @@ export function mountNew(project, mode = "ask") {
   box().innerHTML = `<div class="code-intro"><span class="ms">terminal</span><b>Neuer Thread in ${esc(project.name)}</b>
     <small>${esc(a?.name || "Ida")} arbeitet direkt im Projekt – liest Code, ändert Dateien, führt Befehle aus. Was soll gemacht werden?</small></div>`;
   fire("code:model", { model: null, account: null });
+  fire("code:context", null);
   fire("code:mounted");
 }
 
@@ -63,9 +64,12 @@ export async function mountThread(project, id) {
   b.innerHTML = `<div class="chat-day">${esc(c.title)} · ${fmtDateTime(c.created_at)}</div>`;
   for (const m of c.messages) {
     if (m.role === "user") addUser(m.text, m.meta?.files, m.id, !!m.meta?.cp);
-    else if (m.role === "assistant") renderBot(addBot(), m.parts, m.text, { ...m.meta, id: m.id });
-    else addSys(m.text);
+    else if (m.role === "assistant") {
+      for (const c of m.meta?.compacted || []) addSys(compactText(c), "compress");
+      renderBot(addBot(), m.parts, m.text, { ...m.meta, id: m.id });
+    } else addSys(m.text);
   }
+  fire("code:context", c.messages.findLast((m) => m.meta?.ctx)?.meta.ctx || null);
   scroll(true);
   ctx.lastId = c.messages.at(-1)?.id || null;
   if (c.running) follow((onEvent, signal) => followChat(c.id, onEvent, signal), c.running_since);
@@ -126,6 +130,9 @@ function addBot() {
   r.appendChild(m);
   return m;
 }
+
+const kTok = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n ?? "?"));
+const compactText = (c) => `Kontext zusammengefasst${c?.pre_tokens ? ` (war ${kTok(c.pre_tokens)} Tokens)` : ""}${c?.trigger === "manual" ? "" : " – automatisch"}`;
 
 export function addSys(text, icon = "info") {
   const d = document.createElement("div");
@@ -387,11 +394,17 @@ async function follow(start, since = null) {
       meta.route = ev.route;
     } else if (ev.sys) {
       addSys(ev.sys, "swap_horiz");
+    } else if (ev.context) {
+      fire("code:context", ev.context);
+      return;
+    } else if (ev.compact) {
+      addSys(compactText(ev.compact), "compress");
     } else if (ev.done) {
       ok = ev.done.ok;
       if (ev.done.message_id) meta.id = ctx.lastId = ev.done.message_id;
       if (ev.done.ms != null) meta.ms = ev.done.ms;
       if (ev.done.models) meta.models = ev.done.models;
+      if (ev.done.ctx) fire("code:context", ev.done.ctx);
       if (ev.done.advisor) meta.advisor = ev.done.advisor;
       if (ev.done.stopped) meta.stopped = true;
       else if (!ok) meta.error = ev.done.error;

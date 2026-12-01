@@ -55,6 +55,7 @@ export function composerHtml(placeholder) {
       <input type="file" id="photoInput" accept="image/*" multiple hidden>
       <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden>
       <button type="button" class="model-chip" id="modelBtn" aria-haspopup="menu"><span class="ms" id="modelIcon">psychology</span><span id="modelName">Modell</span><span id="limNow" class="lim-now"></span><span class="ms dd-chev">expand_more</span></button>
+      <span id="ctxNow" class="lim-now ctx-now"></span>
       <span class="comp-space"></span>
       <button class="send" id="send" type="submit" disabled aria-label="Senden"><span class="ms">arrow_upward</span></button>
     </div>
@@ -335,6 +336,18 @@ export function bindComposer() {
 
 document.addEventListener("code:busy", updateSend);
 document.addEventListener("code:done", updateSend);
+
+// Kontext-Anzeige: wie voll Claudes Kontext im Thread ist (ab „at“ % fasst Claude ihn selbst zusammen)
+const kTok = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+document.addEventListener("code:context", (e) => {
+  const el = $("ctxNow"), c = e.detail;
+  if (!el) return;
+  if (!c?.used || !c.window) { el.innerHTML = ""; el.removeAttribute("title"); return; }
+  const p = Math.min(100, Math.round((c.used / c.window) * 100));
+  const col = c.at ? (p >= c.at ? "#ffb86b" : p >= c.at * 0.8 ? "#ffd479" : "var(--accent)") : limColor(p);
+  el.innerHTML = `<i style="--p:${p};--c:${col}"></i>Kontext ${p} %`;
+  el.title = `Kontext: ${kTok(c.used)} von ${kTok(c.window)} Tokens${c.at ? ` · wird ab ${c.at} % automatisch zusammengefasst` : ""}`;
+});
 // ein geöffneter Thread bringt sein Modell/seinen Account mit
 document.addEventListener("code:model", (e) => {
   if (e.detail?.model === "auto") sel = { model: "auto", account: null, effort: null, advisor: sel?.advisor || null };

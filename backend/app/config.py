@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     cheap_model: str = "claude-haiku-5-5"
     timezone: str = "Europe/Berlin"  # routines with fixed times run in this zone  # memory consolidation and other housekeeping
     run_timeout_s: int = 3600
+    # Code threads: Claude fasst den Kontext ab diesem Füllstand (%) selbst zusammen (CLAUDE_AUTOCOMPACT_PCT_OVERRIDE);
+    # früher als die ~95 % der CLI = weniger Tokens pro Schritt und kein alter Ballast. 0 = Standard der CLI
+    code_compact_pct: int = 50
 
     # Optional embeddings for the memory (Ollama on the host)
     ollama_url: str = "http://host.docker.internal:11434"
