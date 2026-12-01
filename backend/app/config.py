@@ -89,6 +89,9 @@ class Settings(BaseSettings):
     info_url: str = ""  # intern, z. B. http://info:8000
     info_ida_token: str = ""  # beide Richtungen: IDA → Info (Bearer) und Info → IDA (/api/v1/ext/info)
 
+    # Sofia Notes (eigene App im SOFIA-Repo): KI im Heft darf die Modelle der IDA-Accounts nutzen (/api/v1/ext/notes, Bearer); leer = aus
+    notes_ida_token: str = ""
+
     # Stella / Live-Sprache (eigener Container „voice“ aus demselben Image, siehe docs/STELLA.md).
     # In IDA: wo der Voice-Dienst intern läuft, das gemeinsame Geheimnis und die öffentliche Adresse (Browser + Telnyx).
     voice_url: str = ""  # z. B. http://voice:8000; leer = Live-Gespräch und Anrufe aus
