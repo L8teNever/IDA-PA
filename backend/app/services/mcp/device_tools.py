@@ -35,7 +35,8 @@ def spec() -> list[tuple[str, str, str, dict]]:
                                          "Im Code-Thread nur die Geräte dieses Projekts.", obj({})),
         (DEVICES, "geraet_status", pre + "Details eines Geräts: Hardware, System, aktuelle Werte und der Verlauf (CPU/RAM/Temperatur) der letzten Zeit.",
          obj({"geraet": dev, "stunden": {"type": "integer", "minimum": 1, "maximum": 720, "description": "Verlauf über so viele Stunden, Standard 1"}}, ("geraet",))),
-        (DEVICES, "geraet_befehl", pre + act + "Führt einen Shell-Befehl (sh -c) als root auf dem Gerät aus – wie SSH. Für Nachsehen, Einrichten, Neustarten von Diensten.",
+        (DEVICES, "geraet_befehl", pre + act + "Führt einen Shell-Befehl (sh -c) als root auf dem Gerät aus – wie SSH. Für Nachsehen, Einrichten, Neustarten von Diensten. "
+                                                  "Windows-Geräte (plattform windows in geraete_liste): PowerShell als der angemeldete Benutzer, Pfade wie C:/Users/…",
          obj({"geraet": dev, "befehl": E, "timeout_s": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "Standard 60"},
               "user": {**E, "description": "optional: als dieser Benutzer statt root"}}, ("geraet", "befehl"))),
         (DEVICES, "geraet_dateien", pre + "Listet einen Ordner auf dem Gerät (Name, Typ d/f/l, Größe, Änderung, Rechte).",

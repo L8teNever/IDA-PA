@@ -10,7 +10,12 @@ import httpx
 from .config import get_settings
 
 API = "https://api.github.com"
-ARCHS = ("x86_64", "aarch64", "armv7")
+ARCHS = ("x86_64", "aarch64", "armv7", "windows-x86_64")
+
+
+def asset_name(arch: str) -> str:
+    """Dateiname im Release: ida-connect-<arch>, Windows mit .exe."""
+    return f"ida-connect-{arch}.exe" if arch.startswith("windows-") else f"ida-connect-{arch}"
 _cache: dict = {}
 
 
@@ -59,9 +64,11 @@ async def latest_release() -> dict:
     return rel
 
 
-async def install_script() -> str:
+async def install_script(name: str = "install.sh") -> str:
+    if name not in ("install.sh", "install.ps1"):
+        raise GithubError("unbekanntes Skript")
     async with httpx.AsyncClient(timeout=20) as cl:
-        r = await _get(cl, f"{API}/repos/{_repo()}/contents/install.sh", headers=_headers("application/vnd.github.raw"))
+        r = await _get(cl, f"{API}/repos/{_repo()}/contents/{name}", headers=_headers("application/vnd.github.raw"))
     return r.text
 
 
@@ -70,7 +77,7 @@ async def open_asset(arch: str):
     if arch not in ARCHS:
         raise GithubError("Prozessor wird nicht unterstützt")
     rel = await latest_release()
-    aid = rel["assets"].get(f"ida-connect-{arch}")
+    aid = rel["assets"].get(asset_name(arch))
     if not aid:
         raise GithubError(f"Release {rel['version']} hat keine Datei für {arch}")
     cl = httpx.AsyncClient(timeout=httpx.Timeout(60, read=120), follow_redirects=True)

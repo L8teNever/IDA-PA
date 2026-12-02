@@ -11,7 +11,7 @@ const S = { devices: [], me: {}, live: null, sparks: {}, view: null };
 const RANGES = [["3600", "1 Std"], ["21600", "6 Std"], ["86400", "24 Std"], ["604800", "7 Tage"], ["2592000", "30 Tage"], ["31536000", "1 Jahr"]];
 const TABS = [["info", "monitoring", "Übersicht"], ["term", "terminal", "Terminal"], ["files", "folder", "Dateien"], ["docker", "deployed_code", "Docker"], ["care", "health_and_safety", "Wartung"], ["sys", "settings", "System"]];
 const fmtTemp = (v) => (v == null ? "–" : `${Math.round(v)} °C`);
-const DEV_ICON = (d) => /raspberry|bcm2/i.test(`${d.info?.board} ${d.info?.cpu_model}`) ? "developer_board" : /arm|aarch/i.test(d.info?.arch || "") ? "memory" : "dns";
+const DEV_ICON = (d) => d.info?.platform === "windows" ? "desktop_windows" : /raspberry|bcm2/i.test(`${d.info?.board} ${d.info?.cpu_model}`) ? "developer_board" : /arm|aarch/i.test(d.info?.arch || "") ? "memory" : "dns";
 
 // ---------------- Live-Verbindung ----------------
 function connectLive() {
@@ -111,20 +111,40 @@ async function overview() {
 }
 
 function addDevice() {
+  let plat = "linux";
   const m = openModal(`${sheetHead("Gerät hinzufügen", "add_circle")}
     <div class="hp-form">
-      <p class="sheet-hint">Auf dem Gerät (Linux, z. B. Raspberry Pi) als root ausführen – installiert ida-connect von GitHub und koppelt es direkt:</p>
+      <div class="seg-mini big" id="adPlat"><button data-p="linux" class="on">Linux</button><button data-p="windows">Windows</button></div>
+      <p class="sheet-hint" id="adHint"></p>
       <label>Name<input class="cd-input" id="adName" value="" placeholder="z. B. Raspberry Pi Wohnzimmer" maxlength="60"></label>
-      ${S.me.mesh ? `<label class="hp-check"><input type="checkbox" id="adMesh" checked> Ins Cloudflare Mesh aufnehmen</label>` : ""}
+      ${S.me.mesh ? `<label class="hp-check" id="adMeshRow"><input type="checkbox" id="adMesh" checked> Ins Cloudflare Mesh aufnehmen</label>` : ""}
       <button class="btn-primary" id="adGo"><span class="ms">key</span>Befehl erstellen</button>
       <div id="adOut"></div>
-      <p class="sheet-hint">Ohne Code geht es auch: <code>curl -fsSL ${esc(S.me.install_url || "")} | sudo sh</code>, dann <code>http://&lt;gerät&gt;:1111</code> öffnen und „Mit IDA verbinden“.</p>
+      <p class="sheet-hint" id="adAlt"></p>
     </div>`, { wide: true });
-  m.el.querySelector("#adGo").onclick = () => attempt(async () => {
-    const r = await api.post("/pair-codes", { name: m.el.querySelector("#adName").value.trim() || "Gerät", mesh: !!m.el.querySelector("#adMesh")?.checked });
-    m.el.querySelector("#adOut").innerHTML = `<div class="hp-cmd"><code>${esc(r.command)}</code><button class="icon-btn sm" id="adCopy" title="Kopieren"><span class="ms">content_copy</span></button></div>
+  const q = (s) => m.el.querySelector(s);
+  const HINT = {
+    linux: "Auf dem Gerät (Linux, z. B. Raspberry Pi) als root ausführen. Der Befehl installiert ida-connect und koppelt es direkt:",
+    windows: "Auf dem PC in einer normalen PowerShell einfügen (kein Administrator nötig). Der Befehl installiert ida-connect für deinen Benutzer, startet es bei jeder Anmeldung ohne Fenster und verbindet es über die öffentliche Adresse von Health:",
+  };
+  const setPlat = (p) => {
+    plat = p;
+    m.el.querySelectorAll("#adPlat button").forEach((b) => b.classList.toggle("on", b.dataset.p === p));
+    q("#adHint").textContent = HINT[p];
+    q("#adName").placeholder = p === "windows" ? "z. B. PC Schreibtisch" : "z. B. Raspberry Pi Wohnzimmer";
+    if (q("#adMeshRow")) q("#adMeshRow").style.display = p === "windows" ? "none" : "";
+    q("#adAlt").innerHTML = p === "windows"
+      ? "Danach kann IDA auf dem PC arbeiten (Terminal, Dateien, IDA Code über „Geräte wählen“). Befehle laufen in PowerShell als dein Benutzer."
+      : `Ohne Code geht es auch: <code>curl -fsSL ${esc(S.me.install_url || "")} | sudo sh</code>, dann <code>http://&lt;gerät&gt;:1111</code> öffnen und „Mit IDA verbinden“.`;
+    q("#adOut").innerHTML = "";
+  };
+  m.el.querySelectorAll("#adPlat button").forEach((b) => { b.onclick = () => setPlat(b.dataset.p); });
+  setPlat("linux");
+  q("#adGo").onclick = () => attempt(async () => {
+    const r = await api.post("/pair-codes", { name: q("#adName").value.trim() || (plat === "windows" ? "PC" : "Gerät"), mesh: plat === "linux" && !!q("#adMesh")?.checked, platform: plat });
+    q("#adOut").innerHTML = `<div class="hp-cmd"><code>${esc(r.command)}</code><button class="icon-btn sm" id="adCopy" title="Kopieren"><span class="ms">content_copy</span></button></div>
       <p class="muted small">Gilt 10 Minuten und nur einmal. Das Gerät erscheint hier, sobald es verbunden ist.${r.mesh ? " Enthält den Mesh-Token: Das Skript richtet WARP gleich mit ein (1–3 Minuten), nicht weitergeben." : ""}</p>`;
-    m.el.querySelector("#adCopy").onclick = () => navigator.clipboard.writeText(r.command).then(() => toast("Kopiert"));
+    q("#adCopy").onclick = () => navigator.clipboard.writeText(r.command).then(() => toast("Kopiert"));
   });
 }
 
@@ -135,7 +155,7 @@ async function deviceView(id, tab) {
   if (!d) { location.hash = "#/"; return; }
   const sub = () => `<span class="hp-dot ${d.online ? "ok" : ""}"></span> ${d.online ? "online" : `offline ${esc(fmtAgo(d.last_seen))}`}`;
   app.innerHTML = topbar(d.name, { back: true, sub: sub() }) +
-    `<nav class="hp-tabs">${TABS.map(([k, ic, l]) => `<button data-t="${k}" class="${k === tab ? "on" : ""}"><span class="ms">${ic}</span>${l}</button>`).join("")}</nav>
+    `<nav class="hp-tabs">${TABS.filter(([k]) => !(k === "docker" && d.info?.platform === "windows")).map(([k, ic, l]) => `<button data-t="${k}" class="${k === tab ? "on" : ""}"><span class="ms">${ic}</span>${l}</button>`).join("")}</nav>
      <main class="page" id="hpBody"></main>`;
   app.querySelectorAll(".hp-tabs button").forEach((b) => { b.onclick = () => { location.hash = `#/d/${encodeURIComponent(id)}/${b.dataset.t}`; }; });
   focusLive(id);

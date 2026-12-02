@@ -564,8 +564,8 @@ def test_agent_release_proxy_needs_device_auth(client, monkeypatch):
     async def fake_release():
         return {"version": "0.1.9", "assets": {"ida-connect-aarch64": 1}}
 
-    async def fake_script():
-        return "#!/bin/sh\necho hi\n"
+    async def fake_script(name="install.sh"):
+        return "#!/bin/sh\necho hi\n" if name == "install.sh" else "param([string]$Server)\nWrite-Host ps1\n"
 
     monkeypatch.setattr(github, "latest_release", fake_release)
     monkeypatch.setattr(github, "install_script", fake_script)
@@ -575,6 +575,9 @@ def test_agent_release_proxy_needs_device_auth(client, monkeypatch):
     r = client.get("/api/v1/agent/release", headers={"authorization": f"Pair {code}"})
     assert r.status_code == 200 and r.json() == {"version": "0.1.9"}
     assert "echo hi" in client.get("/api/v1/agent/install.sh", headers={"authorization": f"Pair {code}"}).text  # Code wird nicht verbraucht
+    r = client.get("/api/v1/agent/install.ps1", headers={"authorization": f"Pair {code}"})
+    assert "Write-Host ps1" in r.text and "charset=utf-8" in r.headers["content-type"]
+    assert client.get("/api/v1/agent/install.ps1").status_code == 401
     dev = main.store().redeem(code)
     r = client.get("/api/v1/agent/release", headers={"authorization": f"Bearer {dev['id']}:{dev['secret']}"})
     assert r.json()["version"] == "0.1.9"
@@ -588,8 +591,23 @@ def test_install_command_via_health_with_token(client, monkeypatch):
     r = client.post("/api/v1/pair-codes", json={"name": "pi", "mesh": False}, headers=H)
     cmd = r.json()["command"]
     assert "/api/v1/agent/install.sh" in cmd and "Authorization: Pair" in cmd and "githubusercontent" not in cmd
+    # Windows: PowerShell-Befehl, Skript über Health, Code als Anmeldung, nie Mesh
+    r = client.post("/api/v1/pair-codes", json={"name": "PC", "mesh": True, "platform": "windows"}, headers=H).json()
+    cmd = r["command"]
+    assert r["platform"] == "windows" and r["mesh"] is False
+    assert "[scriptblock]::Create((irm -Headers @{Authorization='Pair " + r["code"] + "'}" in cmd
+    assert "/api/v1/agent/install.ps1'" in cmd and cmd.endswith(f"-Code '{r['code']}' -Health") and "sudo" not in cmd
     monkeypatch.delenv("GITHUB_TOKEN")
     get_settings.cache_clear()
+    r = client.post("/api/v1/pair-codes", json={"name": "PC", "platform": "windows"}, headers=H).json()
+    assert "irm 'https://raw.githubusercontent.com/L8teNever/Ida-connect/main/install.ps1'" in r["command"] and "-Health" not in r["command"]
+    assert client.post("/api/v1/pair-codes", json={"platform": "mac"}, headers=H).status_code == 422
+
+
+def test_windows_helpers():
+    from app import github
+    assert github.asset_name("windows-x86_64") == "ida-connect-windows-x86_64.exe" and github.asset_name("armv7") == "ida-connect-armv7"
+    assert main._ps("a'b") == "'a''b'"
 
 
 def test_docker_overview_with_usage():

@@ -11,6 +11,7 @@ import logging
 import secrets
 import shlex
 import time
+from typing import Literal
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -304,6 +305,26 @@ async def pair_confirm(request: Request, who: str = User):
 class PairIn(BaseModel):
     name: str = Field("Gerät", max_length=60)
     mesh: bool = True
+    platform: Literal["linux", "windows"] = "linux"
+
+
+def _ps(v: str) -> str:
+    """Wert in PowerShell-Hochkommas."""
+    return "'" + v.replace("'", "''") + "'"
+
+
+def windows_command(server: str, code: str, via_health: bool, install_url: str) -> str:
+    """Befehl für PowerShell (ohne Administrator): lädt install.ps1 und koppelt mit dem Einmal-Code über die öffentliche Adresse.
+    `irm | iex` kann keine Parameter übergeben – deshalb als Scriptblock."""
+    tls = "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; "
+    if via_health:
+        get = f"irm -Headers @{{Authorization={_ps('Pair ' + code)}}} {_ps(server + '/api/v1/agent/install.ps1')}"
+        extra = " -Health"
+    else:
+        ps1 = install_url[: -len("install.sh")] + "install.ps1" if install_url.endswith("install.sh") else install_url
+        get = f"irm {_ps(ps1)}"
+        extra = ""
+    return f"{tls}& ([scriptblock]::Create(({get}))) -Server {_ps(server)} -Code {_ps(code)}{extra}"
 
 
 @app.post("/api/v1/pair-codes")
@@ -311,7 +332,8 @@ async def new_pair_code(body: PairIn, who: str = User):
     """Code für ein Gerät ohne Browser: der Install-Befehl enthält ihn."""
     s = get_settings()
     name = body.name.strip() or "Gerät"
-    use_mesh = body.mesh and mesh.enabled()
+    windows = body.platform == "windows"
+    use_mesh = body.mesh and mesh.enabled() and not windows  # Mesh richtet ida-connect nur unter Linux ein
     node = token = ""
     if use_mesh:
         # Knoten gleich jetzt: der Install-Befehl richtet damit WARP ein, bevor ida-connect zum ersten Mal startet
@@ -320,6 +342,9 @@ async def new_pair_code(body: PairIn, who: str = User):
     server = s.public_url.rstrip("/")
     if not server:
         raise HTTPException(400, "Öffentliche Adresse von Health fehlt (HEALTH_PUBLIC_URL oder Einstellungen → Allgemein)")
+    if windows:
+        cmd = windows_command(server, code, bool(s.github_token), s.install_url)
+        return {"code": code, "expires_in": 600, "command": cmd, "mesh": False, "platform": "windows"}
     if s.github_token:
         # Repo kann privat sein: Skript und Programm kommen von Health (der Einmal-Code gilt als Anmeldung)
         cmd = (f"curl -fsSL -H {shlex.quote('Authorization: Pair ' + code)} {shlex.quote(server + '/api/v1/agent/install.sh')}"
@@ -330,7 +355,7 @@ async def new_pair_code(body: PairIn, who: str = User):
         cmd += f" --mesh-token {shlex.quote(token)}"
         if addr := selfmesh.address():
             cmd += f" --mesh-server {shlex.quote(addr)}"
-    return {"code": code, "expires_in": 600, "command": cmd, "mesh": bool(token)}
+    return {"code": code, "expires_in": 600, "command": cmd, "mesh": bool(token), "platform": "linux"}
 
 
 # ---- Updates und Install-Skript für Geräte (GitHub-Zugang bleibt bei Health, siehe github.py) ----
@@ -365,6 +390,13 @@ async def agent_release(request: Request):
 async def agent_install_sh(request: Request):
     await _agent_gate(request)
     return Response(await github.install_script(), media_type="text/x-shellscript")
+
+
+@app.get("/api/v1/agent/install.ps1")
+async def agent_install_ps1(request: Request):
+    """Install-Skript für Windows (PowerShell). charset, sonst liest Windows PowerShell 5.1 es als Latin-1."""
+    await _agent_gate(request)
+    return Response(await github.install_script("install.ps1"), media_type="text/plain; charset=utf-8")
 
 
 @app.get("/api/v1/agent/download/{arch}")

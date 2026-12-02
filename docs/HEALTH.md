@@ -50,6 +50,18 @@ Mit Häkchen „Mesh“ legt Health dabei gleich den Mesh-Knoten an und hängt `
 Koppeln läuft übers Mesh. Wird der Code nie benutzt, löscht Health den Knoten nach Ablauf wieder.
 ida-connect läuft auf dem Gerät als Systemdienst (`ida-connect.service`, systemd, kein Docker). Optionen des Install-Skripts (Update, Entfernen, anderer Port): siehe README von Ida-connect.
 
+### Windows-PC
+
+In „Gerät hinzufügen“ auf **Windows** umschalten. Der Befehl ist für eine normale PowerShell, Administrator braucht es nicht:
+`& ([scriptblock]::Create((irm -Headers @{Authorization='Pair <code>'} '<Health>/api/v1/agent/install.ps1'))) -Server '<Health>' -Code '<code>' -Health`
+(ohne GitHub-Token in Health kommt `install.ps1` direkt von GitHub). Verbunden wird über die öffentliche Adresse (`HEALTH_PUBLIC_URL`,
+Bypass für `/api/v1/agent`). Der Einmal-Code wird beim ersten Verbinden gegen Geräte-Id und Secret getauscht, Mesh gibt es unter
+Windows nicht. ida-connect liegt dann in `%LOCALAPPDATA%\Programs\ida-connect`, startet bei der Anmeldung ohne Fenster
+(Aufgabenplanung, Aufgabe „ida-connect“) und läuft **als der Benutzer**. Befehle aus Health und IDA (`geraet_befehl`) laufen in
+PowerShell, Pfade sind `C:/…`, und im Datei-Browser ist `/` die Liste der Laufwerke. Den Docker-Tab blendet Health bei Windows-Geräten
+aus. Lüfter, SMART und Systemupdates gibt es dort nicht. Programm im Release: `ida-connect-windows-x86_64.exe`
+(Download über Health: `/api/v1/agent/download/windows-x86_64`).
+
 ## Cloudflare Mesh
 
 Mit Mesh bekommt das Gerät eine eigene IP aus `100.96.0.0/12`; alles, was darauf läuft, ist dann von jedem WARP-Gerät aus erreichbar.
@@ -107,7 +119,7 @@ Unter **Einstellungen → GitHub** (oder in der .env) zwei Tokens eintragen:
 - `GITHUB_PACKAGES_TOKEN` – geht an die Geräte (`docker login ghcr.io`): klassisch, **nur** `read:packages`.
 
 Dann:
-- holen Geräte Version, Install-Skript und Programm von ida-connect über Health (`/api/v1/agent/release`, `/api/v1/agent/install.sh`,
+- holen Geräte Version, Install-Skript und Programm von ida-connect über Health (`/api/v1/agent/release`, `/api/v1/agent/install.sh`, `/api/v1/agent/install.ps1`,
   `/api/v1/agent/download/<arch>`, Anmeldung mit Geräte-Secret oder Einmal-Code) – das Repo kann privat sein;
 - zeigt „Gerät hinzufügen“ einen Install-Befehl, der das Skript von Health lädt statt von GitHub;
 - meldet Health Geräte mit Docker bei `ghcr.io` an (beim Verbinden und nach Änderung des Tokens; abschaltbar), private Images
@@ -176,6 +188,6 @@ Mit `HEALTH_URL` (Standard `http://health:8000`) und `HEALTH_IDA_TOKEN` bekommt 
 | `GET …/updates`, `POST …/update {target: system\|agent}`, `POST …/mesh {token?}` | System |
 | `GET …/agent-update`, `POST …/auto-update {on}` | Update von ida-connect prüfen, Auto-Update am Gerät |
 | `GET /api/v1/settings/mesh-self`, `POST …/mesh-self/join`, `POST …/mesh-self/leave` | Health selbst im Mesh (nur Browser) |
-| `POST /api/v1/pair-codes {name, mesh}` | Einmal-Code + Install-Befehl |
+| `POST /api/v1/pair-codes {name, mesh, platform: linux\|windows}` | Einmal-Code + Install-Befehl (Windows: PowerShell, ohne Mesh) |
 | `WS /api/v1/live?dev=`, `WS /api/v1/devices/{id}/shell` | Live-Werte, Terminal |
 | `WS /api/v1/agent/ws` | die Geräte (Bypass in Access) |

@@ -2624,6 +2624,7 @@ UPLOAD_MAX = 95 * 1024 * 1024   # Cloudflare lässt pro Anfrage höchstens 100 M
 # WhatsApp spielt eine Sprachnachricht nur ab, wenn der Typ genau so lautet. Mit nacktem "audio/ogg" kommt sie beim Empfänger mit Häkchen an,
 # lässt sich dort aber nicht öffnen (so gesehen am 17.11.2026; Beepers eigene Sprachnachrichten tragen "; codecs=opus").
 VOICE_MIME = "audio/ogg; codecs=opus"
+VOICE_FILTER = "highpass=f=70,loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000,asetpts=N/SR/TB"
 
 
 async def to_ogg(data: bytes) -> bytes | None:
@@ -2640,9 +2641,12 @@ async def to_ogg(data: bytes) -> bytes | None:
         # Wie WhatsApps eigene Sprachnachrichten: 120-ms-Pakete, keine Zusatzangaben (Sprache, Encoder). Die Aufnahme kommt mit 128 kbit/s,
         # hier 48 kbit/s – mit 32 kbit/s nach zweimal Verlustkompression klang es dumpf.
         # asetpts zählt die Zeit ab 0 neu: Browser-Aufnahmen beginnen manchmal knapp vor 0, dann beginnt auch die Ogg-Datei bei −0,5 ms,
-        # und WhatsApp auf Android lehnt sie ab („mit der Audiodatei stimmt etwas nicht“).
+        # und WhatsApp auf Android lehnt sie ab („mit der Audiodatei stimmt etwas nicht“). Deshalb steht asetpts ganz am Ende der Kette.
+        # Lautstärke: Handy-Aufnahmen kamen beim Empfänger arg leise an (Simon, 02.12.2026). loudnorm hebt auf −16 LUFS (wie WhatsApp-/Podcast-
+        # Sprache) mit Spitzen höchstens −1,5 dBTP, highpass nimmt vorher Rumpeln/Wind weg, damit das nicht mit verstärkt wird.
+        # loudnorm rechnet intern mit 192 kHz – aresample holt es auf 48 kHz zurück.
         p = await asyncio.create_subprocess_exec("ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", src, "-vn", "-map", "0:a:0", "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:a", "+bitexact",
-                                                 "-ac", "1", "-ar", "48000", "-af", "asetpts=N/SR/TB", "-c:a", "libopus", "-b:a", "48k", "-application", "voip", "-frame_duration", "120",
+                                                 "-ac", "1", "-ar", "48000", "-af", VOICE_FILTER, "-c:a", "libopus", "-b:a", "48k", "-application", "voip", "-frame_duration", "120",
                                                  "-f", "ogg", dst,
                                                  stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
         try:

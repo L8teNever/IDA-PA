@@ -28,6 +28,8 @@ Falsche Anmeldung: Health schließt mit Code 4401 (Gerät gelöscht/Secret falsc
 
 `info`: `hostname, os, kernel, arch, cpu_model, cores, mem_total, mode (systemd), mesh {ip, status}, boot (Unix-Zeit),
 route ("mesh" | "public" – über welchen Weg das Gerät gerade verbunden ist), auto_update (bool), update {current, latest, available}`
+plus `platform` ("linux" | "windows"). Unter Windows ist `mode` "windows", und dazu kommen `user` (Windows-Benutzer, unter dem der
+Agent läuft) und `home` (`C:/Users/…`).
 
 `m` (kompakt, Bytes/Bytes pro Sekunde, °C, U/min):
 ```json
