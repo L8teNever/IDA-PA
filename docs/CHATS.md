@@ -232,7 +232,9 @@ Browser (chats.example.com, Cloudflare Access) ──> chats :8000 ──MCP─�
   `DATA_DIR=/data`). Meldet Beeper eine Nachricht später als gelöscht, steht in der (grauen) Blase nur der
   frühere Inhalt, ausgegraut, mit einem kleinen ⦸-Symbol dahinter (`delmk`, Tooltip „… gelöscht“); ohne gesicherten Inhalt „Diese Nachricht wurde gelöscht“. Anhänge sind nur noch da, solange Beeper die Datei noch liefert.
 - **Bearbeitete Nachrichten:** Ändert sich der Text einer gemerkten Nachricht, legt der Dienst die alte Fassung in `chats.db` (Tabelle `edits`) ab und
-  liefert sie als `prev` (älteste zuerst). In der Blase ist „bearbeitet ▾“ antippbar und zeigt die früheren Fassungen durchgestrichen darunter.
+  liefert sie als `prev` (älteste zuerst). In der Blase steht statt „bearbeitet“ nur ein kleiner Stift; Tippen irgendwo auf die Blase (nicht auf Links) klappt die früheren Fassungen als kleine Zeitleiste auf („Original“, „2. Fassung“, …, älteste oben, durchgestrichen; bei mehreren „N× bearbeitet“), der Stift wird dann farbig.
+  „Bearbeiten“ im Menü gibt es nur, solange es geht: `edit_rule()` liest aus den Fähigkeiten des Chats `edit`, `editMaxAge` und `editMaxCount`
+  (`/messages` → `edit`, zusammengeführt → `edit_by` je Chat). WhatsApp 15 min, Instagram 15 min und höchstens 5×, Snapchat gar nicht (fehlt `edit`; zur Sicherheit auch fest in `canEdit()`).
   Nur was der Dienst vor der Bearbeitung schon gesehen hatte, ist dabei.
 - **Merken im Hintergrund:** Auch bei geschlossener App fragt der Dienst alle `ARCHIVE_POLL_S` Sekunden (Standard 60, 0 = aus) die
   30 zuletzt aktiven Chats ab und lädt geänderte einmal. Was innerhalb dieser Zeit geschickt und wieder gelöscht wird, fehlt.

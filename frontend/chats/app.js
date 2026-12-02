@@ -399,6 +399,16 @@ function roBar() {
   const sub = $(".chead .t small"); if (sub && cur()?.type === "group") sub.textContent = chan ? "Kanal" : "Gruppe";
 }
 const CANEDIT = new Map();   // Chat → false, wenn das Netzwerk nicht bearbeiten kann (aus /messages: can_edit)
+const EDITR = new Map();     // Chat → {ok, age, count}: ob, wie lange nach dem Senden (s) und wie oft das Netzwerk Bearbeiten erlaubt (aus /messages)
+// „Bearbeiten“ nur, wenn es wirklich noch geht: Netzwerk kann es (Snapchat nie), Frist nicht vorbei (WhatsApp/Instagram 15 min), nicht zu oft bearbeitet
+function canEdit(m) {
+  if (!m?.mine || !m.text || m.files?.length || m.pending || m.deleted || m.edit_failed) return false;
+  if (CANEDIT.get(cid(m)) === false || CANEDIT.get(S.id) === false || msgNet(m) === "snapchat") return false;
+  const r = EDITR.get(cid(m)); if (!r) return true;   // unbekannt: anbieten, das Netzwerk entscheidet
+  if (!r.ok) return false;
+  if (r.age && m.at && Date.now() - Date.parse(m.at) > r.age * 1000) return false;
+  return !(r.count && (m.prev?.length || 0) >= r.count);
+}
 function editFail(m) {
   if (!m.edit_failed) return "";
   const orig = (m.prev || [])[0], c = cur(), net = netName(m.chat ? known(m.chat)?.network : c?.network);
@@ -2298,6 +2308,8 @@ async function loadMsgs({ first = false, quiet = false, older = false } = {}) {
     if (pk) PRE.delete(pk);
     if (id !== S.id || seq !== S.seq) return;
     if (!older && typeof d.can_edit === "boolean") CANEDIT.set(id, d.can_edit);
+    if (d.edit) EDITR.set(id, d.edit);
+    for (const [c, r] of Object.entries(d.edit_by || {})) EDITR.set(c, r);
     let roNew = false;
     if (!older && !cur()?.merged) { const was = isRO(id), wc = isChan(id); RO.set(id, { channel: !!d.channel, ro: !!d.read_only }); if (was !== !!d.read_only || wc !== !!d.channel) { roBar(); roNew = true; } }
     let refit = false;
@@ -2406,11 +2418,12 @@ function replyHead(m, net = null, adj = false) {   // net: im gemeinsamen Verlau
   const grp = cur()?.type === "group" && !m.mine;
   return `<div class="rqrow ${side} ${m.mine ? "me" : "them"} ${grp ? "grp" : ""}"${dn} data-a="jump" data-id="${esc(m.reply_to)}"><span class="rqline"></span><span class="rq-b">${what}</span></div>`;
 }
-function tmLine(m) {   // klein in der Blase: "bearbeitet", Häkchen – das Netzwerk zeigt die Farbe, die Uhrzeit kommt beim Wischen nach links
-  const bits = m.edit_failed && !m.deleted ? '<span class="efl">nicht bearbeitet</span>' : m.edited && !m.deleted ? (m.prev?.length ? `<button class="edtog" data-a="edits" data-id="${esc(m.id)}">bearbeitet${S.openEdits?.has(m.id) ? " ▴" : " ▾"}</button>` : "bearbeitet") : "";
+function tmLine(m) {   // klein in der Blase: Stift für „bearbeitet“ (Tippen auf die Blase zeigt den alten Text), Häkchen – das Netzwerk zeigt die Farbe, die Uhrzeit kommt beim Wischen nach links
+  const bits = m.edit_failed && !m.deleted ? '<span class="efl">nicht bearbeitet</span>' : m.edited && !m.deleted ? `<span class="ms edi${S.openEdits?.has(m.id) ? " on" : ""}" title="Bearbeitet" aria-label="bearbeitet">edit</span>` : "";
   const t = ticks(m), bk = isBm(m) ? `<span class="ms bmk" title="${esc(BM.get(bmKey(m))?.note || "Gemerkt")}">bookmark</span>` : "";
   return bits || t || bk ? `<span class="tm">${bk}${bits}${t}</span>` : "";
 }
+const edTap = (m) => m.edited && !m.deleted && !m.pending && !!m.prev?.length;   // bearbeitet und frühere Fassung bekannt: Tippen auf die Blase klappt sie auf
 // Mehrere Bilder hintereinander (Album) als Stapel wie in Beeper: oben das erste, dahinter leicht verdreht die nächsten
 // Snapchat teilt Videos in ~10-Sekunden-Stücke: aufeinanderfolgende reine Videos vom selben Absender werden ein Video
 const vidOnly = (m) => m && !m.deleted && !m.pending && !m.text && !m.reply_to && m.files.length === 1 && m.files[0].kind === "video" && m.files[0].src;
@@ -2699,7 +2712,8 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   const onlyLink = igOn || (!!sole && (share || hideSoleVid || prev.some((l) => lk(l.url) === lk(sole))));
   const split = visual && !stack && ((m.text && !onlyLink) || prev.length > 0);   // Bild/Video und Text: zwei Blasen
   // Gelöscht: Hinweis – und darunter, was drinstand, wenn der Dienst die Nachricht vorher schon gesehen hatte
-  const prevHtml = !m.deleted && m.prev?.length && S.openEdits?.has(m.id) ? `<div class="was prevs">${m.prev.map((t) => `<span class="tx old">${autolink(esc(t))}</span>`).join("")}</div>` : "";
+  // Frühere Fassungen als Verlauf: Original, 2. Fassung, … (älteste oben), darunter steht schon die Nachricht selbst als „Jetzt“
+  const prevHtml = !m.deleted && m.prev?.length && S.openEdits?.has(m.id) ? `<div class="was prevs"><span class="pv-h"><span class="ms">history</span>${m.prev.length === 1 ? "Vorher" : `${m.prev.length}× bearbeitet`}</span><ol class="pv-l">${m.prev.map((t, i) => `<li><span class="pv-n">${i ? `${i + 1}. Fassung` : "Original"}</span><span class="tx old">${autolink(esc(t))}</span></li>`).join("")}</ol></div>` : "";
   // Gelöscht mit gesichertem Inhalt: nur der alte Text (ausgegraut) und dahinter ein kleines Symbol – kein Hinweis-Satz darüber
   const delMk = m.deleted ? `<span class="ms delmk" title="${m.mine ? "Du hast diese Nachricht gelöscht" : "Diese Nachricht wurde gelöscht"}" aria-label="gelöscht">block</span>` : "";
   const was = m.deleted && m.was ? `<div class="was solo">${(m.was.files || []).map((f) => fileHtml(f)).join("")}${m.was.text ? `<span class="tx">${autolink(esc(m.was.text))}${delMk}</span>` : delMk}</div>` : "";
@@ -2738,7 +2752,7 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   const prog = m.pendingFile ? `<div class="prog"><i style="width:${Math.round((m.progress || 0) * 100)}%"></i></div>` : "";
   const mc = cur()?.merged, net = mc ? netKey((mc.find((x) => x.id === (m.chat || target())) || {}).network) : null;
   const rh = m.reply_to && !m.deleted && rmode !== "cont";
-  return `${name}${rh ? replyHead(m, net, rmode === "adj" || rmode === "adjx" ? rmode : "") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}${dupBadge(m)}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""} ${holdB(m, true)}"${m.abort ? ` style="--hd:-${holdT(m)}ms"` : ""}>${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${call ? "callbub" : ""} ${m.mine && m.by && !m.deleted ? "agent" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, (visual && !split) || stkOnly(m))}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${editFail(m)}${seenBtn(m)}${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? fmtTime.format(new Date(m.at)) : ""}</span></div>`;
+  return `${name}${rh ? replyHead(m, net, rmode === "adj" || rmode === "adjx" ? rmode : "") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}${dupBadge(m)}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""} ${holdB(m, true)}"${m.abort ? ` style="--hd:-${holdT(m)}ms"` : ""}>${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${edTap(m) ? "edc" : ""} ${call ? "callbub" : ""} ${m.mine && m.by && !m.deleted ? "agent" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, (visual && !split) || stkOnly(m))}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : edTap(m) ? ` data-a="edits" data-id="${esc(m.id)}"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${editFail(m)}${seenBtn(m)}${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? fmtTime.format(new Date(m.at)) : ""}</span></div>`;
 }
 const NETS = [["ida", "ida"], ["untis", "untis"], ["snapchat", "snapchat"], ["instagram", "instagram"], ["whatsapp", "whatsapp"], ["signal", "signal"], ["telegram", "telegram"], ["discord", "discord"],
   ["messenger", "messenger"], ["facebook", "messenger"], ["gmessages", "gmessages"], ["google messages", "gmessages"], ["googlechat", "googlechat"], ["google chat", "googlechat"],
@@ -2913,7 +2927,7 @@ $("#conv").addEventListener("click", (e) => {
     if (el) { el.scrollIntoView({ block: "center", behavior: "smooth" }); el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1200); }
     return;
   }
-  if (a.dataset.a === "edits") { (S.openEdits ||= new Set()); const i = a.dataset.id; S.openEdits.has(i) ? S.openEdits.delete(i) : S.openEdits.add(i); drawMsgs(); return; }
+  if (a.dataset.a === "edits") { if (e.target.closest("a[href]") || getSelection()?.toString()) return; (S.openEdits ||= new Set()); const i = a.dataset.id; S.openEdits.has(i) ? S.openEdits.delete(i) : S.openEdits.add(i); drawMsgs(); return; }
   if (a.dataset.a === "jump") { const el = document.getElementById(`m-${a.dataset.id}`); if (el) { el.scrollIntoView({ block: "center", behavior: "smooth" }); el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1200); } return; }
   if (a.dataset.a === "play") return togglePlay(a.closest(".voice"));
   if (a.dataset.a === "igvideo") return playVideo(a);
@@ -3765,7 +3779,7 @@ function menu(m) {
       ${!m.pending && !m.deleted && (m.text || m.files.length) ? '<button data-c="fwd"><span class="ms">forward</span>Weiterleiten</button>' : ""}
       ${m.pending ? "" : '<button data-c="info"><span class="ms">info</span>Info</button>'}
       ${m.text ? '<button data-c="copy" title="Gedrückt halten: Smart Copy"><span class="ms">content_copy</span>Text kopieren<span class="ms sc-hint" aria-hidden="true">auto_awesome</span></button>' : ""}
-      ${m.mine && m.text && !m.files.length && !m.pending && !m.deleted && CANEDIT.get(cid(m)) !== false && CANEDIT.get(S.id) !== false ? '<button data-c="edit"><span class="ms">edit</span>Bearbeiten</button>' : ""}
+      ${canEdit(m) ? '<button data-c="edit"><span class="ms">edit</span>Bearbeiten</button>' : ""}
       ${!m.pending && !m.typing ? (isBm(m) ? '<button data-c="bmnote"><span class="ms">edit_note</span>' + (BM.get(bmKey(m))?.note ? "Notiz bearbeiten" : "Notiz hinzufügen") + '</button><button data-c="bm"><span class="ms">bookmark_remove</span>Nicht mehr merken</button>' : '<button data-c="bm"><span class="ms">bookmark_add</span>Merken</button>') : ""}
       ${IDA && !m.pending && (m.text || m.files.length || m.was) ? '<button data-c="ida"><span class="ms">auto_awesome</span>An Ida schicken</button>' : ""}
       ${sf ? (sfKnown ? stkBtnHtml(sf) : '<button data-c="stkwait" disabled><span class="ms spin">progress_activity</span>Sticker-Favoriten …</button>') : ""}

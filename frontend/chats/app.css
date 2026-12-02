@@ -86,8 +86,19 @@ button { cursor: pointer; font: inherit; }
 .b.del .delmk { font-size: 16px; vertical-align: -3px; margin-left: 6px; opacity: .85; }
 .b.del .was.solo > .delmk { display: inline-block; margin-top: 4px; }   /* nur Bild/Datei gesichert: Symbol darunter */
 .b.del .was img, .b.del .was video { filter: grayscale(1); }
-.b .tm .edtog { all: unset; cursor: pointer; text-decoration: underline dotted; }
-.b .prevs .old { display: block; opacity: .65; text-decoration: line-through; margin-top: 2px; }
+.b .tm .edi { font-size: 13px; vertical-align: -2px; margin-right: 3px; opacity: .8; transition: color .15s; }   /* „bearbeitet“ als Stift */
+.b .tm .edi.on { color: var(--accent); opacity: 1; }
+.b.me .tm .edi.on { color: inherit; }
+.b.edc { cursor: pointer; }
+/* Frühere Fassungen: kleine Zeitleiste mit Punkten, älteste oben */
+.b .prevs .pv-h { display: flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; opacity: .7; margin-bottom: 4px; }
+.b .prevs .pv-h .ms { font-size: 14px; }
+.b .prevs .pv-l { list-style: none; margin: 0; padding: 0 0 0 12px; position: relative; }
+.b .prevs .pv-l::before { content: ""; position: absolute; left: 3px; top: 6px; bottom: 6px; width: 1px; background: color-mix(in srgb, currentColor 30%, transparent); }
+.b .prevs .pv-l li { position: relative; padding: 2px 0 4px; }
+.b .prevs .pv-l li::before { content: ""; position: absolute; left: -12px; top: 6px; width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: .45; }
+.b .prevs .pv-n { display: block; font-size: 10.5px; opacity: .6; }
+.b .prevs .old { display: block; opacity: .7; text-decoration: line-through; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); white-space: pre-wrap; overflow-wrap: anywhere; }
 .b .was { margin-top: 6px; padding-top: 6px; border-top: 1px dashed color-mix(in srgb, currentColor 30%, transparent); }
 .ctx-box button.danger, .ctx-box button.danger .ms { color: var(--error, #ffb4ab); }
 .b img { display: block; max-width: 100%; max-height: 360px; border-radius: 14px; margin: 2px 0 4px; background: #111; }

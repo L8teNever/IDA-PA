@@ -299,6 +299,15 @@ def caps_edit(caps: dict | None) -> bool | None:
     return bool(v) and not (isinstance(v, (int, float)) and v <= 0)
 
 
+def edit_rule(caps: dict | None) -> dict | None:
+    """Was das Netzwerk beim Bearbeiten erlaubt: ok, wie lange nach dem Senden (age, Sekunden; 0 = unbegrenzt) und wie oft (count; 0 = beliebig).
+    WhatsApp: 900 s, Instagram: 900 s und 5×, Snapchat: gar nicht. None = unbekannt."""
+    if not isinstance(caps, dict):
+        return None
+    num = lambda k: int(v) if isinstance((v := caps.get(k)), (int, float)) and v > 0 else 0
+    return {"ok": bool(caps_edit(caps)), "age": num("editMaxAge"), "count": num("editMaxCount")}
+
+
 async def mark_failed_edits(chat_id: str, items: list[dict]) -> None:
     """Eigene bearbeitete Nachrichten in Netzwerken ohne Bearbeiten: edit_failed – die anderen sehen noch die alte Fassung."""
     if not any(m.get("mine") and m.get("edited") and not m.get("deleted") for m in items):
@@ -873,7 +882,9 @@ async def messages(chat_id: str, cursor: str = "", direction: str = "before"):
     d = await add_receipts(chat_id, await fetch_messages(chat_id, cursor[:300], direction))
     out = shape_messages(d, chat_id)
     await mark_failed_edits(chat_id, out["items"])
-    out["can_edit"] = caps_edit(await chat_caps(chat_id)) is not False   # die Seite bietet „Bearbeiten“ nur an, wo das Netzwerk es kann
+    caps = await chat_caps(chat_id)
+    out["can_edit"] = caps_edit(caps) is not False   # die Seite bietet „Bearbeiten“ nur an, wo das Netzwerk es kann
+    out["edit"] = edit_rule(caps)                    # … und nur, solange Zeit und Anzahl es noch erlauben
     if k := ro_of(chat_id):   # chat_caps hat den Chat gerade (oder vor < 1 h) gelesen
         out["read_only"] = True
         if k == "c":   # Kanal: Absender ist der Bridge-Bot – stattdessen der Kanal selbst
@@ -1315,7 +1326,10 @@ async def group_messages(members: list[str], cursor: str) -> dict:
         if p["more"] and (p["oldest"] or p["oldest"] == ""):   # "" = diese App noch einmal von vorn (nichts davon gezeigt)
             nxt[c] = p["oldest"] or ""
     items.sort(key=lambda m: m.get("at") or "")
-    return {"items": items, "more": bool(nxt), "oldest": _enc(nxt) if nxt else None, "newest": None}
+    # Bearbeiten je Chat (zusammengeführt kann ein Teil z. B. Snapchat sein, das gar nicht bearbeiten kann); chat_caps ist 1 h gemerkt
+    caps = await asyncio.gather(*(chat_caps(c) for c, p in pages if p))
+    edit_by = {c: r for (c, _), cp in zip([x for x in pages if x[1]], caps) if (r := edit_rule(cp))}
+    return {"items": items, "more": bool(nxt), "oldest": _enc(nxt) if nxt else None, "newest": None, "edit_by": edit_by}
 
 
 class MergeChat(BaseModel):
