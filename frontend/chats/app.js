@@ -3556,13 +3556,20 @@ function waCard(row) {
 // ---------------- Instagram (Dienst igstories): Anmelden nur von Hand, VPN-Profil nach Hause ----------------
 // Der Dienst meldet sich nie von selbst neu an (auch nicht nach Update/Neustart) – nur über „Anmelden“ hier. Mit WireGuard-Profil
 // (z. B. aus der FRITZ!Box) laufen alle Anfragen an Instagram über dein Zuhause; steht der Tunnel nicht, geht nichts raus.
-let IGST = null;
-const IG_ST_TEXT = { ok: "Angemeldet", anmelden: "Meldet sich an …", abgemeldet: "Abgemeldet", "bestätigung nötig": "Bestätigungscode nötig", pause: "Instagram bremst gerade – Pause", "vpn getrennt": "VPN getrennt – nichts geht raus", fehler: "Fehler", aus: "Nicht eingerichtet", "nicht erreichbar": "Dienst nicht erreichbar" };
+let IGST = null, IG_VPN_BUSY = false, IG_VPN_ERR = "";
+const IG_ST_TEXT = { ok: "Angemeldet", anmelden: "Meldet sich an …", abgemeldet: "Abgemeldet", "bestätigung nötig": "Code nötig", pause: "Pause (Instagram bremst)", "vpn getrennt": "VPN getrennt", fehler: "Fehler", aus: "Nicht eingerichtet", "nicht erreichbar": "Dienst nicht erreichbar" };
+const igAgo = (ts) => {
+  if (!ts) return "";
+  const m = Math.max(0, Math.round((Date.now() / 1000 - ts) / 60));
+  if (m < 1) return "gerade eben";
+  return m < 60 ? `vor ${m} Min.` : `vor ${Math.round(m / 60)} Std.`;
+};
 async function loadIgSt() {
   if (!$("#sett")) return;
   let d; try { d = await api("/igstories/status"); } catch { return; }
   const changed = JSON.stringify(d) !== JSON.stringify(IGST);
   IGST = d;
+  if (d?.vpn?.configured && d.vpn.ok) IG_VPN_ERR = "";
   if (changed) redrawSett();
   if (["anmelden", "bestätigung nötig"].includes(d.status)) setTimeout(loadIgSt, 3000);
 }
@@ -3571,30 +3578,83 @@ function igCard(row) {
   if (!d) return `<div class="icard"><small>Instagram</small>${row("hourglass_top", "Lädt …", "", 'data-s="none"')}</div>`;
   if (d.status === "nicht erreichbar" || (d.status === "aus" && /IGSTORIES_URL/.test(d.error || ""))) return `<div class="icard"><small>Instagram</small><p class="ihint">Der Dienst igstories ist nicht erreichbar (IGSTORIES_URL im Stack).</p></div>`;
   const v = d.vpn || {}, st = d.status, busy = st === "anmelden" || st === "bestätigung nötig";
-  const stIcon = st === "ok" ? "check_circle" : busy ? "hourglass_top" : st === "abgemeldet" ? "logout" : "error";
-  const vpnSub = !v.configured ? "Aus – Instagram sieht die IP des Servers (Rechenzentrum)"
-    : v.ok ? `An – Instagram sieht ${v.exit_ip || "deine Heim-IP"} · ${v.endpoint}` : `Getrennt – ${v.error || "Tunnel steht nicht"}`;
-  return `<div class="icard"><small>Instagram</small>
-    ${row(stIcon, esc(IG_ST_TEXT[st] || st), esc(d.error || (st === "ok" ? `${d.watch || 0} Personen im Blick` : "")), 'data-s="none"')}
-    ${st === "bestätigung nötig" ? row("pin", "Code eingeben", "Kam per Mail oder SMS von Instagram", 'data-s="igcode"') : ""}
-    ${!busy ? row("login", st === "ok" ? "Neu anmelden" : "Anmelden", d.username ? `Als ${d.username} – oder Benutzername und Passwort ändern` : "Mit Benutzername und Passwort", 'data-s="iglogin"') : ""}
-    ${row(v.configured ? (v.ok ? "vpn_lock" : "vpn_key_off") : "vpn_key", "VPN nach Hause", esc(vpnSub), 'data-s="igvpn"')}
-    ${v.configured && v.warn ? `<p class="ihint igs-warn"><span class="ms">warning</span>${esc(v.warn)}</p>` : ""}
-    ${v.configured ? row("delete", "VPN-Profil entfernen", "Danach gehen die Anfragen wieder direkt vom Server raus", 'data-s="igvpnoff"') : ""}
-    <p class="ihint">Der Dienst meldet sich nie von selbst neu an, auch nicht nach Updates oder Neustarts. Er benutzt nur die gemerkte Sitzung. Endet sie, steht hier „Abgemeldet“, bis du auf „Anmelden“ tippst. Mit einem WireGuard-Profil (z. B. FRITZ!Box → VPN → Gerät mit „Internet über VPN“) kommen alle Anfragen von zu Hause. Erst das Profil hochladen, dann anmelden.</p></div>`;
+  const stTone = st === "ok" ? "ok" : busy || st === "pause" ? "warn" : st === "aus" ? "off" : "err";
+  const stIcon = st === "ok" ? "check_circle" : st === "anmelden" ? "sync" : st === "bestätigung nötig" ? "pin" : st === "abgemeldet" ? "logout" : "error";
+  const vpnTone = IG_VPN_BUSY ? "warn" : v.configured ? (v.ok ? "ok" : "err") : "off";
+  const vpnLabel = IG_VPN_BUSY ? "Wird getestet …" : v.configured ? (v.ok ? "Aktiv" : "Getrennt") : "Aus";
+  const vpnIcon = IG_VPN_BUSY ? "sync" : v.configured ? (v.ok ? "vpn_lock" : "vpn_key_off") : "vpn_key";
+  const vpnErr = !IG_VPN_BUSY ? (IG_VPN_ERR || v.last_error || "") : "";
+  const cookieTip = st === "abgemeldet" && /App veraltet|Passwort-Login|sessionid/i.test(d.error || "");
+  const watchN = d.watch || 0;
+  return `<div class="icard ig-card">
+    <small>Instagram</small>
+    <div class="ig-box">
+      <div class="ig-box-h">
+        <span class="ms${st === "anmelden" ? " spin" : ""}">${stIcon}</span>
+        <b>Konto &amp; Anmeldung</b>
+        <span class="ig-pill ${stTone}">${esc(IG_ST_TEXT[st] || st)}</span>
+      </div>
+      <div class="ig-kv">
+        <div><span>Konto</span><b>${d.username ? esc(d.username) : "Noch keins hinterlegt"}</b></div>
+        ${st === "ok" ? `<div><span>Im Blick</span><b>${watchN} ${watchN === 1 ? "Person" : "Personen"}${d.last_poll ? ` · Abruf ${igAgo(d.last_poll)}` : ""}</b></div>`
+          : watchN ? `<div><span>Beobachtet</span><b>${watchN} ${watchN === 1 ? "Person" : "Personen"} (pausiert bis angemeldet)</b></div>` : ""}
+      </div>
+      ${st === "anmelden" ? `<div class="ig-alert warn"><span class="ms spin">sync</span><div><b>Anmeldung läuft …</b><p>Das dauert meist 10–30 Sekunden.</p></div></div>` : ""}
+      ${st === "bestätigung nötig" ? `<div class="ig-alert warn"><span class="ms">pin</span><div><b>Bestätigungscode nötig</b><p>Instagram hat dir einen Code per Mail oder SMS geschickt.</p></div></div>` : ""}
+      ${d.error && st !== "anmelden" ? `<div class="ig-alert ${st === "pause" ? "warn" : "err"}"><span class="ms">${st === "pause" ? "schedule" : "error"}</span><div><b>${st === "abgemeldet" ? "Nicht eingeloggt" : "Hinweis"}</b><p>${esc(d.error)}</p></div></div>` : ""}
+      <div class="ig-acts">
+        ${st === "bestätigung nötig" ? `<button type="button" class="ig-btn prim" data-s="igcode"><span class="ms">pin</span>Code eingeben</button>` : ""}
+        ${!busy ? `<button type="button" class="ig-btn ${cookieTip ? "" : "prim"}" data-s="iglogin"><span class="ms">login</span>${st === "ok" ? "Konto / Neu anmelden" : "Anmelden"}</button>` : ""}
+        ${!busy && cookieTip ? `<button type="button" class="ig-btn prim" data-s="igcookie"><span class="ms">cookie</span>Mit Browser-Cookie</button>` : ""}
+      </div>
+    </div>
+    <div class="ig-box">
+      <div class="ig-box-h">
+        <span class="ms${IG_VPN_BUSY ? " spin" : ""}">${vpnIcon}</span>
+        <b>VPN nach Hause (WireGuard)</b>
+        <span class="ig-pill ${vpnTone}">${esc(vpnLabel)}</span>
+      </div>
+      <div class="ig-kv">
+        ${v.configured && v.ok
+          ? `<div><span>Instagram sieht</span><b>${esc(v.exit_ip || "deine Heim-IP")} (Heimnetz)</b></div>
+             <div><span>Endpunkt</span><b>${esc(v.endpoint || "–")}</b></div>`
+          : v.configured
+          ? `<div><span>Instagram sieht</span><b>Nichts – Kill-Switch aktiv</b></div>
+             <div><span>Endpunkt</span><b>${esc(v.endpoint || "–")}</b></div>`
+          : `<div><span>Instagram sieht</span><b>Server-IP (Rechenzentrum – kein VPN)</b></div>`}
+      </div>
+      ${IG_VPN_BUSY ? `<div class="ig-alert warn"><span class="ms spin">sync</span><div><b>Teste VPN-Verbindung …</b><p>Prüft Tunnel und Heim-IP. Das kann bis zu 20 Sekunden dauern.</p></div></div>` : ""}
+      ${v.configured && !v.ok && !IG_VPN_BUSY ? `<div class="ig-alert err"><span class="ms">vpn_key_off</span><div><b>Tunnel getrennt</b><p>${esc(v.error || "Tunnel steht nicht – es geht nichts an Instagram raus.")}</p></div></div>` : ""}
+      ${vpnErr ? `<div class="ig-alert err"><span class="ms">error</span><div><b>Profil nicht übernommen${v.last_endpoint ? ` (${esc(v.last_endpoint)})` : ""}</b><p>${esc(vpnErr)}</p></div></div>` : ""}
+      ${v.configured && v.warn ? `<div class="ig-alert warn"><span class="ms">warning</span><div><b>Hinweis zum Profil</b><p>${esc(v.warn)}</p></div></div>` : ""}
+      <div class="ig-acts">
+        <button type="button" class="ig-btn prim" data-s="igvpn"${IG_VPN_BUSY ? " disabled" : ""}><span class="ms">upload_file</span>${v.configured ? "Anderes Profil (.conf)" : ".conf-Datei laden"}</button>
+        <button type="button" class="ig-btn" data-s="igvpnpaste"${IG_VPN_BUSY ? " disabled" : ""}><span class="ms">content_paste</span>Text einfügen</button>
+        ${v.configured ? `<button type="button" class="ig-btn danger" data-s="igvpnoff"${IG_VPN_BUSY ? " disabled" : ""}><span class="ms">delete</span>Entfernen</button>` : ""}
+      </div>
+    </div>
+    <details class="ig-help">
+      <summary>Anleitung &amp; Tipps (FRITZ!Box, Reihenfolge, Cookie)</summary>
+      <ul>
+        <li><b>Reihenfolge:</b> Erst das VPN einrichten, danach anmelden – so kommt schon der Login von deiner Heim-IP.</li>
+        <li><b>FRITZ!Box-Profil:</b> Internet → Freigaben → VPN (WireGuard) → Gerät hinzufügen → <b>„Gesamten Netzwerkverkehr über VPN senden“</b> aktivieren → <code>.conf</code> laden. Wichtig: Der Anschluss muss per IPv4 erreichbar sein (bei reinem IPv6 / DS-Lite erreicht der Docker-Server ihn nicht).</li>
+        <li><b>Keine Auto-Logins:</b> Der Dienst meldet sich nie von selbst neu an – auch nicht nach Updates oder Neustarts.</li>
+      </ul>
+    </details>
+  </div>`;
 }
 // Anmelden: Benutzername + Passwort (merkt sich der Dienst, Passwort kommt nie zurück) oder der Cookie „sessionid“ aus dem Browser.
 // Sind schon Zugangsdaten gemerkt, reicht ein Tipp auf „Anmelden“ mit leerem Passwort. Kein prompt(): das kann die WebView der Android-App nicht.
-function igLogin() {
+function igLogin(openCookie = false) {
   closeMenu();
   const known = IGST?.username || "";
   const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
   d.innerHTML = `<div class="ctx-back"></div><form class="sheet namesheet igsheet"><b>Bei Instagram anmelden</b>
     <label class="search"><span class="ms">person</span><input name="user" placeholder="Benutzername oder E-Mail" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(known)}"></label>
     <label class="search"><span class="ms">key</span><input name="pw" type="password" placeholder="${known ? "Passwort (leer = gemerktes)" : "Passwort"}" autocomplete="current-password"></label>
-    <details class="igsid"><summary>Stattdessen mit Browser-Cookie</summary>
+    <details class="igsid"${openCookie ? " open" : ""}><summary>Stattdessen mit Browser-Cookie</summary>
       <label class="search"><span class="ms">cookie</span><input name="sid" placeholder="Cookie „sessionid“" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-      <p class="ihint">instagram.com im Browser öffnen → Entwicklertools → Cookies → „sessionid“ kopieren.</p></details>
+      <p class="ihint">instagram.com im Browser öffnen → Entwicklertools (F12) → Cookies → „sessionid“ kopieren. Danach im Browser nicht abmelden, Tab einfach schließen.</p></details>
     <p class="ihint">Benutzername und Passwort bleiben nur auf deinem Server. Lädst du vorher ein VPN-Profil hoch, kommt auch die Anmeldung von zu Hause.</p>
     <button class="btn" type="submit">Anmelden</button></form>`;
   const f = d.querySelector("form");
@@ -3610,25 +3670,57 @@ function igLogin() {
     IGST = { ...IGST, status: "anmelden", error: "", username: pw ? user : IGST?.username }; redrawSett(); setTimeout(loadIgSt, 2500);
   };
   d.querySelector(".ctx-back").onclick = closeMenu;
-  document.body.append(d); setTimeout(() => (known ? f.pw : f.user).focus(), 60);
+  document.body.append(d); setTimeout(() => (openCookie ? f.sid : known ? f.pw : f.user).focus(), 60);
+}
+async function igVpnSubmit(confText) {
+  if (IG_VPN_BUSY) return;
+  const conf = (confText || "").trim();
+  if (conf.length < 20) { IG_VPN_ERR = "Profil ist leer oder zu kurz – bitte eine vollständige WireGuard-.conf wählen."; redrawSett(); return; }
+  if (conf.length > 20000) { IG_VPN_ERR = "Datei zu groß für ein WireGuard-Profil (max. 20 KB)."; redrawSett(); return; }
+  IG_VPN_BUSY = true; IG_VPN_ERR = ""; redrawSett();
+  try {
+    const v = await api("/igstories/vpn", { method: "PUT", body: JSON.stringify({ conf }) });
+    IG_VPN_BUSY = false; IG_VPN_ERR = "";
+    IGST = { ...IGST, vpn: v }; redrawSett();
+    toast(`VPN aktiv – Instagram sieht jetzt ${v.exit_ip}`);
+  } catch (e) {
+    IG_VPN_BUSY = false;
+    IG_VPN_ERR = e.message || "Unbekannter Fehler beim Testen des Profils";
+    redrawSett();
+  }
+  loadIgSt();
 }
 function igVpnUp() {
-  const inp = document.createElement("input"); inp.type = "file"; inp.accept = ".conf,text/plain";
+  if (IG_VPN_BUSY) return;
+  const inp = document.createElement("input"); inp.type = "file";
   inp.onchange = async () => {
     const f = inp.files?.[0]; if (!f) return;
-    if (f.size > 20000) return toast("Datei zu groß für ein WireGuard-Profil");
-    toast("Profil wird getestet …");
-    try {
-      const v = await api("/igstories/vpn", { method: "PUT", body: JSON.stringify({ conf: await f.text() }) });
-      IGST = { ...IGST, vpn: v }; redrawSett();
-      toast(`VPN an – Instagram sieht jetzt ${v.exit_ip}`);
-    } catch (e) { toast(`VPN-Profil nicht übernommen: ${e.message}`); }
-    loadIgSt();
+    if (f.size > 20000) { IG_VPN_ERR = `„${f.name}“ ist zu groß für ein WireGuard-Profil (max. 20 KB).`; redrawSett(); return; }
+    await igVpnSubmit(await f.text());
   };
   inp.click();
 }
+function igVpnPaste() {
+  if (IG_VPN_BUSY) return;
+  closeMenu();
+  const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
+  d.innerHTML = `<div class="ctx-back"></div><form class="sheet namesheet igsheet"><b>WireGuard-Profil einfügen</b>
+    <textarea class="ig-ta" name="conf" rows="8" placeholder="[Interface]\nPrivateKey = …\nAddress = …\n\n[Peer]\nPublicKey = …\nAllowedIPs = 0.0.0.0/0\nEndpoint = …:51820" spellcheck="false" autocomplete="off"></textarea>
+    <p class="ihint">Inhalt deiner WireGuard-.conf hier einfügen (kein OpenVPN). Bleibt nur auf deinem Server.</p>
+    <button class="btn" type="submit">Testen &amp; aktivieren</button></form>`;
+  const f = d.querySelector("form");
+  f.onsubmit = (e) => {
+    e.preventDefault();
+    const conf = f.conf.value.trim();
+    if (!conf) return f.conf.focus();
+    closeMenu();
+    igVpnSubmit(conf);
+  };
+  d.querySelector(".ctx-back").onclick = closeMenu;
+  document.body.append(d); setTimeout(() => f.conf.focus(), 60);
+}
 async function igVpnOff() {
-  try { const v = await api("/igstories/vpn", { method: "DELETE" }); IGST = { ...IGST, vpn: v }; redrawSett(); toast("VPN-Profil entfernt"); }
+  try { const v = await api("/igstories/vpn", { method: "DELETE" }); IG_VPN_ERR = ""; IGST = { ...IGST, vpn: v }; redrawSett(); toast("VPN-Profil entfernt"); }
   catch (e) { toast(`Ging nicht: ${e.message}`); }
 }
 async function waLogin() {
@@ -6188,8 +6280,10 @@ document.addEventListener("click", (e) => {
   if (a === "untis") return untisLogin();
   if (a === "walogin") return waLogin();
   if (a === "iglogin") return igLogin();
+  if (a === "igcookie") return igLogin(true);
   if (a === "igcode") return igsCode().then(() => setTimeout(loadIgSt, 4000));
   if (a === "igvpn") return igVpnUp();
+  if (a === "igvpnpaste") return igVpnPaste();
   if (a === "igvpnoff") return sure("VPN-Profil entfernen?", "Instagram sieht dann wieder die IP des Servers. Ein Wechsel der IP kann Instagram auffallen.", "Entfernen", true).then((ok) => ok && igVpnOff());
   if (a === "waoff") return sure("Von WhatsApp abmelden?", "IDA Chats zeigt dann keine Status und kein „online“ mehr. Das Gerät verschwindet auch am Handy unter „Verknüpfte Geräte“. Deine Chats in Beeper bleiben.", "Abmelden", true).then((ok) => ok && waOff());
   if (a === "untisoff") return sure("Von WebUntis abmelden?", "Die Lehrer-Chats verschwinden aus der Liste. In WebUntis selbst bleibt alles.", "Abmelden", true).then((ok) => ok && untisOff());

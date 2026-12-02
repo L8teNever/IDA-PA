@@ -42,12 +42,59 @@ def _ip_via(proxy: str, timeout: float = 20) -> str:
     return r.json()["ip"]
 
 
+def _split_endpoint(endpoint: str) -> tuple[str, int]:
+    ep = endpoint.strip()
+    if ep.startswith("["):
+        host, sep, rest = ep[1:].partition("]")
+        port_s = rest[1:] if sep and rest.startswith(":") else ""
+    else:
+        host, sep, port_s = ep.rpartition(":")
+        if not sep:
+            host, port_s = "", ""
+    if not host or not port_s.isdigit() or not (1 <= int(port_s) <= 65535):
+        raise VpnError(f"Ungültiger Endpunkt „{ep}“ – erwartet wird Adresse:Port")
+    return host, int(port_s)
+
+
+def _has_ipv6_route() -> bool:
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
+            s.connect(("2606:4700:4700::1111", 53))
+            return True
+    except OSError:
+        return False
+
+
+def _check_endpoint(endpoint: str) -> None:
+    """Prüft vor dem 20-Sekunden-Test, ob der Endpunkt überhaupt erreichbar sein kann (DNS & IPv4/IPv6)."""
+    host, port = _split_endpoint(endpoint)
+    try:
+        addrs = socket.getaddrinfo(host, port, type=socket.SOCK_DGRAM)
+    except OSError as e:
+        raise VpnError(f"Endpunkt „{host}“ lässt sich nicht auflösen (DNS-Fehler – stimmt die Adresse?)") from e
+    has_v4 = any(r[0] == socket.AF_INET for r in addrs)
+    has_v6 = any(r[0] == socket.AF_INET6 for r in addrs)
+    if not has_v4 and has_v6 and not _has_ipv6_route():
+        raise VpnError(f"Endpunkt „{host}“ hat nur IPv6 (z. B. DS-Lite), der Server-Container hat aber nur IPv4 – Tunnel nicht erreichbar")
+
+
 def parse(text: str) -> tuple[str, dict]:
     """Profil prüfen und für wireproxy aufbereiten. Gibt (bereinigtes Profil, Angaben ohne Schlüssel) zurück.
-    FRITZ!Box schreibt z. B. „DNS = 192.168.178.1, fritz.box“ – Namen statt Adressen versteht wireproxy nicht, die fliegen raus."""
-    text = (text or "").replace("\r\n", "\n").strip()
+    FRITZ!Box schreibt z. B. „DNS = 192.168.178.1, fritz.box“ (oder zwei DNS-Zeilen) – Namen versteht wireproxy nicht, die fliegen raus."""
+    text = (text or "").lstrip("\ufeff").replace("\r\n", "\n").strip()
     if len(text) > 20000:
         raise VpnError("Datei zu groß für ein WireGuard-Profil")
+    # Mehrfache DNS-Zeilen (z. B. FRITZ!Box: erst IP, dann „DNS = fritz.box“) einsammeln, bevor configparser die erste überschreibt
+    dns_raw: list[str] = []
+    in_itf = False
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("[") and s.endswith("]"):
+            in_itf = s[1:-1].strip() == "Interface"
+        elif in_itf and "=" in s and not s.startswith(("#", ";")):
+            k, v = s.split("=", 1)
+            if k.strip().lower() == "dns":
+                dns_raw.extend(d.strip() for d in v.split(",") if d.strip())
     cp = configparser.ConfigParser(strict=False, interpolation=None)
     cp.optionxform = str
     try:
@@ -60,12 +107,12 @@ def parse(text: str) -> tuple[str, dict]:
     for k, sec in (("PrivateKey", itf), ("Address", itf), ("PublicKey", peer), ("Endpoint", peer)):
         if not sec.get(k, "").strip():
             raise VpnError(f"Im Profil fehlt {k}")
-    dns = [d.strip() for d in itf.get("DNS", "").split(",") if d.strip()]
-    ips = []
-    for d in dns:
+    ips: list[str] = []
+    for d in dns_raw or [d.strip() for d in itf.get("DNS", "").split(",") if d.strip()]:
         try:
             ipaddress.ip_address(d)
-            ips.append(d)
+            if d not in ips:
+                ips.append(d)
         except ValueError:
             pass
     if ips:
@@ -73,8 +120,9 @@ def parse(text: str) -> tuple[str, dict]:
     elif "DNS" in itf:
         del itf["DNS"]
     allowed = [a.strip() for a in peer.get("AllowedIPs", "").split(",") if a.strip()]
-    warn = "" if "0.0.0.0/0" in allowed else ("AllowedIPs ohne 0.0.0.0/0: Internet läuft nicht durch den Tunnel – "
-                                               "in der FRITZ!Box beim Gerät „Internet über VPN“ einschalten und neu exportieren")
+    full_tunnel = "0.0.0.0/0" in allowed or ("0.0.0.0/1" in allowed and "128.0.0.0/1" in allowed)
+    warn = "" if full_tunnel else ("AllowedIPs ohne 0.0.0.0/0: Internet läuft nicht durch den Tunnel – "
+                                   "in der FRITZ!Box beim Gerät „Internet über VPN“ einschalten und neu exportieren")
     for s in [s for s in cp.sections() if s not in ("Interface", "Peer")]:
         cp.remove_section(s)   # eigene Proxy-Abschnitte setzen wir selbst
     lines = []
@@ -94,6 +142,9 @@ class Vpn:
         self.error = ""
         self.checked = 0.0
         self.info: dict = {}
+        self.last_error = ""
+        self.last_endpoint = ""
+        self.last_at = 0.0
         self._lock = threading.Lock()
 
     # ---------------- Dateien ----------------
@@ -117,14 +168,19 @@ class Vpn:
 
     def view(self) -> dict:
         if not self.configured():
+            if self.last_error:
+                return {"configured": False, "last_error": self.last_error, "last_endpoint": self.last_endpoint, "last_at": self.last_at}
             return {"configured": False}
         if not self.info:
             try:
                 self.info = parse(self.conf.read_text())[1]
             except (OSError, VpnError):
                 self.info = {}
-        return {"configured": True, "ok": self.ok, "exit_ip": self.exit_ip, "error": self.error, "checked": self.checked,
-                "endpoint": self.info.get("endpoint", ""), "address": self.info.get("address", ""), "warn": self.info.get("warn", "")}
+        out = {"configured": True, "ok": self.ok, "exit_ip": self.exit_ip, "error": self.error, "checked": self.checked,
+               "endpoint": self.info.get("endpoint", ""), "address": self.info.get("address", ""), "warn": self.info.get("warn", "")}
+        if self.last_error:
+            out["last_error"] = self.last_error
+        return out
 
     # ---------------- wireproxy ----------------
     def _stop(self) -> None:
@@ -154,11 +210,18 @@ class Vpn:
                 time.sleep(0.1)
         raise VpnError("WireGuard startet nicht (Proxy antwortet nicht)")
 
-    def _check(self) -> str:
+    def _check(self, endpoint: str = "") -> str:
         try:
             ip = _ip_via(self.proxy() or f"socks5h://127.0.0.1:{self.port}")
         except Exception as e:  # noqa: BLE001
-            raise VpnError("Kein Internet über den Tunnel – Endpunkt erreichbar? „Internet über VPN“ an?") from e
+            if self.proc and self.proc.poll() is not None:
+                err = (self.proc.stderr.read() or b"").decode(errors="replace").strip().splitlines()
+                raise VpnError(f"WireGuard beendet: {(err[-1] if err else 'unbekannter Fehler')[:200]}") from e
+            ep = endpoint or self.info.get("endpoint", "")
+            where = f"über {ep}" if ep else "über den Tunnel"
+            if "timeout" in type(e).__name__.lower() or "timed out" in str(e).lower():
+                raise VpnError(f"Zeitüberschreitung {where} – kommt der WireGuard-Port von außen per IPv4 an und ist „Internet über VPN“ aktiv?") from e
+            raise VpnError(f"Kein Internet {where} – Endpunkt erreichbar? „Internet über VPN“ an? ({type(e).__name__})") from e
         return ip
 
     def ensure(self, max_age: float = 600) -> str:
@@ -181,11 +244,19 @@ class Vpn:
 
     def set(self, text: str) -> dict:
         """Neues Profil: erst testen, nur bei Erfolg übernehmen; sonst bleibt das alte (falls es eins gab)."""
-        wg, info = parse(text)
+        info: dict = {}
+        try:
+            wg, info = parse(text)
+            if info.get("warn"):
+                raise VpnError(info["warn"])
+            _check_endpoint(info["endpoint"])
+        except VpnError as e:
+            self.last_error, self.last_endpoint, self.last_at = str(e)[:300], info.get("endpoint", ""), time.time()
+            raise
         with self._lock:
             try:
                 self._start(wg)
-                ip = self._check()
+                ip = self._check(info["endpoint"])
                 try:
                     if ip == _ip_direct():
                         raise VpnError("Über das Profil kommt dieselbe IP wie vom Server – der Tunnel führt nicht nach Hause")
@@ -193,9 +264,10 @@ class Vpn:
                     raise
                 except Exception:  # noqa: BLE001 – direkter Vergleich ist nur eine Zusatzprüfung
                     pass
-            except Exception:
+            except Exception as e:
                 self._stop()
                 self.ok = False
+                self.last_error, self.last_endpoint, self.last_at = str(e)[:300], info.get("endpoint", ""), time.time()
                 if not self.configured():
                     (self.data / "wireproxy.conf").unlink(missing_ok=True)   # enthält den Schlüssel – ohne Profil nicht liegen lassen
                 raise
@@ -205,6 +277,7 @@ class Vpn:
             os.chmod(tmp, 0o600)
             tmp.replace(self.conf)
             self.info, self.exit_ip, self.ok, self.error, self.checked = info, ip, True, "", time.time()
+            self.last_error, self.last_endpoint, self.last_at = "", "", 0.0
         log.info("VPN-Profil übernommen (Endpunkt %s, IP %s)", info["endpoint"], ip)
         return self.view()
 
@@ -214,6 +287,7 @@ class Vpn:
             for p in (self.conf, self.data / "wireproxy.conf"):
                 p.unlink(missing_ok=True)
             self.ok, self.exit_ip, self.error, self.info = False, "", "", {}
+            self.last_error, self.last_endpoint, self.last_at = "", "", 0.0
         log.info("VPN-Profil entfernt – Anfragen gehen wieder direkt raus")
 
     def shutdown(self) -> None:

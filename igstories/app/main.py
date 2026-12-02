@@ -140,6 +140,7 @@ def create_app(autostart: bool = True) -> FastAPI:
         try:
             view = await asyncio.to_thread(vpn.set, body.conf)
         except VpnError as e:
+            log.warning("VPN-Profil abgelehnt: %s", e)
             raise HTTPException(400, str(e)) from None
         await asyncio.to_thread(engine.apply_proxy)
         return view

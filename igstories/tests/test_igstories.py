@@ -24,7 +24,9 @@ def _item(pk, taken, kind=1, besties=False):
 def fresh_db(tmp_path, monkeypatch):
     monkeypatch.setenv("IG_DATA", str(tmp_path))
     from app.config import get_settings
+    from app.vpn import vpn as vpn_inst
     get_settings.cache_clear()
+    vpn_inst.last_error, vpn_inst.last_endpoint, vpn_inst.last_at = "", "", 0.0
     db._db = None
     db.init(":memory:")
     yield
@@ -254,11 +256,24 @@ def test_vpn_parse_fritzbox_profile():
     wg, info = parse(FRITZ)
     assert "DNS = 192.168.178.1" in wg and "fritz.box" not in wg and "[Socks5]" not in wg
     assert info == {"endpoint": "abc.myfritz.net:51820", "address": "192.168.178.201/24", "warn": ""}
+    # Zwei DNS-Zeilen (FRITZ!Box) + UTF-8-BOM: IP bleibt erhalten, Domainname fliegt raus
+    two_dns = "\ufeff" + FRITZ.replace("DNS = 192.168.178.1,fritz.box", "DNS = 192.168.178.1\nDNS = fritz.box")
+    wg2, _ = parse(two_dns)
+    assert "DNS = 192.168.178.1" in wg2 and "fritz.box" not in wg2
     assert "Internet über VPN" in parse(FRITZ.replace(",0.0.0.0/0", ""))[1]["warn"]
     with pytest.raises(VpnError, match="OpenVPN"):
         parse("client\ndev tun\nremote x 1194\n[Interface]\n")
     with pytest.raises(VpnError):
         parse(FRITZ.replace("Endpoint = abc.myfritz.net:51820", ""))
+
+
+def test_vpn_endpoint_ipv6_only_check(monkeypatch):
+    import socket
+    from app import vpn as vpnmod
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port, **kw: [(socket.AF_INET6, socket.SOCK_DGRAM, 17, "", ("2001:db8::1", port, 0, 0))])
+    monkeypatch.setattr(vpnmod, "_has_ipv6_route", lambda: False)
+    with pytest.raises(vpnmod.VpnError, match="IPv6"):
+        vpnmod._check_endpoint("abc.myfritz.net:51820")
 
 
 def test_api_vpn_and_login(monkeypatch, tmp_path):
@@ -267,7 +282,12 @@ def test_api_vpn_and_login(monkeypatch, tmp_path):
         assert c.get("/api/v1/vpn").json() == {"configured": False}
         r = c.put("/api/v1/vpn", json={"conf": "kein profil, nur text hier"})
         assert r.status_code == 400 and "WireGuard" in r.json()["detail"]
-        assert c.get("/api/v1/status").json()["vpn"] == {"configured": False}
+        vpn_st = c.get("/api/v1/status").json()["vpn"]
+        assert vpn_st["configured"] is False and "WireGuard" in vpn_st["last_error"]
+        # Ohne 0.0.0.0/0 sofort ablehnen (nicht 20 s warten) und Endpunkt merken
+        r2 = c.put("/api/v1/vpn", json={"conf": FRITZ.replace(",0.0.0.0/0", "")})
+        assert r2.status_code == 400 and "0.0.0.0/0" in r2.json()["detail"]
+        assert c.get("/api/v1/status").json()["vpn"]["last_endpoint"] == "abc.myfritz.net:51820"
         assert c.post("/api/v1/login", json={}).json() == {"ok": True}
         assert c.post("/api/v1/login", json={}).status_code == 409
         assert c.post("/api/v1/login", json={"username": "x"}).status_code == 400   # nur halb ausgefüllt

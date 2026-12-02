@@ -1689,6 +1689,51 @@ html.vt-run .conv .float, html.vt-run .conv .composer .attach, html.vt-run .conv
 .b .lp.igcard.igstory.over img, .b .lp.igcard.igstory.over video { filter: saturate(.55); }
 .icard .igs-warn { display: flex; align-items: center; gap: 6px; color: #e5a000; }
 .icard .igs-warn .ms { font-size: 16px; }
+/* Instagram-Einstellungskarte (Konten & Dienste): zwei klare Boxen für Konto und VPN, volle Fehlertexte statt abgeschnittener Zeilen */
+.ig-card { gap: 10px; }
+.ig-box { background: var(--surface-highest); border-radius: 16px; padding: 12px 13px; display: flex; flex-direction: column; gap: 10px; }
+.ig-box-h { display: flex; align-items: center; gap: 8px; }
+.ig-box-h > .ms { font-size: 20px; color: var(--muted); flex: none; }
+.ig-box-h > .ms.spin, .ig-alert > .ms.spin { animation: spin .9s linear infinite; }
+.ig-box-h b { font-size: 15px; font-weight: 600; flex: 1; min-width: 0; }
+.ig-pill { flex: none; font-size: 12px; font-weight: 600; line-height: 1; padding: 5px 9px; border-radius: 999px; letter-spacing: .01em; }
+.ig-pill.ok { color: #34d399; background: color-mix(in srgb, #10b981 18%, transparent); }
+.ig-pill.warn { color: #fbbf24; background: color-mix(in srgb, #f59e0b 18%, transparent); }
+.ig-pill.err { color: #f87171; background: color-mix(in srgb, #ef4444 18%, transparent); }
+.ig-pill.off { color: var(--muted); background: color-mix(in srgb, var(--on-surface) 9%, transparent); }
+.ig-kv { display: flex; flex-direction: column; gap: 5px; font-size: 13.5px; }
+.ig-kv > div { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 12px; }
+.ig-kv span { color: var(--muted); }
+.ig-kv b { font-weight: 500; overflow-wrap: anywhere; text-align: right; }
+.ig-alert { display: flex; align-items: flex-start; gap: 9px; padding: 10px 11px; border-radius: 12px; font-size: 13px; line-height: 1.42; }
+.ig-alert > .ms { font-size: 18px; flex: none; margin-top: 1px; }
+.ig-alert > div { min-width: 0; flex: 1; }
+.ig-alert b { display: block; font-size: 13px; font-weight: 600; margin-bottom: 2px; }
+.ig-alert p { margin: 0; overflow-wrap: anywhere; }
+.ig-alert.err { color: #fca5a5; background: color-mix(in srgb, #ef4444 14%, transparent); }
+.ig-alert.warn { color: #fcd34d; background: color-mix(in srgb, #f59e0b 14%, transparent); }
+.ig-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.ig-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 9px 13px; border: 0; border-radius: 12px;
+  background: color-mix(in srgb, var(--on-surface) 10%, transparent); color: var(--on-surface); font: inherit; font-size: 13.5px; font-weight: 500; cursor: pointer; transition: background-color .12s, opacity .12s; }
+.ig-btn .ms { font-size: 18px; }
+.ig-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--on-surface) 16%, transparent); }
+.ig-btn:disabled { opacity: .5; cursor: default; }
+.ig-btn.prim { background: var(--accent); color: var(--on-accent, #0b192c); }
+.ig-btn.prim:hover:not(:disabled) { filter: brightness(1.06); }
+.ig-btn.danger { color: #f87171; background: color-mix(in srgb, #ef4444 14%, transparent); }
+.ig-btn.danger:hover:not(:disabled) { background: color-mix(in srgb, #ef4444 22%, transparent); }
+.ig-help { margin: 2px 6px 2px; font-size: 12.5px; color: var(--muted); }
+.ig-help summary { cursor: pointer; padding: 4px 2px; font-weight: 500; }
+.ig-help ul { margin: 6px 0 2px; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; line-height: 1.45; }
+.ig-help b { color: var(--on-surface); font-weight: 600; }
+.ig-ta { width: 100%; box-sizing: border-box; resize: vertical; padding: 12px 14px; border: 0; border-radius: 14px;
+  background: var(--surface-high); color: var(--on-surface); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.45; outline: none; }
+body.light .ig-pill.ok { color: #047857; background: color-mix(in srgb, #10b981 16%, transparent); }
+body.light .ig-pill.warn { color: #b45309; background: color-mix(in srgb, #f59e0b 18%, transparent); }
+body.light .ig-pill.err { color: #b91c1c; background: color-mix(in srgb, #ef4444 14%, transparent); }
+body.light .ig-alert.err { color: #991b1b; background: color-mix(in srgb, #ef4444 11%, transparent); }
+body.light .ig-alert.warn { color: #92400e; background: color-mix(in srgb, #f59e0b 13%, transparent); }
+body.light .ig-btn.danger { color: #b91c1c; background: color-mix(in srgb, #ef4444 12%, transparent); }
 
 /* Unterseiten (Chat-Info und Einstellungen): eine Spalte, Kategorien mit Pfeil */
 .isub { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 640px; margin: 0 auto; }
