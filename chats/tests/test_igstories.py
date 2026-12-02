@@ -198,3 +198,31 @@ def test_like_story(client, monkeypatch):
     assert client.post(f"{API}/chats/1/igstories/402/like", json={"on": True}).status_code == 409   # abgelaufen
     assert client.post(f"{API}/chats/2/igstories/401/like", json={"on": True}).status_code == 404   # fremder Chat
     assert len(likes) == 2
+
+
+def test_merged_paging_keeps_old_stories_below_edge(monkeypatch):
+    """Zusammengeführt: Storys älter als die Grenze bleiben nicht oben stehen (sonst landet Weitergeblättertes mitten im Verlauf)."""
+    def msg(i, at):
+        return {"id": str(i), "sk": str(i), "at": at, "text": "x"}
+    raw = {"A": {"items": [msg(10, "2026-11-23T10:00:00Z"), msg(11, "2026-11-30T10:00:00Z")], "more": True, "oldest": "10"},
+           "B": {"items": [msg(20, "2026-11-29T10:00:00Z"), msg(21, "2026-12-02T10:00:00Z")], "more": True, "oldest": "20"}}
+    story = {"id": "igs:1", "at": "2026-11-22T10:00:00Z", "text": ""}   # älter als die abgeschnittene Nachricht 10 von A
+    late = {"id": "igs:2", "at": "2026-11-28T10:00:00Z", "text": ""}    # nach der letzten abgeschnittenen, vor der Grenze: bleibt
+
+    async def fetch(c, cur, direction, with_snaps=True):
+        return raw[c]
+
+    async def receipts(c, d):
+        return d
+    monkeypatch.setattr(api, "fetch_messages", fetch)
+    monkeypatch.setattr(api, "add_receipts", receipts)
+    monkeypatch.setattr(api, "shape_messages", lambda d, c: {**d, "items": [dict(m) for m in d["items"]]})
+
+    async def no_fail(c, items):
+        return None
+    monkeypatch.setattr(api, "mark_failed_edits", no_fail)
+    monkeypatch.setattr(igstories, "inject", lambda c, p, first: {**p, "items": [*p["items"], dict(story), dict(late)]} if c == "A" else p)
+    d = asyncio.run(api.group_messages(["A", "B"], ""))
+    ids = [m["id"] for m in d["items"]]
+    assert "A~igs:1" not in ids and "A~10" not in ids   # beide kommen mit der nächsten Seite von A
+    assert "A~igs:2" in ids and ids[0] == "A~igs:2"

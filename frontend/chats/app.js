@@ -2615,7 +2615,7 @@ const pinEnd = () => { const b = $("#msgs"); if (b && atBottom) b.scrollTop = b.
 // Verlauf neu gezeichnet, rückt der Verlauf um genau so viel nach, dass die oberste sichtbare Nachricht still steht. Von Hand statt mit
 // overflow-anchor, weil drawMsgs beim Nachladen älterer Nachrichten selbst korrigiert (sonst doppelt) und iOS das nicht sauber kann.
 // Gemerkt wird die Nachricht über ihre id – nach dem Neuzeichnen ist das Element ein anderes.
-let anchor = null;   // { id, off }: oberste sichtbare Nachricht und ihr Abstand zur Oberkante des Verlaufs
+let anchor = null;   // [{ id, off }]: oberste sichtbare Nachrichten und ihr Abstand zur Oberkante des Verlaufs
 const ANCH = ".bw[id^='m-'], .sysrow[id^='m-']";
 function setAnchor() {
   const b = $("#msgs"); anchor = null;
@@ -2623,12 +2623,15 @@ function setAnchor() {
   const top = b.getBoundingClientRect().top, els = b.querySelectorAll(ANCH);
   let lo = 0, hi = els.length - 1, hit = -1;   // binär suchen: lange Verläufe haben Hunderte Nachrichten, das läuft bei jedem Scrollen
   while (lo <= hi) { const mid = (lo + hi) >> 1; if (els[mid].getBoundingClientRect().bottom > top + 1) { hit = mid; hi = mid - 1; } else lo = mid + 1; }
-  if (hit >= 0) anchor = { id: els[hit].id, off: els[hit].getBoundingClientRect().top - top };
+  // Mehrere Kandidaten: Wird die oberste beim Neuzeichnen Teil eines Stapels (Album, „3×“), hält die nächste die Stelle
+  if (hit >= 0) anchor = [...Array(Math.min(4, els.length - hit)).keys()].map((k) => ({ id: els[hit + k].id, off: els[hit + k].getBoundingClientRect().top - top }));
 }
 function holdAnchor() {   // true: Stelle gehalten
-  const b = $("#msgs"), el = anchor && document.getElementById(anchor.id);
-  if (!b || !el || !b.contains(el)) return false;
-  const d = el.getBoundingClientRect().top - b.getBoundingClientRect().top - anchor.off;
+  const b = $("#msgs"); if (!b || !anchor) return false;
+  let a = null, el = null;
+  for (const x of anchor) { el = document.getElementById(x.id); if (el && b.contains(el)) { a = x; break; } }
+  if (!a) return false;
+  const d = el.getBoundingClientRect().top - b.getBoundingClientRect().top - a.off;
   if (Math.abs(d) >= 0.5) b.scrollTop += d;
   setAnchor();
   return true;
@@ -2702,9 +2705,11 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
   if (cascade) { const c0 = cascade; setTimeout(() => { if (cascade === c0) { cascade = null; const o = $("#older"); if (o && olderObs) { olderObs.unobserve(o); olderObs.observe(o); } } }, CAS_N * CAS_STEP + 320); }
   $("#conv").dataset.net = cur()?.merged ? "" : netKey(cur()?.network);   // eigene Nachrichten in Netzwerkfarbe, eingehende mit Akzenten in Netzwerkfarbe
   paint();
-  if (keepTop) box.scrollTop = box.scrollHeight - prevH + prevTop;
+  // Ältere geladen: an derselben Nachricht bleiben statt nur die Höhe oben draufzurechnen – greift auch, wenn sich oben ein Album oder
+  // „3×“-Stapel neu bildet oder darüber Bilder in anderer Höhe gezeichnet werden. Messpunkt „anker-weg“, falls die Stelle verloren geht.
+  if (keepTop) { if (!(prevAnchor && (anchor = prevAnchor) && holdAnchor())) { if (prevAnchor) diag("anker-weg", { older: true, merged: !!cur()?.merged }); box.scrollTop = box.scrollHeight - prevH + prevTop; } }
   else if (stick) { atBottom = true; box.scrollTop = box.scrollHeight; requestAnimationFrame(pinEnd); }
-  else if (!(prevAnchor && (anchor = prevAnchor) && holdAnchor())) box.scrollTop = prevTop;   // an derselben Nachricht bleiben, nicht nur an denselben Pixeln
+  else if (!(prevAnchor && (anchor = prevAnchor) && holdAnchor())) { if (prevAnchor) diag("anker-weg", { older: false, merged: !!cur()?.merged }); box.scrollTop = prevTop; }   // an derselben Nachricht bleiben, nicht nur an denselben Pixeln
   setAnchor();
   growth.disconnect(); growth.observe(box); for (const c of box.children) growth.observe(c);
   olderObs?.disconnect(); olderObs = null;

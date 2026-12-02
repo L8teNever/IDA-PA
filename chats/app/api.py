@@ -1261,7 +1261,11 @@ async def group_messages(members: list[str], cursor: str) -> dict:
         for c, p in pages:
             if not p or not p["items"]:
                 continue
-            keep = [m for m in p["items"] if (m.get("at") or "") >= edge or not m.get("sk")]
+            # Eingemischte Instagram-Storys haben keinen Cursor (sk). Liegen sie zeitlich bei den abgeschnittenen Nachrichten, kommen sie
+            # mit deren Seite wieder (inject nimmt deren Zeitraum) – blieben sie hier, stünden sie ganz oben, und alles Weitergeblätterte
+            # landete darunter mitten im schon sichtbaren Verlauf (der Chat springt beim Hochscrollen).
+            cut = max((m.get("at") or "" for m in p["items"] if m.get("sk") and (m.get("at") or "") < edge), default="")
+            keep = [m for m in p["items"] if (m.get("at") or "") >= edge or (not m.get("sk") and (not str(m.get("id", "")).startswith("igs:") or (cut and (m.get("at") or "") > cut)))]
             if len(keep) == len(p["items"]):
                 continue
             ks = [m["sk"] for m in keep if m.get("sk")]
