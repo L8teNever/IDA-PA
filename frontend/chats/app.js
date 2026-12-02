@@ -1269,8 +1269,13 @@ function infoHtml(c, d) {
       ${row("label", "Listen", esc(ORG.labels.filter((l) => inLabel(l, c)).map((l) => l.name).join(", ") || "In keiner Liste"), 'data-i="lists"')}
       ${!ownChat(c.id) ? row("archive", "Archivieren", "In Beeper archivieren – taucht bei einer neuen Nachricht wieder auf", 'data-i="arch"') : ""}
       ${!ida && !isKept(c.id) ? row("call_merge", "Mit anderem Chat zusammenführen", "", 'data-i="merge"') : ""}
-      ${c.merged ? `<button class="irow danger" data-i="split"><span class="ms">call_split</span><span class="it"><b>Zusammenführung aufheben</b></span></button>` : ""}
       </div>`],
+    ["zusammen", "call_merge", "Zusammengeführte Chats", c.merged ? c.merged.map((x) => netName(x.network)).join(" · ") : "",
+      c.merged ? `<div class="icard"><small>Chats darin</small>${c.merged.map((x) => { const a = chats.find((y) => y.id === x.id), p = other(a);
+        return `<div class="iperson">${netAv(x, true)}<span class="it"><b>${esc(clean(x.orig_title || x.title))}</b><small>${esc([netName(x.network), a?.untis && (a.subjects || []).join(", "), p?.phone, p?.username && "@" + p.username].filter(Boolean).join(" · "))}</small></span><button class="icon-btn iout" data-i="unone" data-chat="${esc(x.id)}" aria-label="${esc(netName(x.network))} herausnehmen" title="Herausnehmen"><span class="ms">link_off</span></button></div>`; }).join("")}
+      </div>
+      <div class="icard"><small>Gemeinsam</small>${row("tune", "Name, Profilbild, Standard", "Name und Profilbild des Chats, über welche App du standardmäßig sendest", 'data-i="gset"')}
+      <button class="irow danger" data-i="split"><span class="ms">call_split</span><span class="it"><b>Zusammenführung aufheben</b></span></button></div>` : ""],
     ["storys", "auto_stories", "Instagram-Storys", "Storys dieser Person im Chat", igsCard(c)],
   ].filter((x) => x[4].replace(/<[^>]*>|\s/g, ""));   // leere Seiten (z. B. keine Storys) gar nicht anbieten
   const pg = infoPage(), P = pages.find((x) => x[0] === pg);
@@ -1310,9 +1315,6 @@ function infoHtml(c, d) {
       <p class="ihint">Aus den geladenen Nachrichten</p></div>` : ""}</div>
     <div class="iitem" style="--o:7">${statsCard(c, STATS.get(c.id)?.d)}</div>
     <div class="iitem" style="--o:8">${bmCard(c)}</div>
-    ${c.merged ? `<div class="iitem" style="--o:9"><div class="icard"><small>Zusammengeführte Chats</small>${c.merged.map((x) => { const a = chats.find((y) => y.id === x.id), p = other(a);
-        return `<div class="iperson">${netAv(x, true)}<span class="it"><b>${esc(clean(x.orig_title || x.title))}</b><small>${esc([netName(x.network), a?.untis && (a.subjects || []).join(", "), p?.phone, p?.username && "@" + p.username].filter(Boolean).join(" · "))}</small></span><button class="icon-btn iout" data-i="unone" data-chat="${esc(x.id)}" aria-label="${esc(netName(x.network))} herausnehmen" title="Herausnehmen"><span class="ms">link_off</span></button></div>`; }).join("")}
-      ${row("tune", "Name, Profilbild, Standard", "", 'data-i="gset"')}</div></div>` : ""}
     ${!isGroup && !c.merged && other(one) && (other(one).username || other(one).email) ? `<div class="iitem" style="--o:11"><div class="icard">${other(one).username ? row("alternate_email", esc(other(one).username), "Benutzername") : ""}${other(one).email ? row("mail", esc(other(one).email), "E-Mail") : ""}</div></div>` : ""}
   </div></div></div>`;
 }
