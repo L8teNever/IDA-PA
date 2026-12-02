@@ -3433,7 +3433,6 @@ function igBar() {   // Startseite ganz oben: alle mit laufender Story, ungesehe
   if (!xs.length) return "";
   return `<div class="igbar" role="list" aria-label="Instagram-Storys">${xs.map((it) => `<button type="button" class="igb" role="listitem" data-igt="${esc(it.user_pk)}" title="Story von ${esc(clean(it.name))}">${igtRing(it)}<span class="pname"><span>${esc(clean(it.name))}</span></span></button>`).join("")}</div>`;
 }
-function igAgo(ts) { const m = Math.max(1, Math.round((Date.now() / 1000 - ts) / 60)); return m < 60 ? `vor ${m} Min.` : `vor ${Math.round(m / 60)} Std.`; }
 function drawIgList() {
   const L = $("#list");
   if (IG_TRAY.loaded && !IG_TRAY.enabled) { L.innerHTML = '<div class="empty igtlist"><span class="ms">auto_stories</span>Instagram-Storys sind nicht eingerichtet (Dienst igstories).</div>'; return; }
@@ -3719,7 +3718,6 @@ function igCard(row) {
   const vpnIcon = IG_VPN_BUSY ? "sync" : v.configured ? (v.ok ? "vpn_lock" : "vpn_key_off") : "vpn_key";
   const vpnErr = !IG_VPN_BUSY ? (IG_VPN_ERR || v.last_error || "") : "";
   const cookieTip = st === "abgemeldet" && /App veraltet|Passwort-Login|sessionid/i.test(d.error || "");
-  const watchN = d.watch || 0;
   return `<div class="icard ig-card">
     <small>Instagram</small>
     <div class="ig-box">
@@ -3730,8 +3728,7 @@ function igCard(row) {
       </div>
       <div class="ig-kv">
         <div><span>Konto</span><b>${d.username ? esc(d.username) : "Noch keins hinterlegt"}</b></div>
-        ${st === "ok" ? `<div><span>Im Blick</span><b>${watchN} ${watchN === 1 ? "Person" : "Personen"}${d.last_poll ? ` · Abruf ${igAgo(d.last_poll)}` : ""}</b></div>`
-          : watchN ? `<div><span>Beobachtet</span><b>${watchN} ${watchN === 1 ? "Person" : "Personen"} (pausiert bis angemeldet)</b></div>` : ""}
+        ${st === "ok" ? `<div><span>Story-Leiste</span><b>${d.last_poll ? `Abruf ${igAgo(d.last_poll)}` : "noch kein Abruf"}</b></div>` : ""}
       </div>
       ${st === "anmelden" ? `<div class="ig-alert warn"><span class="ms spin">sync</span><div><b>Anmeldung läuft …</b><p>Das dauert meist 10–30 Sekunden.</p></div></div>` : ""}
       ${st === "bestätigung nötig" ? `<div class="ig-alert warn"><span class="ms">pin</span><div><b>Bestätigungscode nötig</b><p>Instagram hat dir einen Code per Mail oder SMS geschickt.</p></div></div>` : ""}
