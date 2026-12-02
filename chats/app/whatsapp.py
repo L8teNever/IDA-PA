@@ -5,7 +5,8 @@ WhatsApp und liefert die Status deiner Kontakte und wer gerade online ist. Hier 
   „Gesehen“ merkt sich nur IDA Chats; WhatsApp und die Person erfahren davon nichts.
 - „online“ bzw. „zuletzt online …“ neben dem Namen.
 - „schreibt …“ / „nimmt Audio auf …“ in der Chatliste und als Tipp-Blase unten im offenen Chat (nur Einzelchats). Kommt per Long-Poll
-  (GET /typing?wait=…) ohne Verzögerung vom Dienst und als Ereignis „typing“ an die offenen Apps.
+  (GET /typing?wait=…) ohne Verzögerung vom Dienst und als Ereignis „typing“ an die offenen Apps. Mit angemeldetem Handy und
+  Einstellung „wa_typing_push“ (Standard an) kommt dazu eine Benachrichtigung – auch wenn die App zu ist (siehe _notify_typing).
 - Anmeldung per QR-Code in den Einstellungen (Konten & Dienste → WhatsApp).
 
 Zuordnung: Beeper nennt WhatsApp-Kontakte „@whatsapp_lid-<LID>:beeper.local“ (oder „@whatsapp_<Nummer>:…“) und gibt die Telefonnummer mit.
@@ -21,7 +22,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from . import api, bus, store
+from . import api, bus, push, store
 from .config import get_settings
 
 log = logging.getLogger("ida.chats.whatsapp")
@@ -35,8 +36,13 @@ MISS_S = 3600.0        # Status ohne passenden Chat: so lange nicht erneut bei B
 FIND_MAX = 5           # höchstens so viele Suchen pro Abgleich
 TYPING_ERR_S = 5.0    # Dienst hakt: so lange warten, bevor „schreibt …“ wieder abgefragt wird
 TYPING_OLD_S = 300.0  # Dienst kennt /typing noch nicht (altes Image): so lange nicht erneut fragen
+TYPING_NOTE_S = 60.0  # pro Chat und Art höchstens alle so viele Sekunden eine Meldung „schreibt …“ (Tippen stockt und setzt neu an)
 _typing: dict = {"seq": None, "items": {}, "ttl": 25, "last": {}}
-_state: dict = {"map": {}, "jids": [], "map_at": 0.0, "statuses": [], "presence": {}, "last_pres": None, "watch": "", "info": {}}
+# last: {Meldeschlüssel: state} zuletzt gesehen; sent: {(Schlüssel, state): Zeit} gegen Dauer-Meldungen; shown: {Schlüssel: Zeit} steht noch
+_typing_note: dict = {"last": {}, "sent": {}, "shown": {}}
+_titles: dict[str, str] = {}   # Chat-ID → Name aus Beeper (für die Meldung)
+_state: dict = {"map": {}, "jids": [], "map_at": 0.0, "statuses": [], "presence": {}, "last_pres": None, "watch": "", "info": {},
+          "delivered": {"since": 0, "items": {}}, "last_dlv": None}
 # Chats außerhalb der neuesten 200, die erst über einen Status gefunden wurden ({Chat-ID: [Kennungen]}), und erfolglose Suchen
 _extra: dict[str, list[str]] = {}
 _extra_info: dict[str, dict] = {}   # Name und Netzwerk dieser Chats (für die Liste „Status“, die sie auch zeigt, wenn sie nicht geladen sind)
@@ -94,6 +100,8 @@ async def build_map() -> dict[str, list[str]]:
             continue
         jids.add(jid)
         _add(out, str(c["id"]), ids)
+        if c.get("title"):
+            _titles[str(c["id"])] = str(c["title"])
     _state["jids"] = sorted(jids)
     for cid, ids in _extra.items():
         _add(out, cid, ids)
@@ -156,6 +164,7 @@ async def resolve_missing() -> None:
 # ---------------- Abgleich ----------------
 def _publish_presence() -> None:
     """Änderungen im Online-Status direkt an alle offenen Apps schicken, ohne Beeper oder die ganze Liste neu zu laden."""
+    _publish_delivered()
     cur = {cid: (p["online"], p["last_seen"]) for cid, ids in _state["map"].items() if (p := _presence_for(ids))}
     prev = _state.get("last_pres")
     _state["last_pres"] = cur
@@ -169,6 +178,36 @@ def _publish_presence() -> None:
         bus.publish({"type": "presence", "items": diff})
 
 
+def _take_presence(d: dict) -> None:
+    """Antwort von GET /presence übernehmen: Online-Status und Zustellbestätigungen."""
+    _state["presence"] = d.get("items") or {}
+    dl = d.get("delivered")
+    if isinstance(dl, dict):
+        _state["delivered"] = {"since": int(dl.get("since") or 0), "items": dl.get("items") or {}}
+
+
+def _delivered_for(ids: list[str]) -> dict | None:
+    """Bis wann meine Nachrichten in diesem Einzelchat angekommen sind ({at, since}, Unix-Sekunden). at = None: noch keine
+    Bestätigung seit `since` – davor Geschicktes ist unbekannt, danach Geschicktes noch nicht angekommen."""
+    d = _state["delivered"]
+    if not d.get("since"):
+        return None
+    at = max((int(t) for i in ids if (t := d["items"].get(i))), default=None)
+    return {"at": at, "since": d["since"]}
+
+
+def _publish_delivered() -> None:
+    """Neue Zustellbestätigungen („angekommen“) sofort an offene Apps – die Symbole neben der Uhrzeit ziehen nach."""
+    cur = {cid: v for cid, ids in _state["map"].items() if (v := _delivered_for(ids))}
+    prev = _state.get("last_dlv")
+    _state["last_dlv"] = cur
+    if prev is None or not bus.count():
+        return
+    diff = {cid: v for cid, v in cur.items() if prev.get(cid) != v}
+    if diff:
+        bus.publish({"type": "delivered", "items": diff})
+
+
 async def sync_presence() -> None:
     """Nur den Online-Status beim lokalen Dienst holen (~3 ms) und Änderungen sofort an die App melden."""
     if not _state["map"]:
@@ -176,7 +215,7 @@ async def sync_presence() -> None:
     async with _client() as c:
         r = await c.get("/presence")
         r.raise_for_status()
-        _state["presence"] = r.json().get("items") or {}
+        _take_presence(r.json())
     _publish_presence()
 
 
@@ -197,7 +236,7 @@ async def sync() -> None:
         await resolve_missing()
         r = await c.get("/presence")
         r.raise_for_status()
-        _state["presence"] = r.json().get("items") or {}
+        _take_presence(r.json())
     _publish_presence()
 
 
@@ -251,7 +290,7 @@ def _typing_for(ids: list[str]) -> dict | None:
     return {"state": best["state"], "at": best["at"]} if best else None
 
 
-def _publish_typing() -> None:
+def _publish_typing() -> dict:
     """Wer gerade schreibt, als Ereignis „typing“ an die offenen Apps: {Chat-ID: {state, at} oder None (aufgehört)}."""
     cur = {cid: t for cid, ids in _state["map"].items() if (t := _typing_for(ids))}
     prev = _typing["last"]
@@ -260,6 +299,53 @@ def _publish_typing() -> None:
     diff.update({cid: None for cid in prev if cid not in cur})
     if diff and bus.count():
         bus.publish({"type": "typing", "ttl": _typing["ttl"], "items": diff})
+    return cur
+
+
+def notify_wanted() -> bool:
+    return push.has_subs() and bool(push.prefs().get("wa_typing_push", True))
+
+
+def _title_of(key: str, cid: str) -> str:
+    meta = store.metas().get(key, {}) if key != cid else {}
+    return meta.get("name") or store.chat_name(cid) or _titles.get(cid) or _extra_info.get(cid, {}).get("title") or "WhatsApp"
+
+
+async def _notify_typing(cur: dict) -> None:
+    """Benachrichtigung, sobald jemand anfängt zu schreiben oder eine Sprachnachricht aufzunehmen (Wechsel auf „audio“ meldet sich neu).
+    Eine pro Chat unter dem Schlüssel der Chat-Meldung: Die echte Nachricht ersetzt sie danach. Hört die Person auf, ohne zu schicken,
+    wird sie in der Android-App wieder weggenommen. Stummgeschaltete Chats bleiben still."""
+    now = time.time()
+    by_key: dict[str, tuple[str, str]] = {}   # Meldeschlüssel → (echter Chat, state); bei zusammengeführten Chats die Gruppe
+    for cid, t in cur.items():
+        key = push.note_key(cid)
+        if key not in by_key or cid != key:
+            by_key[key] = (cid, t["state"])
+    prev = _typing_note["last"]
+    _typing_note["last"] = {k: v[1] for k, v in by_key.items()}
+    sent, shown = _typing_note["sent"], _typing_note["shown"]
+    m = push.mutes()
+    for key, (cid, state) in by_key.items():
+        if prev.get(key) == state or push.muted(cid, m) or (state == "typing" and prev.get(key) == "audio"):
+            continue
+        if now - sent.get((key, state), 0) < TYPING_NOTE_S:
+            continue
+        sent[(key, state)] = now
+        push.new_note(key)
+        shown[key] = push._noted.get(key, now)
+        body = "🎤 nimmt Audio auf …" if state == "audio" else "schreibt …"
+        meta = store.metas().get(key, {}) if key != cid else {}
+        try:
+            await push.send({"chat": key, "from": cid, "title": _title_of(key, cid)[:80], "body": body, "unread": 0,
+                             "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), "av": meta.get("avatar") or key})
+        except Exception as e:  # noqa: BLE001
+            log.warning("Push „schreibt“ für %s: %s", key, e)
+    for key in [k for k in shown if k not in by_key]:
+        at = shown.pop(key)
+        if push._noted.get(key, 0) <= at:   # keine echte Nachricht hinterher: „schreibt …“ wegnehmen
+            await push.dismiss(key)
+    for k in [k for k, t in sent.items() if now - t > 3600]:
+        sent.pop(k, None)
 
 
 async def sync_typing(wait: bool = True) -> None:
@@ -271,7 +357,11 @@ async def sync_typing(wait: bool = True) -> None:
         r.raise_for_status()
         d = r.json()
     _typing.update(seq=d.get("seq"), items=d.get("items") or {}, ttl=d.get("ttl") or 25)
-    _publish_typing()
+    cur = _publish_typing()
+    if notify_wanted():
+        await _notify_typing(cur)
+    else:
+        _typing_note["last"] = {}
 
 
 async def typing_loop() -> None:
@@ -279,11 +369,12 @@ async def typing_loop() -> None:
     while True:
         pause = 1.0
         try:
-            if enabled() and bus.count() and _state["map"]:
+            if enabled() and (bus.count() or notify_wanted()) and _state["map"]:
                 await sync_typing()
                 pause = 0.0
-            elif _typing["last"]:   # alle Apps zu: vergessen, damit beim Öffnen nichts Altes stehen bleibt
+            elif _typing["last"]:   # alle Apps zu und keine Meldungen gewünscht: vergessen, damit beim Öffnen nichts Altes stehen bleibt
                 _typing.update(seq=None, items={}, last={})
+                _typing_note["last"] = {}
         except asyncio.CancelledError:
             raise
         except httpx.HTTPStatusError as e:
@@ -307,6 +398,11 @@ def apply_list(items: list[dict]) -> list[dict]:
                 continue
             st = _statuses_for(ids)
             pr = _presence_for(ids)
+            dl = _delivered_for(ids)
+            if dl:
+                c["wa_dlv"] = dl
+            else:
+                c.pop("wa_dlv", None)
             if st or pr:
                 c["wa"] = {"n": len(st), "seen": all(s["id"] in seen for s in st), **(pr or {})}
             else:
@@ -343,19 +439,19 @@ async def chat_info(chat_id: str):
             _extra[chat_id] = ids
             _add(_state["map"], chat_id, ids)
     if not ids:
-        return {"items": [], "presence": None, "typing": None}
+        return {"items": [], "presence": None, "typing": None, "delivered": None}
     try:
         async with _client() as c:
             r = await c.get("/presence")
             if r.status_code == 200:
-                _state["presence"] = r.json().get("items") or {}
+                _take_presence(r.json())
                 _publish_presence()
     except httpx.HTTPError:
         pass
     seen = _seen_ids()
     items = [{"id": s["id"], "at": s["at"], "kind": s["kind"], "text": s.get("text") or "", "name": s.get("name") or "",
               "url": _media_url(s["file"]) if s.get("file") else "", "seen": s["id"] in seen} for s in _statuses_for(ids)]
-    return {"items": items, "presence": _presence_for(ids), "typing": _typing_for(ids)}
+    return {"items": items, "presence": _presence_for(ids), "typing": _typing_for(ids), "delivered": _delivered_for(ids)}
 
 
 @router.get("/whatsapp/chats")

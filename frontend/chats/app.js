@@ -8,7 +8,7 @@ const COLORS = ["rot", "orange", "gelb", "salbei", "gruen", "tuerkis", "blau", "
 let AUTOREAD = new Map();   // automatisch gelesen: ID → "open" (beim Öffnen), "always" (sofort, ohne Öffnen) oder "off" (trotz App-Regel aus)
 let ARNET = {};             // dasselbe pro App (z. B. gmessages = SMS): Netzwerk → "open" oder "always"
 let NEXT_ONLY = null;   // openDm: Filter, der beim nächsten Öffnen dieses Chats gilt
-let PREFS = { keys: "", snaps_quiet: false, snap_join: true, stt_local: false, stt_auto: false, stt_cf: "", snap_seen: "open", snap_open: false, mail_codes: false, mail_ok: false, auto_keep: false };   // Einstellungen für alle Geräte (im Dienst gespeichert)
+let PREFS = { keys: "", snaps_quiet: false, snap_join: true, stt_local: false, stt_auto: false, stt_cf: "", snap_seen: "open", snap_open: false, mail_codes: false, mail_ok: false, auto_keep: false, wa_typing_push: true };   // Einstellungen für alle Geräte (im Dienst gespeichert)
 let MUTES = new Map();   // stummgeschaltete Chats: ID → bis (ms, 0 = bis du es aufhebst)
 // Privat-Modus (Einstellungen pro Gerät, siehe pvApply weiter unten) – früh, weil Liste und Verlauf schon beim Start pvReapply() rufen
 const PV_KEY = "chats-privacy";
@@ -2401,6 +2401,55 @@ function seenOf(L, id) {
   if ((m.reactions || []).some((r) => !r.mine) || later.some((x) => !x.mine)) return { ...m, read_by: [{ name: "" }] };
   return m;
 }
+// Status jeder eigenen Nachricht neben der Uhrzeit (Wischen nach links), wie im Beeper-Bild: gestrichelter Kreis = gesendet, aber noch
+// nicht angekommen; voller Kreis = angekommen (bzw. gesendet, wo das Netzwerk „angekommen“ nicht meldet); ausgefüllt in Akzentfarbe = gelesen.
+// „Angekommen“ kennt nur WhatsApp (Zustellbestätigungen über den WhatsApp-Dienst, WA_DLV); gelesen gilt wie bei seenOf rückwirkend.
+const WA_DLV = new Map();   // Chat-ID → { at, since } (Unix-Sekunden): angekommen bis at; seit since zählt der Dienst mit
+let RC = null;
+function rcRead() {   // je Chat: bis wann meine Nachrichten als gelesen gelten (einmal pro Zeichnen, nicht pro Blase)
+  if (RC) return RC;
+  RC = new Map(); queueMicrotask(() => { RC = null; });
+  for (const x of S.msgs) {
+    if (isSys(x) || x.pending || !x.at || !(x.mine ? x.read_by?.length : true)) continue;
+    const k = x.chat || "", t = Date.parse(x.at) || 0;
+    if (t > (RC.get(k) || 0)) RC.set(k, t);
+  }
+  return RC;
+}
+function rcState(m) {
+  if (!m.mine || m.deleted || m.pending || !m.at) return "";
+  const t = Date.parse(m.at) || 0;
+  if (m.read_by?.length || (m.reactions || []).some((r) => !r.mine) || t <= (rcRead().get(m.chat || "") || 0)) return "read";
+  const d = WA_DLV.get(m.chat || S.id) || (m.chat ? null : cur()?.merged?.map((x) => WA_DLV.get(x.id)).find(Boolean));
+  if (!d) return "ok";
+  if (d.at && t / 1e3 <= d.at + 2) return "dlv";
+  return t / 1e3 >= d.since ? "sent" : "ok";
+}
+const RC_T = { sent: "Gesendet, noch nicht angekommen", dlv: "Angekommen", read: "Gelesen", ok: "Gesendet" };
+function rcIcon(m) {
+  const k = rcState(m); if (!k) return "";
+  const ring = k === "sent" ? '<circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.4 2.05" stroke-linecap="round"/>'
+    : k === "read" ? '<circle cx="8" cy="8" r="7.3" fill="currentColor"/>' : '<circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.4"/>';
+  return `<svg class="rc rc-${k}" viewBox="0 0 16 16" role="img" aria-label="${RC_T[k]}"><title>${RC_T[k]}</title>${ring}<path d="M5.1 8.3l2 2 3.9-4.1" fill="none" stroke="${k === "read" ? "var(--on-accent)" : "currentColor"}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+}
+// Neue Bestätigung (Live-Kanal) oder neu geladene Liste: nur die Symbole tauschen, nicht den Chat neu zeichnen
+function rcRefresh() {
+  for (const w of document.querySelectorAll("#msgs .bw.me")) {
+    const st = w.querySelector(":scope > .st"), m = st && bubbleMsg(w); if (!m) continue;
+    const old = st.querySelector(".rc"), html = rcIcon(m);
+    if ((old?.outerHTML || "") === html) continue;
+    if (old) old.remove();
+    if (html) st.insertAdjacentHTML("afterbegin", html);
+  }
+}
+function waDlvSet(items) {
+  let hit = false;
+  for (const [id, v] of Object.entries(items || {})) {
+    if (v && v.since) WA_DLV.set(id, v); else WA_DLV.delete(id);
+    if (id === S.id || cur()?.merged?.some((x) => x.id === id)) hit = true;
+  }
+  if (hit) rcRefresh();
+}
 function seenRow(m) {
   const r = (m.read_by || []).map((x) => clean(x.name)).filter(Boolean);
   const grp = cur()?.type === "group";
@@ -2759,7 +2808,7 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   const prog = m.pendingFile ? `<div class="prog"><i style="width:${Math.round((m.progress || 0) * 100)}%"></i></div>` : "";
   const mc = cur()?.merged, net = mc ? netKey((mc.find((x) => x.id === (m.chat || target())) || {}).network) : null;
   const rh = m.reply_to && !m.deleted && rmode !== "cont";
-  return `${name}${rh ? replyHead(m, net, rmode === "adj" || rmode === "adjx" ? rmode : "") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}${dupBadge(m)}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""} ${holdB(m, true)}"${m.abort ? ` style="--hd:-${holdT(m)}ms"` : ""}>${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${edTap(m) ? "edc" : ""} ${call ? "callbub" : ""} ${m.mine && m.by && !m.deleted ? "agent" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, (visual && !split) || stkOnly(m))}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : edTap(m) ? ` data-a="edits" data-id="${esc(m.id)}"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${editFail(m)}${seenBtn(m)}${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? fmtTime.format(new Date(m.at)) : ""}</span></div>`;
+  return `${name}${rh ? replyHead(m, net, rmode === "adj" || rmode === "adjx" ? rmode : "") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}${dupBadge(m)}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""} ${holdB(m, true)}"${m.abort ? ` style="--hd:-${holdT(m)}ms"` : ""}>${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${edTap(m) ? "edc" : ""} ${call ? "callbub" : ""} ${m.mine && m.by && !m.deleted ? "agent" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, (visual && !split) || stkOnly(m))}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : edTap(m) ? ` data-a="edits" data-id="${esc(m.id)}"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${editFail(m)}${seenBtn(m)}${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? `${m.mine ? rcIcon(m) : ""}${fmtTime.format(new Date(m.at))}` : ""}</span></div>`;
 }
 const NETS = [["ida", "ida"], ["untis", "untis"], ["snapchat", "snapchat"], ["instagram", "instagram"], ["whatsapp", "whatsapp"], ["signal", "signal"], ["telegram", "telegram"], ["discord", "discord"],
   ["messenger", "messenger"], ["facebook", "messenger"], ["gmessages", "gmessages"], ["google messages", "gmessages"], ["googlechat", "googlechat"], ["google chat", "googlechat"],
@@ -3446,6 +3495,9 @@ function waPresSet(id, p) {
   }
 }
 function waSyncList(items) {
+  const dl = {};
+  for (const c of items || []) if (c?.id && (c.wa_dlv || WA_DLV.has(c.id))) dl[c.id] = c.wa_dlv || null;
+  waDlvSet(dl);
   for (const c of items || []) {
     if (c?.wa && "online" in c.wa) waPresSet(c.id, c.wa);
     else if (c?.id && WA_PRES.has(c.id)) WA_PRES.delete(c.id);
@@ -3559,6 +3611,7 @@ async function waLoad(id) {
   WA_INFO.set(id, d);
   if (d.presence) waApplyPres({ [id]: d.presence });
   if ("typing" in d) waApplyTyping({ [id]: d.typing });
+  if ("delivered" in d) waDlvSet({ [id]: d.delivered });
   if (id === S.id) { waPresDraw(); waHeadRing(); }
   return d;
 }
@@ -4364,7 +4417,7 @@ document.addEventListener("touchend", () => {
 document.addEventListener("touchcancel", gestEnd);
 // Uhrzeiten: nach links ziehen. Weit genug gezogen rastet es ein (kurzes Ruckeln) und bleibt offen; zurück nach rechts schieben schließt es.
 const TS = { x: 0, y: 0, on: false, dead: false, open: false, sx: 0, snap: false };
-const TS_MAX = 64, TS_SNAP = 40;
+const TS_MAX = 80, TS_SNAP = 48;   // 80: Platz für Status-Kreis + Uhrzeit neben eigenen Nachrichten
 function tsSet(b, sx) { TS.sx = sx; b.style.setProperty("--sx", `${sx}px`); }
 document.addEventListener("touchstart", (e) => {
   // Auf eigenen Nachrichten ist Nach-links-Ziehen „Antworten“; Uhrzeiten dort nur schließen, nicht öffnen
@@ -5445,6 +5498,7 @@ function live(on) {
     if (d.type === "org") { loadOrg(); return; }
     if (d.type === "ui") { uiLoad(); return; }   // Privat-Modus / Hintergrund auf anderem Gerät geändert
     if (d.type === "presence" && d.items) { waApplyPres(d.items); return; }   // WhatsApp „online“/offline live nachziehen
+    if (d.type === "delivered" && d.items) { waDlvSet(d.items); return; }   // WhatsApp: Nachricht angekommen → Kreis neben der Uhrzeit
     if (d.type === "typing" && d.items) { waApplyTyping(d.items, d.ttl); return; }   // WhatsApp „schreibt …“ / „nimmt Audio auf …“
     if (d.type === "sched") { loadSched(); setTimeout(() => { if (S.id) loadMsgs({ quiet: true }); }, 500); return; }   // Geplantes wurde gesendet/geändert
     const gid = d.id && (grpOf(d.id)?.id || d.id);
@@ -6161,6 +6215,7 @@ function redrawSett() {
     push: `<div class="icard"><small>Benachrichtigungen</small>
       ${row(PUSH === "on" ? "notifications_active" : "notifications_off", "Benachrichtigungen", pushTxt, `data-s="push"${PUSH === "none" ? " disabled" : ""}`, `<span class="sw${PUSH === "on" ? " on" : ""}" aria-hidden="true"></span>`)}
       ${PUSH === "on" ? row("science", "Probemeldung", "Zeigt eine Benachrichtigung auf diesem Gerät", 'data-s="test"') : ""}
+      ${PUSH === "on" ? row("edit_note", "„schreibt …“ melden", PREFS.wa_typing_push ? "An – Meldung, sobald jemand in WhatsApp schreibt oder eine Sprachnachricht aufnimmt (nur Einzelchats)" : "Aus – nur echte Nachrichten melden sich", 'data-s="watyping"', `<span class="sw${PREFS.wa_typing_push ? " on" : ""}" aria-hidden="true"></span>`) : ""}
       <p class="ihint">Kostet keinen Akku: Der Server weckt das Handy nur, wenn eine Nachricht kommt.</p></div>`,
     stats: `${statsOverviewCard(row)}`,
     keys: keysCard(row),
@@ -6306,6 +6361,7 @@ document.addEventListener("click", (e) => {
   if (a === "keysreset") return setPrefs({ keys: "" }).then(() => toast("Alle Tastenkürzel auf Standard"));
   if (a === "snaps") return setPref("snaps_quiet", !PREFS.snaps_quiet);
   if (a === "autokeep") return setPref("auto_keep", !PREFS.auto_keep);
+  if (a === "watyping") return setPref("wa_typing_push", !PREFS.wa_typing_push);
   if (a === "mailcodes") { if (!PREFS.mail_ok) return toast("Der Mail-Dienst ist nicht eingerichtet (MAIL_URL)"); return setPref("mail_codes", !PREFS.mail_codes).then(loadCodes); }
   if (a === "fcmfile") return fcmUpload(t.dataset.k);
   if (a === "fcmdel") return fcmRemove();

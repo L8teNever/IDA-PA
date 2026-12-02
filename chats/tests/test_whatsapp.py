@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from app import api, bus, store, whatsapp
+from app import api, bus, push, store, whatsapp
 
 API = "/api/v1"
 LID, PN = "188686687809777", "4917652206200"
@@ -20,6 +20,7 @@ class FakeWa:
         self.statuses = [{"id": "3EB0AA", "ids": [LID, PN], "name": "Lena", "at": int(time.time()) - 600, "kind": "image", "text": "Hi", "file": "3EB0AA.jpg"},
                          {"id": "3EB0BB", "ids": ["999"], "name": "X", "at": int(time.time()) - 60, "kind": "text", "text": "andere", "file": ""}]
         self.presence = {LID: {"online": True, "last_seen": None, "at": int(time.time())}}
+        self.delivered = {"since": 1796200000, "items": {}}
         self.typing: dict = {}
         self.typing_seq = 0
         self.typing_paths: list[str] = []
@@ -45,7 +46,7 @@ class FakeWa:
                     outer.typing_paths.append(self.path)
                     return self.reply(200, {"seq": outer.typing_seq, "ttl": 25, "items": outer.typing})
                 if self.path == "/presence":
-                    return self.reply(200, {"items": outer.presence})
+                    return self.reply(200, {"items": outer.presence, "delivered": outer.delivered})
                 if self.path == "/status":
                     return self.reply(200, {"state": "qr", "qr": "2@abc", "qr_expires": 99, "me": "", "error": "", "statuses": 2, "watching": 1})
                 if self.path == "/qr.svg":
@@ -97,13 +98,14 @@ def wa(client, monkeypatch):
     monkeypatch.setattr(whatsapp, "find_chat", no_find)
     whatsapp._extra.clear()
     whatsapp._miss.clear()
-    whatsapp._state.update(map={}, jids=[], map_at=0.0, statuses=[], presence={}, last_pres=None, watch="")
+    whatsapp._state.update(map={}, jids=[], map_at=0.0, statuses=[], presence={}, last_pres=None, watch="", delivered={"since": 0, "items": {}}, last_dlv=None)
     whatsapp._typing.update(seq=None, items={}, ttl=25, last={})
+    whatsapp._typing_note.update(last={}, sent={}, shown={})
     with store._lock:
         whatsapp._db().execute("DELETE FROM wa_seen")
         store.db().commit()
     yield fake
-    whatsapp._state.update(map={}, jids=[], map_at=0.0, statuses=[], presence={}, last_pres=None, watch="")
+    whatsapp._state.update(map={}, jids=[], map_at=0.0, statuses=[], presence={}, last_pres=None, watch="", delivered={"since": 0, "items": {}}, last_dlv=None)
 
 
 def test_sync_ring_online_seen(client, wa):
@@ -214,6 +216,24 @@ def test_snapshot_refreshes_presence(client, wa, monkeypatch):
     assert hit2["items"][0]["wa"]["last_seen"] == 1796220123
 
 
+def test_delivered_live_sse(client, wa):
+    """Zustellbestätigung („angekommen“): in der Liste als wa_dlv, im Chat-Info und sofort live an offene Fenster."""
+    q = bus.subscribe()
+    try:
+        asyncio.run(whatsapp.sync())
+        assert q.empty()
+        assert whatsapp.apply_list([{"id": "48256"}])[0]["wa_dlv"] == {"at": None, "since": 1796200000}
+        wa.delivered["items"] = {PN: 1796220000}   # Bestätigung kam unter der Nummer, der Chat kennt beide Kennungen
+        asyncio.run(whatsapp.sync_presence())
+        assert q.get_nowait() == {"type": "delivered", "items": {"48256": {"at": 1796220000, "since": 1796200000}}}
+        asyncio.run(whatsapp.sync_presence())
+        assert q.empty()   # unverändert → nichts senden
+        assert whatsapp.apply_list([{"id": "48256"}, {"id": "7"}])[1].get("wa_dlv") is None
+        assert client.get(f"{API}/chats/48256/whatsapp").json()["delivered"]["at"] == 1796220000
+    finally:
+        bus.unsubscribe(q)
+
+
 def test_typing_live_sse(client, wa):
     """„schreibt …“ / „nimmt Audio auf …“ geht als Ereignis „typing“ an offene Fenster; erst ohne, dann mit Long-Poll-Stand."""
     asyncio.run(whatsapp.sync())
@@ -241,3 +261,43 @@ def test_typing_live_sse(client, wa):
         assert q.empty()
     finally:
         bus.unsubscribe(q)
+
+
+def test_typing_push(client, wa, monkeypatch):
+    """Meldung aufs Handy, sobald jemand anfängt zu schreiben bzw. aufnimmt – nicht bei jedem Long-Poll erneut, nicht stumm,
+    und wieder weggenommen, wenn keine Nachricht hinterherkommt."""
+    sent, gone = [], []
+
+    async def fake_send(p):
+        sent.append(p)
+        return 1
+
+    async def fake_dismiss(key):
+        gone.append(key)
+    monkeypatch.setattr(push, "has_subs", lambda: True)
+    monkeypatch.setattr(push, "send", fake_send)
+    monkeypatch.setattr(push, "dismiss", fake_dismiss)
+    monkeypatch.setattr(push, "mutes", lambda: {})
+    asyncio.run(whatsapp.sync())
+    now = int(time.time())
+
+    def step(items, seq):
+        wa.typing, wa.typing_seq = items, seq
+        asyncio.run(whatsapp.sync_typing())
+
+    step({LID: {"state": "typing", "at": now}}, 1)
+    assert [(p["chat"], p["body"]) for p in sent] == [("48256", "schreibt …")]
+    step({LID: {"state": "typing", "at": now + 1}}, 2)          # tippt weiter → keine zweite Meldung
+    step({LID: {"state": "audio", "at": now + 2}}, 3)           # nimmt jetzt auf → neue Meldung
+    assert [p["body"] for p in sent] == ["schreibt …", "🎤 nimmt Audio auf …"]
+    step({}, 4)                                                 # aufgehört ohne Nachricht → wegnehmen
+    assert gone == ["48256"]
+    step({LID: {"state": "typing", "at": now + 3}}, 5)          # gleich wieder: Sperre (60 s) – keine neue Meldung
+    assert len(sent) == 2
+    push.new_note("48256")                                      # echte Nachricht ersetzt die Meldung → nicht wegnehmen
+    step({}, 6)
+    assert gone == ["48256"]
+    monkeypatch.setattr(push, "prefs", lambda: {"wa_typing_push": False})
+    whatsapp._typing_note.update(sent={})
+    step({LID: {"state": "typing", "at": now + 4}}, 7)          # ausgeschaltet → still
+    assert len(sent) == 2

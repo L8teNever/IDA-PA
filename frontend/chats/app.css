@@ -734,11 +734,16 @@ body.kb .dock .recbar { margin-bottom: 8px; }
 
 /* Uhrzeit nur beim Wischen (bzw. am PC beim Drüberfahren), sonst unsichtbar und außerhalb */
 .bw .st { opacity: 0; left: calc(100cqw + 22px); transition: opacity .15s, translate .28s var(--ease-spring, ease); }
-.bw:not(.me) .st { translate: calc(var(--sx, 0px) * -1) -50%; }
-/* Fremde Blasen enden vor der Uhrzeit-Spalte (TS_MAX 64px − 22px Abstand + ~34px Uhrzeit), damit die eingeblendete Zeit nie verdeckt wird */
+/* Fremde: 16px weiter draußen, damit ihre Uhrzeit bei TS_MAX 80px an derselben Stelle landet wie früher bei 64px */
+.bw:not(.me) .st { left: calc(100cqw + 38px); translate: calc(var(--sx, 0px) * -1) -50%; }
+/* Fremde Blasen enden vor der Uhrzeit-Spalte (TS_MAX 80px − 38px Abstand + ~34px Uhrzeit), damit die eingeblendete Zeit nie verdeckt wird */
 .bw:not(.me) { max-width: min(84%, 600px, calc(100% - 52px)); }
 .bw.me .st { left: calc(100% + 22px); }
 .msgs.ts .bw .st, .msgs.tsopen .bw .st { opacity: 1; }
+/* Eigene: Status-Kreis vor der Uhrzeit (gestrichelt = gesendet, voll = angekommen, ausgefüllt = gelesen) */
+.bw.me .st { display: inline-flex; align-items: center; gap: 4px; }
+.st .rc { width: 14px; height: 14px; flex: none; }
+.st .rc-read { color: var(--accent); }
 @media (hover: hover) and (pointer: fine) { .bw:hover .st { opacity: 1; left: calc(100% + 8px); } .bw.me:hover .st { left: auto; right: calc(100% + 8px); } }
 /* Mit Antwort-Pfeil (liegt direkt neben der Blase) rückt die Uhrzeit dahinter, statt auf dem Pfeil zu liegen */
 @media (hover: hover) and (pointer: fine) { .bw:hover:has(> .rep) .st { left: calc(100% + 44px); } .bw.me:hover:has(> .rep) .st { left: auto; right: calc(100% + 44px); } }

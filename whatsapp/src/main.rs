@@ -74,6 +74,17 @@ struct TypingInfo {
     at: i64,
 }
 
+/// Zustellbestätigungen (Einzelchats): bis wann meine Nachrichten bei der Person angekommen sind. delivered.json im Datenordner,
+/// damit ein Neustart nicht alles wieder auf „nur gesendet“ setzt.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Delivered {
+    /// seit wann der Dienst mitzählt: ältere Nachrichten ohne Bestätigung sind „unbekannt“, nicht „nicht angekommen“
+    since: i64,
+    /// Kennung (LID und Nummer, Benutzerteil) → Zeitpunkt der neuesten Bestätigung (Unix-Sekunden). Alles, was ich davor
+    /// geschickt habe, ist angekommen: WhatsApp stellt in Reihenfolge zu, die Bestätigung kommt erst, wenn das Handy online ist.
+    items: HashMap<String, i64>,
+}
+
 #[derive(Default)]
 struct Inner {
     /// start | qr | verbinde | verbunden | getrennt | abgemeldet | qr_abgelaufen
@@ -94,6 +105,7 @@ struct Inner {
     subscribed: HashSet<String>,
     client: Option<Arc<Client>>,
     logged_out: bool,
+    delivered: Delivered,
 }
 
 struct App {
@@ -146,6 +158,30 @@ impl App {
         }
         if changed {
             self.typing_changed();
+        }
+    }
+    /// Bestätigung „angekommen“ (oder gelesen/abgespielt – das schließt angekommen ein) für eine Person übernehmen
+    fn set_delivered(&self, ids: Vec<String>, at: i64) {
+        let snap = {
+            let mut g = self.lock();
+            let mut changed = false;
+            for u in ids {
+                let e = g.delivered.items.entry(u).or_insert(0);
+                if at > *e {
+                    *e = at;
+                    changed = true;
+                }
+            }
+            if !changed {
+                return;
+            }
+            g.delivered.clone()
+        };
+        if let Ok(b) = serde_json::to_vec(&snap) {
+            let tmp = self.data.join("delivered.json.tmp");
+            if std::fs::write(&tmp, b).is_ok() {
+                let _ = std::fs::rename(tmp, self.data.join("delivered.json"));
+            }
         }
     }
     fn status_file(&self) -> PathBuf {
@@ -452,6 +488,28 @@ async fn on_event(app: Shared, event: Arc<Event>, client: Arc<Client>) {
             let ids = alt_ids(&client, &p.source.sender).await;
             app.set_typing(ids, state, ord);
         }
+        Event::Receipt(r) => {
+            // Nur Einzelchats und nur Bestätigungen der anderen Person (nicht meiner eigenen Geräte). Kommt auch für Nachrichten,
+            // die Beeper (ein anderes verknüpftes Gerät) geschickt hat – WhatsApp schickt Bestätigungen an alle meine Geräte.
+            use whatsapp_rust::wacore::types::presence::ReceiptType;
+            let src = &r.source;
+            let chat = src.chat.to_string();
+            if src.is_from_me || src.is_group || chat.ends_with("@g.us") || chat.ends_with("@broadcast") || chat.ends_with("@newsletter") {
+                return;
+            }
+            if !matches!(r.r#type, ReceiptType::Delivered | ReceiptType::Read | ReceiptType::Played) {
+                return;
+            }
+            let mut ids = alt_ids(&client, &src.chat).await;
+            if let Some(alt) = &src.sender_alt {
+                let u = alt.user.to_string();
+                if !ids.contains(&u) {
+                    ids.push(u);
+                }
+            }
+            // nie in der Zukunft (falsche Uhr am Handy der anderen Person)
+            app.set_delivered(ids, r.timestamp.as_secs().min(now()));
+        }
         Event::HistorySync(h) if h.sync_type() == SYNC_STATUS_V3 => {
             if let Some(hs) = h.get() {
                 on_status_history(app.clone(), client.clone(), hs).await;
@@ -519,6 +577,7 @@ async fn wa_loop(app: Shared) {
             EventKind::Presence,
             EventKind::ChatPresence,
             EventKind::Messages,
+            EventKind::Receipt,
             EventKind::HistorySync,
         ];
         let bot = Bot::builder().with_backend(store).with_history_sync_admission(OnlyStatusHistory).on_event_for(&kinds, move |ev, client| {
@@ -638,7 +697,8 @@ async fn put_watch(State(app): State<Shared>, Json(body): Json<WatchIn>) -> impl
 }
 
 async fn presence(State(app): State<Shared>) -> impl IntoResponse {
-    Json(json!({ "items": app.lock().presence.clone() }))
+    let g = app.lock();
+    Json(json!({ "items": g.presence.clone(), "delivered": { "since": g.delivered.since, "items": g.delivered.items.clone() } }))
 }
 
 #[derive(Deserialize)]
@@ -716,8 +776,15 @@ fn main() {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
+    let mut delivered: Delivered = std::fs::read(data.join("delivered.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    if delivered.since == 0 {
+        delivered.since = now();
+    }
     let app: Shared = Arc::new(App {
-        inner: Mutex::new(Inner { state: "start".into(), statuses, since: now(), ..Default::default() }),
+        inner: Mutex::new(Inner { state: "start".into(), statuses, since: now(), delivered, ..Default::default() }),
         data,
         token,
         restart: Notify::new(),

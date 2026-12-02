@@ -157,7 +157,7 @@ def set_net_autoread(net: str, mode: str) -> None:
 # mail_codes: neue Mails nach Bestätigungscodes durchsuchen und sie auf der Startseite zeigen (mailcodes.py)
 # stt_local: Sprachnachrichten lokal mit Whisper in Text umwandeln (aus = Beeper), stt_auto: neue Sprachnachrichten von selbst umwandeln (aus = erst beim Antippen)
 # auto_keep: aktive Chats automatisch sichern (keep.py) – Statistiken nutzen diese Sicherung direkt ohne doppeltes Speichern
-PREFS = {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "auto_keep": False}
+PREFS = {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "auto_keep": False, "wa_typing_push": True}
 # snap_seen: wann ein Snap in Snapchat als geöffnet gilt – "open" beim Öffnen des Chats, "button" nur über den Knopf am Snap
 # stt_cf: Cloudflare-Modell fürs Umwandeln (z. B. @cf/openai/whisper-large-v3-turbo); leer = nicht Cloudflare. Gesetzt geht es vor stt_local.
 # keys: eigene Tastenkürzel als JSON {aktion: "Ctrl+Shift+KeyX" | ""} (leer = Standards), für alle Geräte
@@ -390,9 +390,13 @@ async def dismiss(key: str) -> None:
         log.debug("Meldung wegnehmen %s: %s", key, e)
 
 
+_noted: dict[str, float] = {}   # Chat → wann zuletzt eine Meldung rausging (whatsapp.py: „schreibt …“ nur wegnehmen, wenn sie noch steht)
+
+
 def new_note(key: str) -> None:
     """Neue Meldung raus: das nächste Gelesen muss sie wieder wegnehmen dürfen."""
     _dismissed.pop(key, None)
+    _noted[key] = time.time()
 
 
 # ---------------- Schnittstelle ----------------
@@ -447,6 +451,7 @@ class Prefs(BaseModel):
     stt_auto: bool | None = None
     mail_codes: bool | None = None
     auto_keep: bool | None = None
+    wa_typing_push: bool | None = None
     stt_cf: str | None = Field(default=None, max_length=80, pattern=r"^(@cf/[\w./-]+)?$")
     snap_seen: str | None = Field(default=None, pattern=r"^(open|button)$")
     keys: str | None = Field(default=None, max_length=4000)
