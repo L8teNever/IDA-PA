@@ -340,7 +340,19 @@ async fn wa_loop(app: Shared) {
             }
         };
         let a = app.clone();
-        let bot = Bot::builder().with_backend(store).on_event(move |ev, client| {
+        // nur die Ereignisse, die wir brauchen; den Verlauf (History-Sync nach dem Koppeln) nicht laden – spart viel Speicher
+        let kinds = [
+            EventKind::PairingQrCode,
+            EventKind::PairingQrCodesExhausted,
+            EventKind::PairSuccess,
+            EventKind::Connected,
+            EventKind::Disconnected,
+            EventKind::LoggedOut,
+            EventKind::TemporaryBan,
+            EventKind::Presence,
+            EventKind::Messages,
+        ];
+        let bot = Bot::builder().with_backend(store).skip_history_sync().on_event_for(&kinds, move |ev, client| {
             let a = a.clone();
             async move { on_event(a, ev, client).await }
         });

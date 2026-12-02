@@ -234,7 +234,7 @@ services:
       WA_TOKEN: ${WHATSAPP_TOKEN:-}
     volumes:
       - whatsapp-data:/data    # whatsapp.db (Sitzung/Schlüssel – nicht löschen, sonst neu scannen), status.json, media/
-    mem_limit: ${WHATSAPP_MEM:-512m}
+    mem_limit: ${WHATSAPP_MEM:-1g}
     labels:
       com.centurylinklabs.watchtower.enable: "true"
 
