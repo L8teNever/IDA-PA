@@ -1881,6 +1881,15 @@ body.light ::-webkit-scrollbar-thumb:hover { background-color: rgba(0,0,0,.35); 
 /* WhatsApp (whatsapp.py): Status als durchgehender Ring ums Profilbild (innen hohl, das Bild bleibt sichtbar), „online“ neben dem Namen */
 .igring.waring { background: #25d366; }
 .igring.waring.seen { background: color-mix(in srgb, var(--on-surface) 45%, transparent); }
+/* Kontaktinfo: Ring ums große Profilbild */
+.ihero > .igring { padding: 4px; animation: pop .3s var(--ease-spring, ease-out); }
+.ihero > .igring > .av { width: 120px; height: 120px; font-size: 44px; box-shadow: 0 0 0 4px var(--surface, #000); }
+.ihero > .igring.seen { padding: 3px; }
+.ihero > .igring.seen > .av { width: 122px; height: 122px; }
+@container (min-width: 820px) {
+  .info .ihero > .igring > .av { width: 112px; height: 112px; box-shadow: 0 0 0 4px var(--surface-high); }
+  .info .ihero > .igring.seen > .av { width: 114px; height: 114px; }
+}
 .rtn { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px; }
 .rtn .rtitle { flex: 0 1 auto; min-width: 0; }
 .waon { flex: none; font-size: 12px; font-weight: 500; color: #1fa855; white-space: nowrap; }

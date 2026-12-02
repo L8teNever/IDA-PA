@@ -1277,7 +1277,7 @@ function infoHtml(c, d) {
   <div class="ibody"><div class="isub">${P[4]}</div></div>`;
   return `<div class="ihead"><button class="icon-btn" data-i="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>${isGroup ? "Gruppeninfo" : "Kontaktinfo"}</b></div>
   <div class="ibody"><div class="icols"><div class="icol l">
-    <div class="iitem" style="--o:1"><div class="ihero">${avatar(title, c.av || c.id)}<div class="iname-row"><h2>${esc(title)}</h2>${!ida ? '<button type="button" class="icon-btn iname-btn" data-i="rename" aria-label="Namen ändern" title="Namen ändern"><span class="ms">edit</span></button>' : ""}</div><p>${esc(sub)}</p>
+    <div class="iitem" style="--o:1"><div class="ihero">${waRing(c, avatar(title, c.av || c.id), 'data-i="wast" data-k="0"')}<div class="iname-row"><h2>${esc(title)}</h2>${!ida ? '<button type="button" class="icon-btn iname-btn" data-i="rename" aria-label="Namen ändern" title="Namen ändern"><span class="ms">edit</span></button>' : ""}</div><p>${esc(sub)}</p>
       <div class="iacts">
         <button data-i="chat"><span class="ms">chat</span>Chat</button>
         <button data-i="pin"><span class="ms">push_pin</span>${pinned ? "Gelöst" : "Anpinnen"}</button>
@@ -3207,9 +3207,22 @@ function igRing(c, av) {
 // Ring: durchgehender Kreis in WhatsApp-Grün, solange die Person einen Status hat; grau, wenn du alle gesehen hast. Antippen zeigt ihn
 // (gleicher Betrachter wie Instagram). „Gesehen“ merkt sich nur IDA Chats – WhatsApp und die Person erfahren davon nichts.
 const WA_INFO = new Map();   // Chat → { items, presence } (frisch beim Öffnen des Chats)
-function waRing(c, av) {
-  const w = c?.wa; if (!w?.n) return av;
-  return `<span class="igring waring ${w.seen ? "seen" : ""}" data-a="wasview" role="button" aria-label="Status ansehen" title="Status ansehen">${av}</span>`;
+// Frisch geladene Status (WA_INFO, beim Öffnen von Chat/Kontaktinfo) gehen vor den Angaben aus der Chatliste (c.wa) – die kennt
+// ältere Chats außerhalb der neuesten 200 nicht und ist bis zu 10 Minuten alt.
+function waSt(c) {
+  const items = c && WA_INFO.get(c.id)?.items;
+  if (items) return { n: items.length, seen: items.every((x) => x.seen) };
+  return c?.wa;
+}
+function waRing(c, av, attr = 'data-a="wasview"') {
+  const w = waSt(c); if (!w?.n) return av;
+  return `<span class="igring waring ${w.seen ? "seen" : ""}" ${attr} role="button" aria-label="Status ansehen" title="Status ansehen">${av}</span>`;
+}
+// Ring im Kopf des offenen Chats nachziehen, wenn neue Status-Daten da sind
+function waHeadRing() {
+  const c = cur(), box = $(".chead .cinfo"), old = box?.firstElementChild; if (!c || !old || c.ig?.pks?.length) return;
+  const html = waRing(c, avatar(clean(c.title || "Chat"), c.av || S.id));
+  if (old.outerHTML !== html) old.outerHTML = html;
 }
 function waWhen(ts) {
   const d = new Date(ts * 1000), days = Math.round((new Date(new Date().toDateString()) - new Date(d.toDateString())) / 864e5), t = fmtTime.format(d);
@@ -3224,7 +3237,7 @@ function waTag(p, head = false) {
 async function waLoad(id) {
   const d = await api(`/chats/${encodeURIComponent(id)}/whatsapp`);
   WA_INFO.set(id, d);
-  if (id === S.id) { const el = $(".chead .wat"); if (el) el.innerHTML = waTag(d.presence, true); }
+  if (id === S.id) { const el = $(".chead .wat"); if (el) el.innerHTML = waTag(d.presence, true); waHeadRing(); }
   return d;
 }
 const waChat = (c) => !!c && (c.wa || /whatsapp/i.test(String(c.network || "")));
@@ -3378,7 +3391,12 @@ async function storyView(id, given = null, start = null) {
     d.classList.add("out"); setTimeout(() => d.remove(), 180);
     drawList();
     const hr = $(".chead .igring"), hc = cur(); if (hr && hc?.ig?.pks) hr.classList.toggle("seen", hc.ig.pks.every((pk) => IGS_SEEN.has(pk)));
-    if (given) { const all = items.every((m) => m.story.seen); for (const x of [chatOf(id), cur()]) if (x?.id === id && x.wa) x.wa.seen = all; drawList(); if (hr?.classList.contains("waring")) hr.classList.toggle("seen", all); }
+    if (given) {
+      const all = items.every((m) => m.story.seen); for (const x of [chatOf(id), cur()]) if (x?.id === id && x.wa) x.wa.seen = all;
+      const wi = WA_INFO.get(id); if (wi?.items) { const seen = new Set(items.filter((m) => m.story.seen).map((m) => m.story.wa)); for (const x of wi.items) if (seen.has(x.id)) x.seen = true; }
+      drawList(); if (hr?.classList.contains("waring")) hr.classList.toggle("seen", all);
+      if ($("#info") && cur()?.id === id) redrawInfo();
+    }
   };
   let held = 0, hT = 0;
   d.addEventListener("pointerdown", (e) => { if (!e.target.closest(".sv-tap")) return; held = 0; hT = setTimeout(() => { held = 1; pause(true); }, 220); });
