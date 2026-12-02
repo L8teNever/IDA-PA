@@ -221,8 +221,8 @@ Browser (chats.example.com, Cloudflare Access) ──> chats :8000 ──MCP─�
   „Nur für mich löschen“. Fremde: „Für mich löschen“. Läuft über `DELETE /v1/chats/{id}/messages/{id}?forEveryone=…` der Beeper-REST-API.
   Für mich Gelöschtes blendet der Dienst zusätzlich selbst aus.
 - **Gelöschtes bleibt lesbar:** Der Dienst merkt sich jede Nachricht, die er einmal gesehen hat (`chats.db` im Volume `chats-data`,
-  `DATA_DIR=/data`). Meldet Beeper eine Nachricht später als gelöscht, steht in der Blase „Diese Nachricht wurde gelöscht“ und darunter
-  der frühere Inhalt. Anhänge sind nur noch da, solange Beeper die Datei noch liefert.
+  `DATA_DIR=/data`). Meldet Beeper eine Nachricht später als gelöscht, steht in der (grauen) Blase nur der
+  frühere Inhalt, ausgegraut, mit einem kleinen ⦸-Symbol dahinter (`delmk`, Tooltip „… gelöscht“); ohne gesicherten Inhalt „Diese Nachricht wurde gelöscht“. Anhänge sind nur noch da, solange Beeper die Datei noch liefert.
 - **Bearbeitete Nachrichten:** Ändert sich der Text einer gemerkten Nachricht, legt der Dienst die alte Fassung in `chats.db` (Tabelle `edits`) ab und
   liefert sie als `prev` (älteste zuerst). In der Blase ist „bearbeitet ▾“ antippbar und zeigt die früheren Fassungen durchgestrichen darunter.
   Nur was der Dienst vor der Bearbeitung schon gesehen hatte, ist dabei.

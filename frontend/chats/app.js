@@ -2608,7 +2608,9 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   const split = visual && !stack && ((m.text && !onlyLink) || prev.length > 0);   // Bild/Video und Text: zwei Blasen
   // Gelöscht: Hinweis – und darunter, was drinstand, wenn der Dienst die Nachricht vorher schon gesehen hatte
   const prevHtml = !m.deleted && m.prev?.length && S.openEdits?.has(m.id) ? `<div class="was prevs">${m.prev.map((t) => `<span class="tx old">${autolink(esc(t))}</span>`).join("")}</div>` : "";
-  const was = m.deleted && m.was ? `<div class="was">${(m.was.files || []).map((f) => fileHtml(f)).join("")}${m.was.text ? `<span class="tx">${autolink(esc(m.was.text))}</span>` : ""}</div>` : "";
+  // Gelöscht mit gesichertem Inhalt: nur der alte Text (ausgegraut) und dahinter ein kleines Symbol – kein Hinweis-Satz darüber
+  const delMk = m.deleted ? `<span class="ms delmk" title="${m.mine ? "Du hast diese Nachricht gelöscht" : "Diese Nachricht wurde gelöscht"}" aria-label="gelöscht">block</span>` : "";
+  const was = m.deleted && m.was ? `<div class="was solo">${(m.was.files || []).map((f) => fileHtml(f)).join("")}${m.was.text ? `<span class="tx">${autolink(esc(m.was.text))}${delMk}</span>` : delMk}</div>` : "";
   // Ungeöffneter Snap: Beeper liefert ihn ohne Bild und Text – statt einer leeren Blase ein Hinweis
   const snapBusy = !m.mine && Date.now() - (cur()?.snapAt || 0) < 40000;   // wird gerade in Beeper geöffnet
   // Chat schon gelesen: dann gilt der Snap als geöffnet (am Handy oder früher), Beeper bekommt das Bild nicht mehr – ehrlich sagen statt „antippen“
@@ -2624,7 +2626,7 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   // Leer angekommen (Standort, Kontakt, neue Nachrichtenart …): wie bei WhatsApp Web ein Hinweis statt einer leeren Blase
   const nodisp = !snapPh && !m.deleted && !m.pending && !m.pendingFile && !m.text && !m.files.length && !(m.links || []).length && !ownChat(S.id)
     ? `<span class="nodisp-w"><span class="nodisp"><span class="ms">info</span>Diese Nachricht kann hier nicht angezeigt werden. Öffne ${esc(appN)}, um sie zu sehen.</span>${openBtn}</span>` : "";
-  const body = snapPh ? snapPh : poll ? poll : nodisp ? nodisp : m.deleted ? `<span class="gone"><span class="ms">block</span>${m.mine ? "Du hast diese Nachricht gelöscht" : "Diese Nachricht wurde gelöscht"}</span>${was}` : m.text && !onlyLink ? `<span class="tx">${mentionHtml(autolink(esc(m.text)))}</span>${prevHtml}` : "";
+  const body = snapPh ? snapPh : poll ? poll : nodisp ? nodisp : m.deleted ? was || `<span class="gone"><span class="ms">block</span>${m.mine ? "Du hast diese Nachricht gelöscht" : "Diese Nachricht wurde gelöscht"}</span>` : m.text && !onlyLink ? `<span class="tx">${mentionHtml(autolink(esc(m.text)))}</span>${prevHtml}` : "";
   const links = m.deleted ? "" : story ? storyHtml(m, story) : prof ? profileHtml(m, prof) : igOn ? igHtml(m, ig, igFile) : share ? lpHtml(prev.find((l) => lk(l.url) === lk(sole)) || { url: sole }, share) : prev.map((l) => lpHtml(l)).join("");
   const ikind = isIda(S.id) ? (m.ida_kind || (m.notice ? "notice" : "chat")) : "";
   const itag = ikind === "notice" ? `<span class="ikind-tag"><span class="ms">notifications</span>${esc(m.sender && m.sender !== "Ida" ? `Mitteilung · ${clean(m.sender)}` : "Mitteilung von Ida")}</span>`

@@ -82,6 +82,9 @@ button { cursor: pointer; font: inherit; }
 /* Gelöschte Nachrichten ausgegraut (auch die eigenen, sonst grün wie eine echte): neutrale Blase, Text und gesicherter Inhalt gedämpft */
 .b.del, .b.me.del, [data-net]:not([data-net=""]) .b.me.del { background: var(--surface-high); color: var(--muted); }
 .b.del .was { opacity: .75; }
+.b .was.solo { margin-top: 0; padding-top: 0; border-top: 0; }
+.b.del .delmk { font-size: 16px; vertical-align: -3px; margin-left: 6px; opacity: .85; }
+.b.del .was.solo > .delmk { display: inline-block; margin-top: 4px; }   /* nur Bild/Datei gesichert: Symbol darunter */
 .b.del .was img, .b.del .was video { filter: grayscale(1); }
 .b .tm .edtog { all: unset; cursor: pointer; text-decoration: underline dotted; }
 .b .prevs .old { display: block; opacity: .65; text-decoration: line-through; margin-top: 2px; }
