@@ -78,9 +78,19 @@ def _check_endpoint(endpoint: str) -> None:
         raise VpnError(f"Endpunkt „{host}“ hat nur IPv6 (z. B. DS-Lite), der Server-Container hat aber nur IPv4 – Tunnel nicht erreichbar")
 
 
+def _ip_ver(val: str) -> int:
+    try:
+        return ipaddress.ip_network(val, strict=False).version
+    except ValueError:
+        return 0
+
+
 def parse(text: str) -> tuple[str, dict]:
     """Profil prüfen und für wireproxy aufbereiten. Gibt (bereinigtes Profil, Angaben ohne Schlüssel) zurück.
-    FRITZ!Box schreibt z. B. „DNS = 192.168.178.1, fritz.box“ (oder zwei DNS-Zeilen) – Namen versteht wireproxy nicht, die fliegen raus."""
+    FRITZ!Box schreibt z. B. „DNS = 192.168.178.1, fritz.box“ (oder zwei DNS-Zeilen) – Namen versteht wireproxy nicht, die fliegen raus.
+    Hat das Profil IPv4 im Tunnel, bleiben Address/AllowedIPs/DNS auf IPv4: FRITZ!Box-Profile enthalten oft eine lokale IPv6-ULA
+    (fd00:…), über die das öffentliche Internet nicht erreichbar ist (SOCKS5 „Network unreachable“ bei Dual-Stack-Zielen wie Instagram).
+    Der äußere Endpoint darf natürlich weiter IPv6 sein (z. B. DS-Lite)."""
     text = (text or "").lstrip("\ufeff").replace("\r\n", "\n").strip()
     if len(text) > 20000:
         raise VpnError("Datei zu groß für ein WireGuard-Profil")
@@ -107,11 +117,15 @@ def parse(text: str) -> tuple[str, dict]:
     for k, sec in (("PrivateKey", itf), ("Address", itf), ("PublicKey", peer), ("Endpoint", peer)):
         if not sec.get(k, "").strip():
             raise VpnError(f"Im Profil fehlt {k}")
+    addrs = [a.strip() for a in itf["Address"].split(",") if a.strip()]
+    v4_addrs = [a for a in addrs if _ip_ver(a) == 4]
+    if v4_addrs:
+        itf["Address"] = ", ".join(v4_addrs)
     ips: list[str] = []
     for d in dns_raw or [d.strip() for d in itf.get("DNS", "").split(",") if d.strip()]:
         try:
-            ipaddress.ip_address(d)
-            if d not in ips:
+            ip = ipaddress.ip_address(d)
+            if (not v4_addrs or ip.version == 4) and d not in ips:
                 ips.append(d)
         except ValueError:
             pass
@@ -121,6 +135,10 @@ def parse(text: str) -> tuple[str, dict]:
         del itf["DNS"]
     allowed = [a.strip() for a in peer.get("AllowedIPs", "").split(",") if a.strip()]
     full_tunnel = "0.0.0.0/0" in allowed or ("0.0.0.0/1" in allowed and "128.0.0.0/1" in allowed)
+    if v4_addrs:
+        v4_allowed = [a for a in allowed if _ip_ver(a) == 4]
+        if v4_allowed:
+            peer["AllowedIPs"] = ", ".join(v4_allowed)
     warn = "" if full_tunnel else ("AllowedIPs ohne 0.0.0.0/0: Internet läuft nicht durch den Tunnel – "
                                    "in der FRITZ!Box beim Gerät „Internet über VPN“ einschalten und neu exportieren")
     for s in [s for s in cp.sections() if s not in ("Interface", "Peer")]:

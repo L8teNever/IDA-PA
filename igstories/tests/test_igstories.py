@@ -255,11 +255,15 @@ def test_vpn_parse_fritzbox_profile():
     from app.vpn import VpnError, parse
     wg, info = parse(FRITZ)
     assert "DNS = 192.168.178.1" in wg and "fritz.box" not in wg and "[Socks5]" not in wg
+    assert "Address = 192.168.178.201/24" in wg and "fd00::" not in wg
     assert info == {"endpoint": "abc.myfritz.net:51820", "address": "192.168.178.201/24", "warn": ""}
-    # Zwei DNS-Zeilen (FRITZ!Box) + UTF-8-BOM: IP bleibt erhalten, Domainname fliegt raus
-    two_dns = "\ufeff" + FRITZ.replace("DNS = 192.168.178.1,fritz.box", "DNS = 192.168.178.1\nDNS = fritz.box")
+    # Zwei DNS-Zeilen (FRITZ!Box) + UTF-8-BOM + IPv6-ULA in DNS/AllowedIPs: im Tunnel bleibt nur IPv4, Endpoint unberührt
+    two_dns = ("\ufeff" + FRITZ
+               .replace("DNS = 192.168.178.1,fritz.box", "DNS = 192.168.178.1\nDNS = fritz.box, fd00::1")
+               .replace("AllowedIPs = 192.168.178.0/24,0.0.0.0/0", "AllowedIPs = 192.168.178.0/24,0.0.0.0/0,fd00::/64,::/0"))
     wg2, _ = parse(two_dns)
-    assert "DNS = 192.168.178.1" in wg2 and "fritz.box" not in wg2
+    assert "DNS = 192.168.178.1" in wg2 and "fritz.box" not in wg2 and "fd00::" not in wg2 and "::/0" not in wg2
+    assert "AllowedIPs = 192.168.178.0/24, 0.0.0.0/0" in wg2 and "Endpoint = abc.myfritz.net:51820" in wg2
     assert "Internet über VPN" in parse(FRITZ.replace(",0.0.0.0/0", ""))[1]["warn"]
     with pytest.raises(VpnError, match="OpenVPN"):
         parse("client\ndev tun\nremote x 1194\n[Interface]\n")

@@ -219,6 +219,9 @@ services:
     volumes:
       - igstories-data:/data   # session.json (Sitzung + Gerät), igstories.db, media/
     mem_limit: ${IGSTORIES_MEM:-512m}
+    networks:
+      - default
+      - ipv6
     labels:
       com.centurylinklabs.watchtower.enable: "true"
 
@@ -636,3 +639,11 @@ volumes:
   google-data:
   health-data:
   info-data:
+
+# Die FRITZ!Box (myfritz.net) ist bei DS-Lite nur per IPv6 erreichbar, deshalb IPv6 für igstories.
+networks:
+  ipv6:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: fd42:1da:6::/64
