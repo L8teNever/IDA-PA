@@ -979,7 +979,15 @@ def test_beeper_sammelchat_wird_aufgeteilt(client, monkeypatch):
 
 def test_liste_liegt_fertig_bereit(client, fake, monkeypatch):
     """Die erste Seite kommt aus dem Speicher, solange sie jung ist; jede Änderung über die App (außer reinen Rechen-POSTs) baut sie neu."""
-    from app import api
+    import time
+
+    from app import api, live
+
+    async def still(state):   # Hintergrund-Abgleich (LIVE_POLL_S 0,2 s) fragt sonst zwischendurch Beeper und verfälscht die Zählung
+        return None
+    monkeypatch.setattr(live, "check", still)
+    monkeypatch.setattr(live, "pause_s", lambda *a: (1000.0, 1000.0))   # setzt er SNAP_MAX_AGE neu, dann groß wie hier
+    time.sleep(0.5)   # ein schon laufender Abgleich ist durch
     monkeypatch.setattr(api, "SNAP_MAX_AGE", 60.0)
     count = lambda: sum(1 for n, _ in fake.calls if n == "search_chats")  # noqa: E731
     a = client.get(f"{API}/chats").json()
@@ -996,6 +1004,7 @@ def test_liste_liegt_fertig_bereit(client, fake, monkeypatch):
     assert count() == n + 1   # nach dem Senden frisch
     client.get(f"{API}/chats", params={"q": "lu"})
     assert count() == n + 2   # Suche nie aus dem Speicher
+    monkeypatch.setattr(live, "pause_s", lambda *a: (0.0, 0.0))   # Abgleich aus – auch der Hintergrund setzt dann 0
     monkeypatch.setattr(api, "SNAP_MAX_AGE", 0.0)
     client.get(f"{API}/chats")
     assert count() == n + 3   # Abgleich läuft nicht: immer frisch
