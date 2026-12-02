@@ -128,6 +128,7 @@ function back() {
   else go(null, false);
 }
 const WA_CHATS = new Map();   // Liste „Status“ (waChats weiter unten) – früh, weil drawList sie braucht
+const WA_PRES = new Map();    // Live-Online-Status (nur im Speicher, nie aus localStorage) – früh, weil drawList ihn liest
 S.f = readFilter();   // per Link oder Neuladen mit Filter geöffnet
 window.addEventListener("popstate", () => {
   if ($("#attpanel") && !readAtt()) closeAtt(true);           // Zurück-Taste schließt das Plus-Menü
@@ -314,6 +315,7 @@ async function loadChats({ more = false, quiet = false, keep = quiet, merge = fa
     let tidy = false; for (const c of d.items) if (!c.unread && c.id in seen) { delete seen[c.id]; tidy = true; }   // Beeper sieht es jetzt auch so
     if (tidy) saveSeen();
     dirAdd(d.items);
+    waSyncList(d.items);
     if (merge) {   // Ungelesene einmischen; ist die Antwort vollständig, sind alle anderen gelesen
       const byId = new Map(d.items.map((c) => [c.id, c]));
       S.chats = S.chats.map((c) => byId.get(c.id) || (!d.next && c.unread ? { ...c, unread: 0 } : c)).concat(d.items.filter((c) => !had.has(c.id)));
@@ -436,6 +438,7 @@ async function loadPins() {
   try {
     const d = await api("/pins");
     PINS = d.items; PIN_MAX = d.max || 3;
+    waSyncList(PINS);
     try { localStorage.setItem("chats-pins", JSON.stringify(PINS)); } catch {}
     drawList();
   } catch { /* dann bleibt der letzte Stand */ }
@@ -874,7 +877,9 @@ function grpRow(g) {   // Gruppe als eine Zeile: Titel vom ersten Chat, neueste 
   const live = g.chats.map((m) => ({ ...m, ...(known(m.id) || {}) })), head = live[0];
   const orig = head.orig_title || head.title || g.chats[0].title;
   const av = OWN_AV[g.id] ? g.id : g.avatar && g.chats.some((x) => x.id === g.avatar) ? g.avatar : g.id;   // eigenes Bild der Gruppe geht vor
-  return { ...head, id: g.id, av, orig_title: orig, title: g.name || orig, at: live.map((c) => c.at || "").sort().at(-1), unread: live.reduce((a, c) => a + (left(c) ? c.unread : 0), 0), snaps: live.reduce((a, c) => a + snapsLeft(c), 0),
+  const was = live.map((c) => c.wa).filter(Boolean), wp = was.find((w) => w.online) || was.find((w) => "online" in w);
+  const wa = was.length ? { n: was.reduce((a, w) => a + (w.n || 0), 0), seen: was.filter((w) => w.n).every((w) => w.seen), ...(wp ? { online: !!wp.online, last_seen: wp.last_seen ?? null } : {}) } : undefined;
+  return { ...head, id: g.id, av, orig_title: orig, title: g.name || orig, wa, at: live.map((c) => c.at || "").sort().at(-1), unread: live.reduce((a, c) => a + (left(c) ? c.unread : 0), 0), snaps: live.reduce((a, c) => a + snapsLeft(c), 0),
     network: [...new Set(live.map((c) => c.network).filter(Boolean))].join(" + "), last: live.map((c) => c.last).filter(Boolean).sort((a, b) => (a.at || "").localeCompare(b.at || "")).at(-1) || null, type: live.length && live.every((c) => c.type === "group") ? "group" : "single", merged: live };
 }
 // ---------------- WhatsApp-Communities (chats/app/communities.py) ----------------
@@ -1775,7 +1780,7 @@ function drawList() {
     $("#list").innerHTML = `<div class="empty"><span class="ms">${ic}</span>${t}</div>`; return;
   }
   const row = (c, pin) => `<div class="row ${left(c) ? "unread" : ""} ${c.id === S.id ? "sel" : ""}" data-id="${esc(c.id)}">
-      ${igRing(c, pickAv(c))}<div class="rmain"><div class="rtop"><span class="rtn"><span class="rtitle">${esc(clean(c.title))}</span>${waTag(c.wa)}</span><span class="rtime">${when(c.at)}</span></div>
+      ${igRing(c, pickAv(c))}<div class="rmain"><div class="rtop"><span class="rtn"><span class="rtitle">${esc(clean(c.title))}</span>${waTag(waPres(c))}</span><span class="rtime">${when(c.at)}</span></div>
       <div class="rsub"><span class="last">${lastLine(c)}</span>${schedPending(c.id) ? '<span class="ms sch" title="Geplante Nachricht">schedule_send</span>' : ""}${isMuted(c.id) ? '<span class="ms mute">notifications_off</span>' : ""}${pin ? '<span class="ms pin">push_pin</span>' : ""}${left(c) ? `<span class="cnt">${c.unread}</span>` : c.snaps && !(c.id in seen && (c.at || "") <= seen[c.id]) ? `<span class="snapchip" title="Neue Snaps (ohne Meldung)"><span class="ms">photo_camera</span>${c.snaps > 1 ? c.snaps : ""}</span>` : ""}</div></div></div>`;
   // Angepinnte Chats: große runde Bilder nebeneinander ganz oben (wie in Beeper), darunter die übrige Liste
   const tile = (c) => `<button type="button" class="ptile ${left(c) ? "unread" : ""} ${c.id === S.id ? "sel" : ""}" data-id="${esc(c.id)}">
@@ -3421,10 +3426,58 @@ function waWhen(ts, kurz) {
 function waTag(p) {
   return p?.online ? '<span class="waon">online</span>' : "";
 }
+// Live-Online-Status: nur im Speicher (WA_PRES, nie aus localStorage), gespeist aus Chatliste, waLoad und dem Live-Kanal („presence“).
+// Bei Zusammenführungen tragen Gruppen-ID und Teil-Chats denselben Stand, damit sie nie auseinanderlaufen.
+function waPresSet(id, p) {
+  if (!id || !p || !("online" in p)) return;
+  const val = { online: !!p.online, last_seen: p.last_seen ?? null };
+  WA_PRES.set(id, val);
+  if (WA_INFO.has(id)) WA_INFO.get(id).presence = val;
+  const g = grpOf(id) || MERGES.find((x) => x.id === id);
+  if (g) {
+    WA_PRES.set(g.id, val);
+    if (WA_INFO.has(g.id)) WA_INFO.get(g.id).presence = val;
+    for (const m of g.chats) {
+      if (WA_PRES.has(m.id)) WA_PRES.set(m.id, val);
+      if (WA_INFO.has(m.id)) WA_INFO.get(m.id).presence = val;
+    }
+  }
+}
+function waSyncList(items) {
+  for (const c of items || []) {
+    if (c?.wa && "online" in c.wa) waPresSet(c.id, c.wa);
+    else if (c?.id && WA_PRES.has(c.id)) WA_PRES.delete(c.id);
+  }
+}
 // Im Chat: ein Punkt am Profilbild – grün = online, grau = offline – und nur offline klein unter dem Namen
-// „zuletzt online heute um 12:54“ (früher stand das neben dem Namen und hat ihn abgeschnitten).
+// „zuletzt heute 13:50“ (früher stand das neben dem Namen und hat ihn abgeschnitten).
 // Nur, wenn der WhatsApp-Dienst die Person verfolgt („online“ ist dann immer mitgeliefert).
-const waPres = (c) => { const p = c && (WA_INFO.get(c.id)?.presence ?? c.wa); return p && "online" in p ? p : null; };
+function waPres(c) {
+  if (!c) return null;
+  for (const id of [c.id, ...(c.merged || []).map((m) => m.id)]) {
+    const p = WA_PRES.get(id);
+    if (p) return p;
+  }
+  const wi = WA_INFO.get(c.id)?.presence;
+  return wi && "online" in wi ? wi : null;
+}
+// Online-Status in den Zeilen der Startseite und im offenen Chat-Kopf direkt nachziehen, ohne die Liste neu zu zeichnen
+function waApplyPres(items) {
+  if (!items) return;
+  for (const [id, p] of Object.entries(items)) {
+    waPresSet(id, p);
+    const val = { online: !!p.online, last_seen: p.last_seen ?? null };
+    for (const x of [...S.chats, ...PINS]) if (x.id === id) x.wa = { ...(x.wa || { n: 0, seen: true }), ...val };
+  }
+  for (const el of document.querySelectorAll("#list .row[data-id]")) {
+    const c = rowChat(el.dataset.id);
+    const on = !!waPres(c)?.online;
+    const rtn = el.querySelector(".rtn"), tag = rtn?.querySelector(".waon");
+    if (on && rtn && !tag) rtn.insertAdjacentHTML("beforeend", '<span class="waon">online</span>');
+    else if (!on && tag) tag.remove();
+  }
+  if (S.id && (S.id in items || (cur()?.merged || []).some((m) => m.id in items))) waPresDraw();
+}
 function waDot(p) {
   if (!p) return "";
   const t = p.online ? "online" : p.last_seen ? `zuletzt online ${waWhen(p.last_seen)}` : "offline";
@@ -3447,6 +3500,7 @@ function waPresDraw() {
 async function waLoad(id) {
   const d = await api(`/chats/${encodeURIComponent(id)}/whatsapp`);
   WA_INFO.set(id, d);
+  if (d.presence) waApplyPres({ [id]: d.presence });
   if (id === S.id) { waPresDraw(); waHeadRing(); }
   return d;
 }
@@ -3583,7 +3637,8 @@ async function waLogin() {
 }
 async function waOff() {
   try { await api("/whatsapp/logout", { method: "POST" }); toast("Von WhatsApp abgemeldet"); } catch (e) { toast(`Nicht abgemeldet: ${e.message}`); }
-  WA = { ...WA, state: "start" }; redrawSett(); setTimeout(loadWa, 2000);
+  WA_PRES.clear(); WA_INFO.clear();
+  WA = { ...WA, state: "start" }; drawList(); waPresDraw(); redrawSett(); setTimeout(loadWa, 2000);
 }
 // Bilder und Videos der Storys liegen auf dem Server (chats.db, vom Dienst igstories einmal bei Instagram geholt) und kommen immer
 // von dort (/api/v1/media?src=igstory:…), nie direkt von Instagram. Die Liste der laufenden Storys merkt sich der Betrachter pro Chat.
@@ -5239,6 +5294,7 @@ function live(on) {
     if (d.type === "names") { STATS.clear(); STATS_OVERVIEW = null; loadNames(); if ($("#sett")) loadStatsOverview(); return; }
     if (d.type === "org") { loadOrg(); return; }
     if (d.type === "ui") { uiLoad(); return; }   // Privat-Modus / Hintergrund auf anderem Gerät geändert
+    if (d.type === "presence" && d.items) { waApplyPres(d.items); return; }   // WhatsApp „online“/offline live nachziehen
     if (d.type === "sched") { loadSched(); setTimeout(() => { if (S.id) loadMsgs({ quiet: true }); }, 500); return; }   // Geplantes wurde gesendet/geändert
     const gid = d.id && (grpOf(d.id)?.id || d.id);
     if (d.type === "stt") { if (S.id && gid === S.id) loadMsgs({ quiet: true }); return; }   // eine Sprachnachricht wurde umgewandelt: Text laden

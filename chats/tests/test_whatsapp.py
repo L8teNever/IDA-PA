@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from app import api, store, whatsapp
+from app import api, bus, store, whatsapp
 
 API = "/api/v1"
 LID, PN = "188686687809777", "4917652206200"
@@ -91,12 +91,12 @@ def wa(client, monkeypatch):
     monkeypatch.setattr(whatsapp, "find_chat", no_find)
     whatsapp._extra.clear()
     whatsapp._miss.clear()
-    whatsapp._state.update(map={}, jids=[], map_at=0.0, statuses=[], presence={}, watch="")
+    whatsapp._state.update(map={}, jids=[], map_at=0.0, statuses=[], presence={}, last_pres=None, watch="")
     with store._lock:
         whatsapp._db().execute("DELETE FROM wa_seen")
         store.db().commit()
     yield fake
-    whatsapp._state.update(map={}, jids=[], map_at=0.0, statuses=[], presence={}, watch="")
+    whatsapp._state.update(map={}, jids=[], map_at=0.0, statuses=[], presence={}, last_pres=None, watch="")
 
 
 def test_sync_ring_online_seen(client, wa):
@@ -169,3 +169,39 @@ def test_status_list(client, wa):
     assert x["seen"] is True
     whatsapp._state["statuses"] = []          # Status abgelaufen → Chat fällt raus
     assert client.get(f"{API}/whatsapp/chats").json()["items"] == []
+
+
+def test_presence_live_sse(client, wa):
+    """Ändert sich der Online-Status, geht sofort ein „presence“-Ereignis an offene Fenster raus."""
+    q = bus.subscribe()
+    try:
+        asyncio.run(whatsapp.sync())
+        assert q.empty()   # erster Stand setzt nur die Basis, kein leeres Update
+        asyncio.run(whatsapp.sync_presence())
+        assert q.empty()   # unverändert → nichts senden
+        wa.presence[LID] = {"online": False, "last_seen": 1796220000, "at": int(time.time()) + 1}
+        asyncio.run(whatsapp.sync_presence())
+        evt = q.get_nowait()
+        assert evt == {"type": "presence", "items": {"48256": {"online": False, "last_seen": 1796220000}}}
+        wa.presence[LID] = {"online": True, "last_seen": None, "at": int(time.time()) + 2}
+        asyncio.run(whatsapp.sync_presence())
+        evt = q.get_nowait()
+        assert evt == {"type": "presence", "items": {"48256": {"online": True, "last_seen": None}}}
+    finally:
+        bus.unsubscribe(q)
+
+
+def test_snapshot_refreshes_presence(client, wa, monkeypatch):
+    """Auch eine aus dem Speicher gelieferte Chatliste (snapshot) bekommt den aktuellen Online-Status."""
+    asyncio.run(whatsapp.sync())
+    monkeypatch.setattr(api, "SNAP_MAX_AGE", 60.0)
+    monkeypatch.setitem(api._snap, "t", time.monotonic())
+    monkeypatch.setitem(api._snap, "clean", True)
+    monkeypatch.setitem(api._snap, "out", {"items": [{"id": "48256", "wa": {"n": 0, "seen": True, "online": False, "last_seen": 1}}], "next": None})
+    hit = api.snapshot()
+    assert hit["items"][0]["wa"]["online"] is True
+    wa.presence[LID] = {"online": False, "last_seen": 1796220123, "at": int(time.time()) + 5}
+    asyncio.run(whatsapp.sync_presence())
+    hit2 = api.snapshot()
+    assert hit2["items"][0]["wa"]["online"] is False
+    assert hit2["items"][0]["wa"]["last_seen"] == 1796220123

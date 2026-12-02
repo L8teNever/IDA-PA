@@ -15,6 +15,7 @@ from . import api, communities, compact, export, ida, igstories, keep, live, mai
 from .config import get_settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger("chats")
 
 

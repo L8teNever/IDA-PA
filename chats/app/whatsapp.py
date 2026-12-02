@@ -19,18 +19,19 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from . import api, store
+from . import api, bus, store
 from .config import get_settings
 
 log = logging.getLogger("ida.chats.whatsapp")
 router = APIRouter(prefix="/api/v1")
 
 SYNC_S = 30.0          # so oft holt IDA Chats Status und Online-Status beim Dienst
+PRESENCE_S = 3.0       # solange die App offen ist: Online-Status alle paar Sekunden lokal abfragen (~3 ms, kein WhatsApp-Verkehr)
 MAP_S = 300.0          # so oft wird die Zuordnung Chat → WhatsApp-Kennung neu gebaut
 WA_ID = re.compile(r"^@whatsapp_(lid-)?(\d{5,20}):")
 MISS_S = 3600.0        # Status ohne passenden Chat: so lange nicht erneut bei Beeper suchen
 FIND_MAX = 5           # höchstens so viele Suchen pro Abgleich
-_state: dict = {"map": {}, "jids": [], "map_at": 0.0, "statuses": [], "presence": {}, "watch": "", "info": {}}
+_state: dict = {"map": {}, "jids": [], "map_at": 0.0, "statuses": [], "presence": {}, "last_pres": None, "watch": "", "info": {}}
 # Chats außerhalb der neuesten 200, die erst über einen Status gefunden wurden ({Chat-ID: [Kennungen]}), und erfolglose Suchen
 _extra: dict[str, list[str]] = {}
 _extra_info: dict[str, dict] = {}   # Name und Netzwerk dieser Chats (für die Liste „Status“, die sie auch zeigt, wenn sie nicht geladen sind)
@@ -148,6 +149,32 @@ async def resolve_missing() -> None:
 
 
 # ---------------- Abgleich ----------------
+def _publish_presence() -> None:
+    """Änderungen im Online-Status direkt an alle offenen Apps schicken, ohne Beeper oder die ganze Liste neu zu laden."""
+    cur = {cid: (p["online"], p["last_seen"]) for cid, ids in _state["map"].items() if (p := _presence_for(ids))}
+    prev = _state.get("last_pres")
+    _state["last_pres"] = cur
+    if prev is None or not bus.count():
+        return
+    diff = {cid: {"online": v[0], "last_seen": v[1]} for cid, v in cur.items() if prev.get(cid) != v}
+    for cid in prev:
+        if cid not in cur:
+            diff[cid] = {"online": False, "last_seen": None}
+    if diff:
+        bus.publish({"type": "presence", "items": diff})
+
+
+async def sync_presence() -> None:
+    """Nur den Online-Status beim lokalen Dienst holen (~3 ms) und Änderungen sofort an die App melden."""
+    if not _state["map"]:
+        return
+    async with _client() as c:
+        r = await c.get("/presence")
+        r.raise_for_status()
+        _state["presence"] = r.json().get("items") or {}
+    _publish_presence()
+
+
 async def sync() -> None:
     now = time.monotonic()
     if now - _state["map_at"] > MAP_S or not _state["map"]:
@@ -166,18 +193,28 @@ async def sync() -> None:
         r = await c.get("/presence")
         r.raise_for_status()
         _state["presence"] = r.json().get("items") or {}
+    _publish_presence()
 
 
 async def loop() -> None:
+    last_full = 0.0
     while True:
         try:
             if enabled():
-                await sync()
+                now = time.monotonic()
+                if now - last_full >= SYNC_S or not _state["map"]:
+                    await sync()
+                    last_full = time.monotonic()
+                elif bus.count():
+                    await sync_presence()
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 – der Abgleich darf nie sterben
             log.info("WhatsApp: %s", e)
-        await asyncio.sleep(SYNC_S)
+        open_before = bool(bus.count())
+        end = time.monotonic() + (PRESENCE_S if open_before else SYNC_S)
+        while time.monotonic() < end and bool(bus.count()) == open_before:
+            await asyncio.sleep(min(1.5, max(0.05, end - time.monotonic())))
 
 
 def _statuses_for(ids: list[str]) -> list[dict]:
@@ -199,7 +236,7 @@ def _presence_for(ids: list[str]) -> dict | None:
 
 
 def apply_list(items: list[dict]) -> list[dict]:
-    """Ring („wa“: Anzahl, alles gesehen?) und Online-Status („on“/„ls“) an die Chats der Liste hängen."""
+    """Ring („wa“: Anzahl, alles gesehen?) und Online-Status („online“/„last_seen“) an die Chats der Liste hängen."""
     if not enabled() or not _state["map"]:
         return items
     try:
@@ -212,6 +249,8 @@ def apply_list(items: list[dict]) -> list[dict]:
             pr = _presence_for(ids)
             if st or pr:
                 c["wa"] = {"n": len(st), "seen": all(s["id"] in seen for s in st), **(pr or {})}
+            else:
+                c.pop("wa", None)
     except Exception as e:  # noqa: BLE001 – die Liste darf daran nie scheitern
         log.warning("WhatsApp-Liste: %s", e)
     return items
@@ -250,6 +289,7 @@ async def chat_info(chat_id: str):
             r = await c.get("/presence")
             if r.status_code == 200:
                 _state["presence"] = r.json().get("items") or {}
+                _publish_presence()
     except httpx.HTTPError:
         pass
     seen = _seen_ids()
@@ -353,4 +393,6 @@ async def logout():
     async with _client() as c:
         (await c.post("/logout")).raise_for_status()
     _state.update(statuses=[], presence={})
+    _publish_presence()
+    _state["last_pres"] = None
     return {"ok": True}

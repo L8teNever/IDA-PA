@@ -547,7 +547,7 @@ Den Kontakt zu Instagram hält der Dienst `igstories` (`IGSTORIES_URL`), Details
 
 ## WhatsApp-Status und „online“
 
-Hat ein WhatsApp-Kontakt einen Status, liegt ein durchgehender grüner Ring um sein Profilbild, in der Liste und oben im Chat. Hast du ihn gesehen, wird der Ring grau. Antippen öffnet den Status. In der Liste steht neben dem Namen „online“. Im Chat-Kopf zeigt ein Punkt am Profilbild den Zustand (grün = online, grau = offline); nur offline steht klein und kurz unter dem Namen „zuletzt heute 13:50“ (bzw. „zuletzt gestern …“ oder „zuletzt 28.11. …“), damit es in die Pille passt; online bleibt es beim Namen.
+Hat ein WhatsApp-Kontakt einen Status, liegt ein durchgehender grüner Ring um sein Profilbild, in der Liste und oben im Chat. Hast du ihn gesehen, wird der Ring grau. Antippen öffnet den Status. In der Liste steht neben dem Namen „online“ – auch bei zusammengeführten Chats – und zieht sich live nach, solange die App offen ist. Im Chat-Kopf zeigt ein Punkt am Profilbild den Zustand (grün = online, grau = offline); nur offline steht klein und kurz unter dem Namen „zuletzt heute 13:50“ (bzw. „zuletzt gestern …“ oder „zuletzt 28.11. …“), damit es in die Pille passt; online bleibt es beim Namen.
 Das liefert der Dienst `whatsapp` (`WHATSAPP_URL`, `WHATSAPP_TOKEN`), angemeldet per QR-Code unter Einstellungen → Konten & Dienste → WhatsApp. Details in [WHATSAPP.md](WHATSAPP.md).
 
 ## Ältere Nachrichten

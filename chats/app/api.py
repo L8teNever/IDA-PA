@@ -388,7 +388,10 @@ def snapshot(max_age: float | None = None) -> dict | None:
     """Gemerkte erste Seite (Kopie), wenn sauber und jung genug; sonst None."""
     age = SNAP_MAX_AGE if max_age is None else max_age
     if _snap["out"] is not None and _snap["clean"] and age > 0 and time.monotonic() - _snap["t"] < age:
-        return _copy(_snap["out"])
+        out = _copy(_snap["out"])
+        from . import whatsapp
+        whatsapp.apply_list(out["items"])
+        return out
     return None
 
 
@@ -2596,7 +2599,10 @@ async def pinned() -> list[dict]:
     """Angepinnte Chats aus der REST-Liste von Beeper + lokale Pins (Ida, WebUntis)."""
     global _pins
     if _pins and time.monotonic() - _pins[0] < PINS_TTL:
-        return _pins[1]
+        out = [dict(c) for c in _pins[1]]
+        from . import whatsapp
+        whatsapp.apply_list(out)
+        return out
     loc = [x for x in await asyncio.gather(*(resolve_local_pin(c) for c in local_pins())) if x]
     try:
         # Die Chatliste (MCP) nutzt die lokale ID ("66736"), REST die Matrix-ID – lokal nehmen, sonst steht der Chat doppelt da
