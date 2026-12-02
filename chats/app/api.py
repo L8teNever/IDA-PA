@@ -471,6 +471,10 @@ async def build_list(q: str = "", unread: bool = False, inbox: str = "primary", 
             if len(_search_cache) > 200:
                 _search_cache.clear()
             _search_cache[key] = (time.monotonic(), [dict(c) for c in items], nxt)
+    # Bis hierher hat Beeper geliefert (Reihenfolge nach letzter Aktivität). Danach rutschen manche Chats auf eine ältere Zeit
+    # (Snapchat nur mit Snaps, gelöschte letzte Nachricht) – die App zeigt Älteres als edge erst, wenn die nächste Seite da ist,
+    # sonst tauchen beim Nachladen neue Chats mitten in der Liste auf statt unten.
+    edge = min((c["at"] for c in items if c.get("at")), default=None) if nxt else None
     try:
         prev = {k: c.get("preview") for c in await rest_chats() for k in (c.get("localChatID"), c.get("id")) if k}
     except HTTPException:
@@ -493,7 +497,7 @@ async def build_list(q: str = "", unread: bool = False, inbox: str = "primary", 
         items = items if q else store.drop_hidden(items)
     except Exception as e:  # noqa: BLE001
         log.warning("Gelöschte Chats nicht lesbar: %s", e)
-    return {"items": items, "next": nxt}
+    return {"items": items, "next": nxt, "edge": edge}
 
 
 # ---------------- Snaps still (Einstellung): bei Snapchat zählen nur echte Nachrichten, keine Snaps ----------------

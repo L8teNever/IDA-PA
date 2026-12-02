@@ -9,6 +9,7 @@ API = "/api/v1"
 def test_liste(client, fake):
     d = client.get(f"{API}/chats", params={"q": "lu"}).json()
     assert d["next"] == "abc"
+    assert d["edge"] == "2026-11-12T10:35:40.548Z"   # bis hierher hat Beeper geliefert (vor dem Umsortieren) – die App lädt ab da nach
     a, b = d["items"]
     assert (a["id"], a["title"], a["network"], a["unread"], a["type"]) == ("1", "Luka", "snapchat", 0, "single")
     assert (b["network"], b["unread"], b["muted"], b["type"]) == ("matrix", 4, True, "group")

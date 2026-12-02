@@ -322,13 +322,14 @@ async function loadChats({ more = false, quiet = false, keep = quiet, merge = fa
       const byId = new Map(d.items.map((c) => [c.id, c]));
       S.chats = S.chats.map((c) => byId.get(c.id) || (!d.next && c.unread ? { ...c, unread: 0 } : c)).concat(d.items.filter((c) => !had.has(c.id)));
     }
-    else if (more) { S.chats = S.chats.concat(d.items.filter((c) => !had.has(c.id))); S.next = d.next; S.paged = true; }
+    else if (more) { S.chats = S.chats.concat(d.items.filter((c) => !had.has(c.id))); S.next = d.next; S.edge = d.edge || null; S.paged = true; }
     else if (keep && S.paged) S.chats = d.items.concat(S.chats.filter((c) => !got.has(c.id)));   // ältere Seiten bleiben, S.next auch
-    else { S.chats = d.items; S.next = d.next; S.paged = false; S.full = !(S.f === "unread" && !S.q) && S.f !== "archive" && !S.q; }
+    else { S.chats = d.items; S.next = d.next; S.edge = d.edge || null; S.paged = false; S.full = !(S.f === "unread" && !S.q) && S.f !== "archive" && !S.q; }
+    const before = SHOWN;
     drawList(); cacheList();
     if (!more && !S.q) { loadIda(); loadUntis(); prefetchFresh(d.items); }
-    if (more) {   // die neu dazugekommenen Zeilen tauchen nacheinander auf
-      const els = [...document.querySelectorAll("#list .row")].filter((el) => !had.has(el.dataset.id) && !had.has(grpOf(el.dataset.id)?.id)).slice(0, 14);
+    if (more) {   // die neu dazugekommenen Zeilen tauchen nacheinander auf (nur unten, siehe S.edge)
+      const els = [...document.querySelectorAll("#list .row")].filter((el) => !before.has(el.dataset.id)).slice(0, 14);
       els.forEach((el, i) => { el.style.animationDelay = `${i * 28}ms`; el.classList.add("rin"); });
     }
   } catch (e) {
@@ -1707,7 +1708,9 @@ function lastLine(c) {   // "Du: …" / in Gruppen "Name: …" / sonst nur der T
   const who = l.mine ? "Du: " : l.sender ? `${clean(l.sender)}: ` : "";
   return `${who ? `<b>${esc(who)}</b>` : ""}${l.text ? esc(clean(callText(l.text))) : `<i>${esc(l.kind || "Anhang")}</i>`}`;
 }
-const moreObs = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) { moreObs.disconnect(); loadChats({ more: true }); } }, { root: $("#list"), rootMargin: "0px 0px 400px 0px" });
+// früh nachladen (gut eine Bildschirmhöhe vor dem Ende), damit beim Scrollen nichts ruckt oder wartet
+const moreObs = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) { moreObs.disconnect(); loadChats({ more: true }); } }, { root: $("#list"), rootMargin: "0px 0px 1200px 0px" });
+let SHOWN = new Set();   // Zeilen der Liste beim letzten Zeichnen (für das Einblenden neu nachgeladener)
 function drawList() {
   if (S.f === "igst" && !S.q) return drawIgList();
   const pinIds = new Set(PINS.map((p) => p.id)), showPins = S.f === "all" && !S.q;
@@ -1718,7 +1721,10 @@ function drawList() {
   const all0 = collapse(showPins ? raw.filter((c) => !pinIds.has(c.id)) : raw).filter((c) => !pinGrp.has(c.id));
   const all = S.q || S.f === "hidden" ? all0 : commCollapse(all0);   // Suche und „Ausgeblendet“ zeigen die Gruppen einzeln
   const qr = S.q ? qRanker(S.q) : null;
-  const rest = (S.f === "unread" && !S.q ? all.filter(left) : all.filter(shown)).sort((a, b) => qr ? qr(a) - qr(b) || (b.at || "").localeCompare(a.at || "") : (S.f === "snap" && snapNew(b) - snapNew(a)) || (S.f === "wast" && waOrd(a) - waOrd(b)) || (b.at || "").localeCompare(a.at || ""));
+  // Nachladen: Chats älter als das, was Beeper bisher geliefert hat (S.edge), warten auf die nächste Seite – sonst tauchen neue mitten in
+  // der Liste auf (Snapchat nur mit Snaps und Chats mit gelöschter letzter Nachricht stehen weiter unten, als Beeper sie liefert)
+  const cut = !S.q && S.next && S.edge && (S.f === "all" || S.f === "archive") ? S.edge : "";
+  const rest = (S.f === "unread" && !S.q ? all.filter(left) : all.filter(shown)).filter((c) => !cut || (c.at || "") >= cut || c.id === S.id).sort((a, b) => qr ? qr(a) - qr(b) || (b.at || "").localeCompare(a.at || "") : (S.f === "snap" && snapNew(b) - snapNew(a)) || (S.f === "wast" && waOrd(a) - waOrd(b)) || (b.at || "").localeCompare(a.at || ""));
   // Listen und „Ausgeblendet“: Chats, die (noch) nicht geladen sind, kommen aus dem Gemerkten dazu
   const lb = labelOf();
   if (!S.q && (lb || S.f === "hidden")) {
@@ -1758,6 +1764,7 @@ function drawList() {
   $("#list").innerHTML = (pinned.length ? `<div class="pins">${pinned.map(tile).join("")}</div>` : "") + (showPins ? codeCard() : "") + rest.map((c, i) => (qr && i && qr(c) === 4 && qr(rest[i - 1]) < 4 ? '<div class="qsep">Weitere Treffer</div>' : "") + row(c, false)).join("")
     + (S.q && S.busyQ ? '<div class="more" id="qbusy"><span class="ms">refresh</span></div>' : "")
     + (S.next ? '<button class="more" id="more" aria-label="Mehr laden"><span class="ms">refresh</span></button>' : "");
+  SHOWN = new Set(rest.map((c) => c.id));
   moreObs.disconnect(); if ($("#more")) moreObs.observe($("#more"));   // kommt das Ende in Sicht, lädt die nächste Seite von selbst
   pvReapply();
   if (S.id && $(".chead")) refreshReadBar();
