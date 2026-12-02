@@ -550,6 +550,23 @@ def mark_gone(chat_id: str, msg_id: str) -> None:
     _gone.setdefault(str(chat_id), set()).add(str(msg_id))
 
 
+def last_shown(items: list, gone: set[str] | None = None) -> dict | None:
+    """Neueste Nachricht für die Vorschau: Gelöschtes (bei Beeper oder hier) zählt nicht, Reaktionen schon – außer auf Gelöschtes
+    oder auf etwas, das nicht mitgeladen ist (dann wüsste die Vorschau nicht, worauf). fill_kinds macht daraus „hat auf … mit 🙏 reagiert“."""
+    gone = gone or set()
+    by = {str(m.get("id")): m for m in items if isinstance(m, dict)}
+    dead = lambda m: bool(m.get("isDeleted")) or str(m.get("id")) in gone   # noqa: E731
+    for m in sorted(by.values(), key=lambda m: m.get("timestamp") or "", reverse=True):
+        if dead(m):
+            continue
+        if (m.get("type") or "").upper() == "REACTION":
+            to = by.get(str(m.get("linkedMessageID") or ""))
+            if not to or dead(to):
+                continue
+        return m
+    return None
+
+
 async def _before_gone(chat_id: str, pid: str) -> dict | None:
     key = (chat_id, pid)
     if key in _gone_fix:
@@ -558,10 +575,7 @@ async def _before_gone(chat_id: str, pid: str) -> dict | None:
         d = await fetch_messages(chat_id, "", "before")
     except HTTPException:
         return None
-    gone = _gone.get(chat_id, set())
-    msgs = sorted((m for m in d.get("items", []) if isinstance(m, dict) and (m.get("type") or "").upper() != "REACTION"),
-                  key=lambda m: m.get("timestamp") or "", reverse=True)
-    out = next((m for m in msgs if not m.get("isDeleted") and str(m.get("id")) not in gone), None)
+    out = last_shown(d.get("items", []), _gone.get(chat_id, set()))
     if len(_gone_fix) > 500:
         _gone_fix.clear()
     _gone_fix[key] = out
@@ -671,9 +685,7 @@ async def _sub_last(sid: str, at: str) -> dict | None:
         return hit[1]
     try:
         d = await fetch_messages(sid, "", "before")
-        msgs = sorted((m for m in d.get("items", []) if isinstance(m, dict) and (m.get("type") or "").upper() != "REACTION"),
-                      key=lambda m: m.get("timestamp") or "", reverse=True)
-        out = msgs[0] if msgs else None
+        out = last_shown(d.get("items", []))
     except HTTPException:
         return None
     if len(_last_cache) > 1000:

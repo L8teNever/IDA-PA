@@ -1639,7 +1639,8 @@ function lastLine(c) {   // "Du: …" / in Gruppen "Name: …" / sonst nur der T
   if (!l) return `<i>${esc(c.merged ? c.merged.map((x) => netName(x.network)).join(" · ") : netName(c.network))}</i>`;
   if (!l.text && l.kind === "reaction") {   // „Du hast auf „Hi“ mit 👍 reagiert“
     const to = l.to ? ` auf „${esc(clean(l.to))}“` : "", emo = l.emoji ? ` mit ${esc(l.emoji)}` : "";
-    const who = l.mine ? "Du hast" : l.sender ? `${esc(clean(l.sender))} hat` : "Hat";
+    const nm = l.sender || (c.type === "group" ? "" : clean(nameOf(c.id) || c.title).replace(/^[!\s]+/, "").split(" ")[0]);   // Einzelchat: Vorname statt „Hat“
+    const who = l.mine ? "Du hast" : nm ? `${esc(clean(nm))} hat` : "Hat";
     return `<i>${who}${to}${emo} reagiert</i>`;
   }
   const who = l.mine ? "Du: " : l.sender ? `${clean(l.sender)}: ` : "";

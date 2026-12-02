@@ -79,6 +79,10 @@ button { cursor: pointer; font: inherit; }
 .b.pending { opacity: .8; }   /* nach dem Zurückholen-Fenster: fast voll, damit es nach dem Füllen nicht flackert */
 .b .gone { display: flex; align-items: center; gap: 6px; opacity: .6; font-style: italic; font-size: 14px; white-space: normal; }
 .b .gone .ms { font-size: 16px; }
+/* Gelöschte Nachrichten ausgegraut (auch die eigenen, sonst grün wie eine echte): neutrale Blase, Text und gesicherter Inhalt gedämpft */
+.b.del, .b.me.del, [data-net]:not([data-net=""]) .b.me.del { background: var(--surface-high); color: var(--muted); }
+.b.del .was { opacity: .75; }
+.b.del .was img, .b.del .was video { filter: grayscale(1); }
 .b .tm .edtog { all: unset; cursor: pointer; text-decoration: underline dotted; }
 .b .prevs .old { display: block; opacity: .65; text-decoration: line-through; margin-top: 2px; }
 .b .was { margin-top: 6px; padding-top: 6px; border-top: 1px dashed color-mix(in srgb, currentColor 30%, transparent); }
