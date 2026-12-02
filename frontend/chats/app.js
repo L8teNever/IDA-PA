@@ -1306,7 +1306,7 @@ function infoHtml(c, d) {
     <div class="iitem" style="--o:13">${keepCard(c)}</div>
     </div><div class="icol r">
     <div class="iitem" style="--o:6">${media.length || nLinks || nFiles ? `<div class="icard"><div class="ich"><small>Medien, Links und Dateien</small><small>${media.length} · ${nLinks} · ${nFiles}</small></div>
-      ${media.length ? `<div class="igrid">${media.slice(0, 9).map((f) => `<button class="ithumb" data-i="media" data-src="${esc(f.src || "")}" data-kind="${f.kind}">${f.kind === "image" ? `<img loading="lazy" alt="" src="${mediaUrl(f)}">` : f.poster ? `<img loading="lazy" alt="" src="${mediaUrl({ src: f.poster })}">` : ""}${f.kind === "video" ? '<span class="ms">play_circle</span>' : ""}</button>`).join("")}</div>` : ""}
+      ${media.length ? `<div class="igrid">${mediaGroups(media).slice(0, 9).map(({ f, n }) => `<button class="ithumb" data-i="media" data-src="${esc(f.src || "")}" data-kind="${f.kind}"${n > 1 ? ` title="${n}-mal hintereinander geschickt"` : ""}>${f.kind === "image" ? `<img loading="lazy" alt="" src="${mediaUrl(f)}">` : f.poster ? `<img loading="lazy" alt="" src="${mediaUrl({ src: f.poster })}">` : ""}${f.kind === "video" ? '<span class="ms">play_circle</span>' : ""}${n > 1 ? `<span class="ithn">${n}×</span>` : ""}</button>`).join("")}</div>` : ""}
       <p class="ihint">Aus den geladenen Nachrichten</p></div>` : ""}</div>
     <div class="iitem" style="--o:7">${statsCard(c, STATS.get(c.id)?.d)}</div>
     <div class="iitem" style="--o:8">${bmCard(c)}</div>
@@ -2523,6 +2523,8 @@ const sameMsg = (a, b) => !!(a && b && !a.deleted && !b.deleted && !a.pending &&
   && a.mine === b.mine && a.sender_id === b.sender_id && (a.chat || "") === (b.chat || "") && (a.reply_to || "") === (b.reply_to || "")
   && (a.text || "") === (b.text || "") && (a.text || a.files.length) && a.files.length === b.files.length
   && a.files.every((f, i) => sameFile(f, b.files[i])) && !snapClip(a) && !snapClip(b));
+// Kontaktinfo „Medien“: dasselbe Bild/derselbe Sticker mehrmals direkt hintereinander steht nur einmal da, mit „3×“ (wie im Chat)
+const mediaGroups = (list) => list.reduce((out, f) => { const l = out[out.length - 1]; if (dedupeOn() && l && sameFile(l.f, f)) l.n++; else out.push({ f, n: 1 }); return out; }, []);
 const dupBadge = (m) => { const d = DUPS.get(m.id); return d ? `<button type="button" class="dupn" data-a="dupopen" data-first="${esc(d.first)}" title="${d.n}-mal hintereinander geschickt – antippen zeigt alle" aria-label="${d.n}-mal geschickt, alle zeigen">${d.n}×</button>` : ""; };
 
 // Von einer Routine oder Ida gesendet: der Empfänger sieht eine ganz normale Nachricht, hier steht darüber mittig, wer sie geschickt hat
