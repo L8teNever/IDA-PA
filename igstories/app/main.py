@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from . import db
 from .config import get_settings
 from .engine import engine
+from .vpn import VpnError, vpn
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("igstories")
@@ -41,6 +42,16 @@ class Like(BaseModel):
     pk: str = Field(pattern=r"^\d{1,30}$")
     user_pk: str = Field(pattern=r"^\d{1,30}$")
     on: bool = True
+
+
+class LoginIn(BaseModel):
+    sessionid: str = Field("", max_length=400)   # Cookie „sessionid“ aus dem Browser; leer = gemerkte Zugangsdaten bzw. .env
+    username: str = Field("", max_length=100)    # Benutzername/E-Mail + Passwort aus IDA Chats: werden gemerkt (account.json)
+    password: str = Field("", max_length=200)
+
+
+class VpnIn(BaseModel):
+    conf: str = Field(min_length=20, max_length=20000)   # WireGuard-Profil (.conf), z. B. aus der FRITZ!Box
 
 
 class Code(BaseModel):
@@ -108,6 +119,36 @@ def create_app(autostart: bool = True) -> FastAPI:
         if not engine.challenge_code(body.code):
             raise HTTPException(409, "Gerade wird kein Code erwartet")
         return {"ok": True}
+
+    @app.post("/api/v1/login")
+    async def login(body: LoginIn):
+        """Von Hand neu anmelden – der einzige Weg zu einem neuen Login (beim Start wird nur die gemerkte Sitzung benutzt)."""
+        if bool(body.username.strip()) != bool(body.password):
+            raise HTTPException(400, "Benutzername und Passwort angeben")
+        if not engine.request_login(body.sessionid, body.username, body.password):
+            raise HTTPException(409, "Anmeldung läuft schon")
+        return {"ok": True}
+
+    @app.get("/api/v1/vpn")
+    async def get_vpn():
+        return vpn.view()
+
+    @app.put("/api/v1/vpn")
+    async def put_vpn(body: VpnIn):
+        """WireGuard-Profil setzen: wird erst getestet (Internet über den Tunnel, andere IP als der Server), dann übernommen.
+        Der Inhalt (privater Schlüssel) wird nie geloggt oder zurückgegeben."""
+        try:
+            view = await asyncio.to_thread(vpn.set, body.conf)
+        except VpnError as e:
+            raise HTTPException(400, str(e)) from None
+        await asyncio.to_thread(engine.apply_proxy)
+        return view
+
+    @app.delete("/api/v1/vpn")
+    async def del_vpn():
+        await asyncio.to_thread(vpn.remove)
+        await asyncio.to_thread(engine.apply_proxy)
+        return vpn.view()
 
     return app
 

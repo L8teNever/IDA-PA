@@ -2,3 +2,4 @@ fastapi>=0.115,<1
 uvicorn[standard]>=0.30,<1
 pydantic-settings>=2.5,<3
 instagrapi>=2.1,<4
+requests[socks]>=2.31

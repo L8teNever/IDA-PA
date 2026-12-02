@@ -60,36 +60,47 @@ neue Storys nicht mehr als ungelesen.
 - **Zwei Anfragen pro Runde:** die Leiste (wie das Öffnen der App) und, nur wenn nötig, ein gebündeltes `reels_media` für die
   beobachteten Personen. Das läuft nur bei Personen mit neuer Story oder mit laufenden Storys, die auf „gelöscht“ geprüft werden.
 - **Keine Anfrage ohne Beobachtete:** Solange niemand eingeschaltet ist, geht nichts an Instagram, auch kein Login.
-- **Pausen statt Wiederholung:** Bremst Instagram („bitte warten“, Rate-Limit), pausiert der Dienst 1–2 Stunden. Muss er sich neu
-  anmelden, wartet er eine Stunde, statt es gleich wieder zu versuchen.
-- **Gemerkte Sitzung:** Die Sitzung samt Gerät liegt in `/data/session.json`. Nach dem ersten Login meldet sich der Dienst nicht neu
-  an, er nutzt die Sitzung weiter.
+- **Pausen statt Wiederholung:** Bremst Instagram („bitte warten“, Rate-Limit), pausiert der Dienst 1–2 Stunden.
+- **Nie von selbst neu anmelden:** Die Sitzung samt Gerät liegt in `/data/session.json`. Beim Start (auch nach Update/Neustart)
+  wird nur sie weiterbenutzt, ohne Login-Aufruf. Fehlt sie oder beendet Instagram sie (`LoginRequired`/`ChallengeRequired`), steht
+  der Dienst auf **„abgemeldet“** und schickt nichts mehr an Instagram, bis du in IDA Chats unter **Einstellungen → Konten & Dienste →
+  Instagram → Anmelden** tippst (`POST /api/v1/login`). Das ist der einzige Weg zu einem neuen Login. Dabei bleibt das „Gerät“ (uuids)
+  gleich. Story-Antworten und Likes melden sich ebenfalls nie neu an.
+- **VPN nach Hause:** Unter Einstellungen → Instagram → **VPN nach Hause** lässt sich ein WireGuard-Profil (`.conf`) hochladen,
+  z. B. aus der FRITZ!Box (Internet → Freigaben → VPN (WireGuard) → Gerät hinzufügen, **„Internet über VPN“** an). Der Dienst startet
+  damit [wireproxy](https://github.com/whyvl/wireproxy) (WireGuard ganz im Programm, ohne Root/NET_ADMIN, nach innen SOCKS5 auf
+  `127.0.0.1:25344`) und schickt alles an Instagram samt Downloads darüber (`socks5h`, auch DNS durch den Tunnel). Ein neues Profil
+  gilt erst, wenn darüber eine Anfrage ins Internet klappt und die IP nicht die des Servers ist. **Kill-Switch:** Ist ein Profil
+  gesetzt und der Tunnel steht nicht, heißt es „vpn getrennt“ und es geht nichts direkt raus (alle 10–15 Min. neuer Versuch).
+  Das Profil liegt nur in `/data/wg.conf` (0600), nach außen gehen nur Endpunkt, Adresse und Ausgangs-IP. DNS-Namen im Profil
+  (FRITZ!Box: `DNS = 192.168.178.1, fritz.box`) werden entfernt, die versteht wireproxy nicht. Reihenfolge beim Einrichten:
+  erst Profil, dann anmelden, damit schon der Login von zu Hause kommt.
 
 ## Einrichten
 
-1. In die `.env` des Stacks schreiben (nie ins Repo):
-
-   ```
-   IG_USERNAME=…
-   IG_PASSWORD=…
-   ```
-
-2. Mit `docker compose up -d igstories chats` starten. Der Login passiert erst, wenn die erste Person eingeschaltet wird.
-3. Verlangt Instagram beim ersten Login vom Server aus einen Bestätigungscode (Mail/SMS), zeigt die Chat-Info
-   „Instagram will einen Bestätigungscode“ mit **Code eingeben**. Der Dienst wartet darauf 15 Minuten.
+1. Mit `docker compose up -d igstories chats` starten, optional das VPN-Profil hochladen.
+2. In IDA Chats unter Einstellungen → Konten & Dienste → Instagram auf **Anmelden** tippen und **Benutzername (oder E-Mail) und
+   Passwort** eingeben. Der Dienst merkt sie sich in `/data/account.json` (0600, nur im Volume, nie im Repo). Das Passwort geht
+   nie zurück an die App und landet in keinem Log. Sie gehen vor `IG_USERNAME`/`IG_PASSWORD` aus der `.env`, die weiter als
+   Rückfall gehen. Sind sie gemerkt, reicht später ein Tipp auf „Anmelden“ mit leerem Passwortfeld. Ein **anderes Konto**
+   verwirft die gemerkte Sitzung, damit wirklich mit dem neuen angemeldet wird. Gleiches Konto mit neuem Passwort behält sie.
+3. Verlangt Instagram beim Login einen Bestätigungscode (Mail/SMS), zeigen die Einstellungen und die Chat-Info
+   **Code eingeben**. Der Dienst wartet darauf 15 Minuten.
 
 ### Wenn der Login scheitert („App veraltet“)
 
 Instagram lehnt den Passwort-Login über die inoffizielle Schnittstelle immer wieder ab, meist mit „Deine Version von Instagram
 ist veraltet“ (instagrapi, Fehler #2971). Oft steckt dahinter eigentlich ein falsches Passwort oder eine Kontobestätigung.
-Der Dienst versucht es dann **nicht** wieder, bis er neu gestartet wird, damit das Konto nicht durch viele Fehlversuche auffällt.
+Der Dienst versucht es dann **nicht** wieder, bis du von Hand neu anmeldest, damit das Konto nicht durch viele Fehlversuche auffällt.
 
 Ausweg ohne Passwort-Login: die Sitzung aus dem Browser übernehmen.
 
 1. Am PC auf instagram.com anmelden.
 2. Entwicklertools öffnen (F12) → **Anwendung/Application** (Firefox: **Web-Speicher**) → **Cookies** → `https://www.instagram.com`.
 3. Den Wert von `sessionid` kopieren (beginnt mit Ziffern, enthält `%3A`).
-4. In die `.env`: `IG_SESSIONID=…` (Passwort darf stehen bleiben), dann `docker compose up -d igstories`.
+4. In IDA Chats unter Einstellungen → Instagram → **Anmelden** → „Stattdessen mit Browser-Cookie“ einfügen (geht vor Passwort und `IG_SESSIONID`). Alternativ in
+   die `.env` als `IG_SESSIONID=…`. Das gilt dann nur, wenn kein Passwort gesetzt ist, denn beim Anmelden ohne Cookie im Feld geht
+   das Passwort vor.
 
 Die Sitzung merkt sich der Dienst in `/data/session.json`. Im Browser danach **nicht** auf „Abmelden“ klicken, das macht die
 Sitzung ungültig; den Tab einfach schließen.

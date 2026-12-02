@@ -160,6 +160,84 @@ async def fill(items: list[dict]) -> None:
             m["attachments"] = att
 
 
+# ---------------- Umfragen (WhatsApp/Signal) ----------------
+# Beepers API liefert von einer Umfrage nur die Frage. In index.db (message → extra.poll) stehen Antworten, wie viele man wählen darf
+# und die Stimmen: responses = {Antwort-ID: [Nutzer-IDs]}. Die Antwort-IDs nie selbst ausrechnen, sondern über answers[].id zuordnen.
+POLL_S = 20.0                    # so lange gelten gelesene Stimmen als frisch (sie ändern sich, ohne dass eine neue Nachricht kommt)
+_poll: dict[str, tuple[float, dict | None]] = {}   # Nachrichten-ID → (wann gelesen, Umfrage oder None)
+_poll_busy: dict[frozenset, asyncio.Task] = {}
+
+
+def parse_polls(out: str) -> dict[str, dict]:
+    got: dict[str, dict] = {}
+    for line in out.splitlines():
+        head, _, js = line.strip().partition("\t")
+        if not head.startswith("P:") or not head[2:].isdigit() or not js:
+            continue
+        try:
+            p = json.loads(js)
+        except ValueError:
+            continue
+        if isinstance(p, dict) and isinstance(p.get("answers"), list):
+            got[head[2:]] = p
+    return got
+
+
+async def _load_polls(ids: list[str]) -> None:
+    try:
+        got = parse_polls(await asyncio.wait_for(run(f"-polls {','.join(ids)}"), 45))
+    except Exception as e:  # noqa: BLE001 – ohne Ergebnisse weiter (Karte mit „In WhatsApp öffnen“)
+        log.warning("Umfragen aus Beeper Desktop: %s", e)
+        return
+    now = time.monotonic()
+    for i in ids:
+        _poll[i] = (now, got.get(i))
+    while len(_poll) > 3000:
+        _poll.pop(next(iter(_poll)))
+
+
+async def polls(ids: list[str], wait: float = 4.0) -> dict[str, dict]:
+    """Umfragen aus Beepers Datenbank. Wie receipts(): Gemerktes sofort (Veraltetes im Hintergrund frisch), beim ersten Mal
+    höchstens `wait` Sekunden warten – sonst kommen die Ergebnisse beim nächsten Laden."""
+    ids = [i for i in dict.fromkeys(str(x) for x in ids) if i.isdigit()][:200]
+    if not ids or not target():
+        return {}
+    now = time.monotonic()
+    stale = [i for i in ids if now - _poll.get(i, (-1e9, None))[0] > POLL_S]
+    if stale:
+        key = frozenset(stale)
+        task = _poll_busy.get(key)
+        if not task or task.done():
+            task = _poll_busy[key] = asyncio.create_task(_load_polls(stale))
+            task.add_done_callback(lambda _t, k=key: _poll_busy.pop(k, None) if _poll_busy.get(k) is _t else None)
+        if any(i not in _poll for i in stale):   # noch nie gelesen: kurz warten
+            try:
+                await asyncio.wait_for(asyncio.shield(task), wait)
+            except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+                pass
+    return {i: p for i in ids if (p := _poll.get(i, (0.0, None))[1])}
+
+
+def shape_poll(p: dict, people: dict[str, dict]) -> dict:
+    """Für die Seite: Frage, Antworten mit Stimmen und Namen; „Du“ für die eigene Stimme. people = chat_info()["people"]."""
+    resp = p.get("responses") if isinstance(p.get("responses"), dict) else {}
+    def who(u: str) -> tuple[str, bool]:
+        q = people.get(u) or {}
+        mine = bool(q.get("self")) or (not q and not u.endswith(":beeper.local"))   # eigenes Konto: @…:beeper.com
+        return ("Du" if mine else q.get("name") or "Jemand"), mine
+    opts, voters = [], set()
+    for a in p.get("answers") or []:
+        if not isinstance(a, dict):
+            continue
+        us = [u for u in resp.get(str(a.get("id") or ""), []) if isinstance(u, str)]
+        names = [who(u) for u in us]
+        voters.update(us)
+        opts.append({"t": str(a.get("text") or "")[:300], "n": len(us), "me": any(m for _, m in names),
+                     "who": [n for n, m in sorted(names, key=lambda x: not x[1])][:50]})
+    return {"q": str(p.get("question") or "")[:2000], "max": int(p.get("maxSelections") or 1), "final": bool(p.get("isFinal")),
+            "opts": opts[:20], "total": len(voters)}
+
+
 async def _load_receipts(room: str) -> None:
     try:
         got = await asyncio.wait_for(lookup_receipts(room), 45)

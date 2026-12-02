@@ -1,4 +1,5 @@
 """IDA Instagram-Storys: Auslesen, Zustände (gelöscht/abgelaufen), eine Runde mit falschem Instagram, Schnittstelle."""
+import json
 import time
 
 import pytest
@@ -109,36 +110,167 @@ def test_api(monkeypatch, tmp_path):
         assert c.post("/api/v1/challenge", json={"code": "123456"}).status_code == 409
 
 
-def test_login_with_sessionid_and_halt_on_final_error(monkeypatch, tmp_path):
-    """IG_SESSIONID: kein Passwort-Login. „App veraltet“/falsches Passwort: keine weiteren Versuche bis zum Neustart."""
-    pytest.importorskip("instagrapi")
+def _fake_ig(monkeypatch, fail_timeline=False):
     import instagrapi
-    from instagrapi.exceptions import BadPassword, ClientNeedsUpgradeError
-    from app.config import get_settings
-
+    from instagrapi.exceptions import LoginRequired
     calls = []
 
     class FakeIG:
         def __init__(self):
             self.delay_range = None
+        def get_timeline_feed(self):
+            calls.append("get_timeline_feed")
+            if fail_timeline:
+                raise LoginRequired("login_required")
+        def get_settings(self):
+            return {"uuids": {"uuid": "alt"}}
         def __getattr__(self, name):
             return lambda *a, **k: calls.append(name)
 
     monkeypatch.setattr(instagrapi, "Client", FakeIG)
     monkeypatch.setattr(eng.Engine, "human_delay", staticmethod(lambda *a, **k: None))
-    monkeypatch.setenv("IG_USERNAME", "ich")
-    monkeypatch.setenv("IG_PASSWORD", "pw")
-    monkeypatch.setenv("IG_SESSIONID", "123%3Aabc")
+    return calls
+
+
+def _env(monkeypatch, pw=True, sid="123%3Aabc"):
+    from app.config import get_settings
+    monkeypatch.setenv("IG_USERNAME", "ich" if pw else "")
+    monkeypatch.setenv("IG_PASSWORD", "pw" if pw else "")
+    monkeypatch.setenv("IG_SESSIONID", sid)
     get_settings.cache_clear()
+
+
+def test_no_automatic_login_without_session(monkeypatch, tmp_path):
+    """Kein session.json (z. B. erster Start): kein Login von selbst, nur „abgemeldet“ – und keine Anfrage an Instagram."""
+    pytest.importorskip("instagrapi")
+    calls = _fake_ig(monkeypatch)
+    _env(monkeypatch)
+    e = eng.Engine()
+    assert not e._login()
+    assert e.status == "abgemeldet" and e.halted and calls == []
+    assert not e.poll_soon()
+
+
+def test_restart_reuses_session_without_login(monkeypatch, tmp_path):
+    """Neustart/Update mit gültiger Sitzung: weder login() noch login_by_sessionid(), nur die Sitzung prüfen."""
+    pytest.importorskip("instagrapi")
+    calls = _fake_ig(monkeypatch)
+    _env(monkeypatch)
+    (tmp_path / "session.json").write_text("{}")
     e = eng.Engine()
     assert e._login() and e.status == "ok"
-    assert "login_by_sessionid" in calls and "login" not in calls and "dump_settings" in calls
+    assert "get_timeline_feed" in calls and "login" not in calls and "login_by_sessionid" not in calls
 
-    assert "IG_SESSIONID" in eng.Engine._final_login_error(ClientNeedsUpgradeError("veraltet"))
+
+def test_dead_session_halts_instead_of_relogin(monkeypatch, tmp_path):
+    """Instagram beendet die Sitzung: „abgemeldet“, kein neuer Login – erst „Anmelden“ von Hand meldet neu an (gleiches Gerät)."""
+    pytest.importorskip("instagrapi")
+    calls = _fake_ig(monkeypatch, fail_timeline=True)
+    _env(monkeypatch)
+    (tmp_path / "session.json").write_text("{}")
+    e = eng.Engine()
+    assert not e._login()
+    assert e.status == "abgemeldet" and e.halted and "login" not in calls and "login_by_sessionid" not in calls
+    assert e.request_login("neu%3Asid") and not e.halted
+    assert not e.request_login()   # läuft schon
+    e._manual_login()
+    assert e.status == "ok" and "login_by_sessionid" in calls and "login" not in calls and "set_uuids" in calls
+
+
+def test_manual_login_password_and_final_errors(monkeypatch, tmp_path):
+    """Von Hand ohne Cookie: Passwort aus der .env. „App veraltet“/falsches Passwort: abgemeldet mit Hinweis, keine Wiederholung."""
+    pytest.importorskip("instagrapi")
+    from instagrapi.exceptions import BadPassword, ClientNeedsUpgradeError
+    calls = _fake_ig(monkeypatch)
+    _env(monkeypatch)
+    e = eng.Engine()
+    assert e._login(manual=True) and "login" in calls and "dump_settings" in calls
+    assert "sessionid" in eng.Engine._final_login_error(ClientNeedsUpgradeError("veraltet"))
     assert "Passwort falsch" in eng.Engine._final_login_error(BadPassword("nein"))
     assert eng.Engine._final_login_error(RuntimeError("Netz weg")) == ""
-    e.halted = True
-    assert not e.poll_soon()
+
+
+def test_account_from_app_wins_and_switch_drops_session(monkeypatch, tmp_path):
+    """Benutzername + Passwort aus IDA Chats: gemerkt (nur für den Dienst lesbar), gehen vor der .env, Passwort kommt nie zurück.
+    Anderes Konto als bisher: die alte Sitzung wird verworfen, damit wirklich neu angemeldet wird."""
+    pytest.importorskip("instagrapi")
+    calls = _fake_ig(monkeypatch)
+    _env(monkeypatch, pw=False, sid="")
+    e = eng.Engine()
+    assert e.view()["configured"] is False and e.view()["username"] == ""
+    assert e.request_login("", "neu.konto", "geheim")
+    assert e.creds() == ("neu.konto", "geheim")
+    assert (tmp_path / "account.json").stat().st_mode & 0o077 == 0
+    v = e.view()
+    assert v["username"] == "neu.konto" and v["password"] is True and "geheim" not in json.dumps(v)
+    e._manual_login()
+    assert e.status == "ok" and "login" in calls
+    (tmp_path / "session.json").write_text("{}")
+    assert e.request_login("", "Neu.Konto", "neu")   # gleiches Konto, neues Passwort: Sitzung bleibt
+    assert (tmp_path / "session.json").exists()
+    e._want_login, e.status = False, "ok"
+    assert e.request_login("", "anderes", "pw2")
+    assert not (tmp_path / "session.json").exists() and e.creds() == ("anderes", "pw2")
+
+
+def test_vpn_down_sends_nothing(monkeypatch, tmp_path):
+    """Mit VPN-Profil und totem Tunnel: kein Login, keine Story-Antwort – nichts geht direkt raus."""
+    pytest.importorskip("instagrapi")
+    from app import vpn as vpnmod
+    calls = _fake_ig(monkeypatch)
+    _env(monkeypatch)
+    (tmp_path / "session.json").write_text("{}")
+    (tmp_path / "wg.conf").write_text("x")
+    monkeypatch.setattr(vpnmod.Vpn, "_start", lambda self, wg: (_ for _ in ()).throw(vpnmod.VpnError("Tunnel weg")))
+    monkeypatch.setattr(vpnmod, "parse", lambda t: ("wg", {}))
+    e = eng.Engine()
+    with pytest.raises(vpnmod.VpnError):
+        e._login()
+    assert calls == []
+
+    class FakeCl:
+        def __getattr__(self, name):
+            raise AssertionError(f"unerwartet: {name}")
+    e.cl = FakeCl()
+    with pytest.raises(RuntimeError, match="VPN"):
+        e.reply("201", "77", "x", "image")
+    assert vpnmod.vpn.proxy().startswith("socks5h://127.0.0.1:")
+
+
+FRITZ = """[Interface]
+PrivateKey = aGVsbG8=
+Address = 192.168.178.201/24,fd00::201/64
+DNS = 192.168.178.1,fritz.box
+
+[Peer]
+PublicKey = d29ybGQ=
+AllowedIPs = 192.168.178.0/24,0.0.0.0/0
+Endpoint = abc.myfritz.net:51820
+"""
+
+
+def test_vpn_parse_fritzbox_profile():
+    from app.vpn import VpnError, parse
+    wg, info = parse(FRITZ)
+    assert "DNS = 192.168.178.1" in wg and "fritz.box" not in wg and "[Socks5]" not in wg
+    assert info == {"endpoint": "abc.myfritz.net:51820", "address": "192.168.178.201/24", "warn": ""}
+    assert "Internet über VPN" in parse(FRITZ.replace(",0.0.0.0/0", ""))[1]["warn"]
+    with pytest.raises(VpnError, match="OpenVPN"):
+        parse("client\ndev tun\nremote x 1194\n[Interface]\n")
+    with pytest.raises(VpnError):
+        parse(FRITZ.replace("Endpoint = abc.myfritz.net:51820", ""))
+
+
+def test_api_vpn_and_login(monkeypatch, tmp_path):
+    from app.main import create_app
+    with TestClient(create_app(autostart=False)) as c:
+        assert c.get("/api/v1/vpn").json() == {"configured": False}
+        r = c.put("/api/v1/vpn", json={"conf": "kein profil, nur text hier"})
+        assert r.status_code == 400 and "WireGuard" in r.json()["detail"]
+        assert c.get("/api/v1/status").json()["vpn"] == {"configured": False}
+        assert c.post("/api/v1/login", json={}).json() == {"ok": True}
+        assert c.post("/api/v1/login", json={}).status_code == 409
+        assert c.post("/api/v1/login", json={"username": "x"}).status_code == 400   # nur halb ausgefüllt
 
 
 def test_reply_sends_reel_share(monkeypatch):

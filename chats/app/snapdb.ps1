@@ -3,11 +3,13 @@
 # Aufruf: powershell -File ida-snapdb.ps1 -ids 89752,89754 → je Zeile „ID<TAB>Anhänge als JSON“. Braucht nur Windows (winsqlite3.dll).
 # Mit -room !raum:beeper.local stattdessen die Lesebestätigungen des Raums: je Zeile „R:Nutzer-ID<TAB>Zeitpunkt in ms“.
 # Mit -spaces 1 die WhatsApp-Communities (Matrix-Spaces): je Zeile „S:Space-ID|Name<TAB>Raum-ID einer Gruppe darin“.
-param([string]$ids, [string]$room, [string]$spaces)
+# Mit -polls 165533,61282 die Umfragen (WhatsApp/Signal: Frage, Antworten, Stimmen): je Zeile „P:ID<TAB>Umfrage als JSON“.
+param([string]$ids, [string]$room, [string]$spaces, [string]$polls)
 $ErrorActionPreference = "Stop"
 $clean = ($ids -split ",") | Where-Object { $_ -match '^\d{1,12}$' } | Select-Object -First 200
 $okRoom = $room -match '^![A-Za-z0-9._=-]{1,120}:[A-Za-z0-9.-]{1,80}$'
-if (-not $clean -and -not $okRoom -and $spaces -ne "1") { exit 0 }
+$cleanP = ($polls -split ",") | Where-Object { $_ -match '^\d{1,12}$' } | Select-Object -First 200
+if (-not $clean -and -not $okRoom -and $spaces -ne "1" -and -not $cleanP) { exit 0 }
 Add-Type -TypeDefinition @"
 using System; using System.Runtime.InteropServices; using System.Text;
 public static class IdaSq {
@@ -40,5 +42,9 @@ if ($spaces -eq "1") {   # je Gruppe nur das neueste m.space.child-Ereignis zäh
 }
 if ($clean) {
   $sql = "SELECT id, json_extract(message,'$.attachments') FROM mx_room_messages WHERE id IN (" + ($clean -join ",") + ")"
+  [Console]::Out.Write([IdaSq]::Q($db, $sql))
+}
+if ($cleanP) {   # nur Ziffern (oben geprüft)
+  $sql = "SELECT 'P:' || id, json(json_extract(message,'$.extra.poll')) FROM mx_room_messages WHERE id IN (" + ($cleanP -join ",") + ") AND json_extract(message,'$.extra.poll') IS NOT NULL"
   [Console]::Out.Write([IdaSq]::Q($db, $sql))
 }

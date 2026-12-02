@@ -1051,7 +1051,8 @@ async function loadIgs(c) {
   redrawInfo();
 }
 const IGS_STATUS = { ok: "", aus: "Nicht eingerichtet (IG_USERNAME/IG_PASSWORD im Stack)", anmelden: "Meldet sich bei Instagram an …", pause: "Instagram bremst gerade – Pause",
-  fehler: "Fehler", "bestätigung nötig": "Instagram will einen Bestätigungscode", "nicht erreichbar": "Dienst igstories nicht erreichbar" };
+  fehler: "Fehler", "bestätigung nötig": "Instagram will einen Bestätigungscode", "nicht erreichbar": "Dienst igstories nicht erreichbar",
+  abgemeldet: "Abgemeldet – Einstellungen → Konten & Dienste → Instagram → Anmelden", "vpn getrennt": "VPN nach Hause getrennt – nichts geht raus" };
 function igsCard(c) {
   const d = IGS.get(c.id);
   if (!d?.items?.length) return "";
@@ -1072,11 +1073,22 @@ async function setIgs(c, sub, mode) {
     loadMsgs({ quiet: true });
   } catch (e) { if (x) x.mode = was; redrawInfo(); toast(`Ging nicht: ${e.message}`); }
 }
-async function igsCode() {
-  const code = (prompt("Bestätigungscode von Instagram (Mail/SMS):") || "").replace(/\D/g, "");
-  if (!code) return;
-  try { await api("/igstories/challenge", { method: "POST", body: JSON.stringify({ code }) }); toast("Code gesendet"); setTimeout(() => loadIgs(cur()), 4000); }
-  catch (e) { toast(`Ging nicht: ${e.message}`); }
+function igsCode() {   // Bestätigungscode von Instagram (Mail/SMS) – eigenes Blatt statt prompt() (geht in der Android-App nicht)
+  return new Promise((res) => {
+    closeMenu();
+    const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
+    d.innerHTML = `<div class="ctx-back"></div><form class="sheet namesheet"><b>Bestätigungscode von Instagram</b><p class="ihint">Kam per Mail oder SMS.</p><label class="search"><span class="ms">pin</span><input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="Code"></label><button class="btn" type="submit">Senden</button></form>`;
+    const f = d.querySelector("form");
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const code = f.code.value.replace(/\D/g, ""); if (!code) return f.code.focus();
+      closeMenu(); res();
+      try { await api("/igstories/challenge", { method: "POST", body: JSON.stringify({ code }) }); toast("Code gesendet"); setTimeout(() => loadIgs(cur()), 4000); }
+      catch (er) { toast(`Ging nicht: ${er.message}`); }
+    };
+    d.querySelector(".ctx-back").onclick = () => { closeMenu(); res(); };
+    document.body.append(d); setTimeout(() => f.code.focus(), 60);
+  });
 }
 const STATS = new Map();   // Chat-Statistiken vom Server (Antwortzeiten, Anteil, Gesprächsanfänge)
 let STATS_OVERVIEW = null;   // Gesamt-Statistiken über alle Chats (für Einstellungen)
@@ -1340,7 +1352,8 @@ function infoHtml(c, d) {
 }
 function bmLine(m) {   // eine Zeile für gemerkte Nachrichten (Info-Seite, Suche): Text oder Art der Datei
   const f = m.files?.[0];
-  return m.text ? esc(m.text.length > 160 ? `${m.text.slice(0, 160)}…` : m.text) : f ? `<i>${f.kind === "image" ? "📷 Foto" : f.kind === "video" ? "🎥 Video" : f.kind === "audio" ? "🎤 Sprachnachricht" : `📎 ${esc(f.name || "Datei")}`}</i>` : "<i>Nachricht</i>";
+  const t = callText(m.text || "");
+  return t ? esc(t.length > 160 ? `${t.slice(0, 160)}…` : t) : f ? `<i>${f.kind === "image" ? "📷 Foto" : f.kind === "video" ? "🎥 Video" : f.kind === "audio" ? "🎤 Sprachnachricht" : `📎 ${esc(f.name || "Datei")}`}</i>` : "<i>Nachricht</i>";
 }
 function bmCard(c) {
   const n = bmCount(c); if (!n) return "";
@@ -1533,7 +1546,7 @@ function drawSearch(err = "") {
       const day = m.at ? (new Date(m.at).getFullYear() === new Date().getFullYear() ? fmtDay : fmtDayY).format(new Date(m.at)) : "", head = day !== last ? `<div class="sday-h">${esc(day)}</div>` : ""; last = day;
       const f = m.files[0], net = netOf(m);
       const note = m.bookmark?.note || (isBm(m) ? BM.get(bmKey(m))?.note : "");
-      const what = m.text ? hl(m.text) : f ? `<i>${f.kind === "image" ? "📷 Foto" : f.kind === "video" ? "🎥 Video" : f.kind === "audio" ? "🎤 Sprachnachricht" : `📎 ${esc(f.name || "Datei")}`}</i>` : "<i>Nachricht</i>";
+      const what = m.text ? hl(callText(m.text)) : f ? `<i>${f.kind === "image" ? "📷 Foto" : f.kind === "video" ? "🎥 Video" : f.kind === "audio" ? "🎤 Sprachnachricht" : `📎 ${esc(f.name || "Datei")}`}</i>` : "<i>Nachricht</i>";
       const thumb = f && (f.kind === "image" || f.poster) ? `<img class="sthumb" loading="lazy" alt="" src="${mediaUrl(f.kind === "image" ? f : { src: f.poster })}">` : "";
       return `${head}<button class="shit" data-hit="${i}"${net !== null ? ` data-net="${net}"` : ""}><span class="it"><b>${m.mine ? "Du" : esc(clean(m.sender) || clean(c?.title || ""))}${net ? ` <span class="snet">${esc(netName((c.merged.find((x) => x.id === m.chat) || {}).network))}</span>` : ""}<small>${m.at ? fmtTime.format(new Date(m.at)) : ""}</small></b><span class="stx">${what}</span>${note ? `<span class="snote"><span class="ms">sticky_note_2</span>${hl(note)}</span>` : m.bookmark || isBm(m) ? '<span class="snote"><span class="ms">bookmark</span>Gemerkt</span>' : ""}</span>${thumb}</button>`;
     }).join("");
@@ -1708,7 +1721,7 @@ function lastLine(c) {   // "Du: …" / in Gruppen "Name: …" / sonst nur der T
     return `<i>${who}${to}${emo} reagiert</i>`;
   }
   const who = l.mine ? "Du: " : l.sender ? `${clean(l.sender)}: ` : "";
-  return `${who ? `<b>${esc(who)}</b>` : ""}${l.text ? esc(clean(l.text)) : `<i>${esc(l.kind || "Anhang")}</i>`}`;
+  return `${who ? `<b>${esc(who)}</b>` : ""}${l.text ? esc(clean(callText(l.text))) : `<i>${esc(l.kind || "Anhang")}</i>`}`;
 }
 const moreObs = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) { moreObs.disconnect(); loadChats({ more: true }); } }, { root: $("#list"), rootMargin: "0px 0px 400px 0px" });
 function drawList() {
@@ -2349,7 +2362,7 @@ function fileHtml(f, clips = null) {
     const r = f.w && f.h ? ` style="aspect-ratio:${f.w}/${f.h}"` : "";
     const total = clips ? clips.reduce((a, c) => a + (c.duration || 0), 0) : f.duration;
     const pk = vidPosterKey(f);
-    return `<div class="vid ${pk && !LOADED.has(pk) ? "ld" : ""}"${r} data-a="video" data-src="${src}" data-mime="${esc(f.mime)}">${pk && !LOADED.has(pk) ? loadOv(f) : ""}${vidPoster(f)}<span class="ms">play_arrow</span>${total ? `<small>${mmss(total)}</small>` : ""}${clips ? `<i class="vparts">${clips.length} Teile</i>` : ""}</div>`;
+    return `<div class="vid ${f.round ? "round" : ""} ${pk && !LOADED.has(pk) ? "ld" : ""}"${f.round ? "" : r} data-a="video" data-src="${src}" data-mime="${esc(f.mime)}">${pk && !LOADED.has(pk) ? loadOv(f) : ""}${vidPoster(f)}<span class="ms">play_arrow</span>${total ? `<small>${mmss(total)}</small>` : ""}${clips ? `<i class="vparts">${clips.length} Teile</i>` : ""}</div>`;
   }
   return `<a class="file" href="${mediaUrl(f)}" download="${esc(f.name || "Datei")}"><span class="ms">attach_file</span><span>${esc(f.name || "Datei")}${f.size ? ` <small>${f.size > 1e6 ? (f.size / 1e6).toFixed(1) + " MB" : Math.round(f.size / 1e3) + " KB"}</small>` : ""}</span></a>`;
 }
@@ -2407,7 +2420,7 @@ const msgNet = (m) => { const c = cur(); return netKey((c?.merged ? c.merged.fin
 const snapClip = (m) => PREFS.snap_join && vidOnly(m) && msgNet(m) === "snapchat";
 // Album: mehrere Bilder und/oder Videos hintereinander vom selben Absender
 const stkOnly = (m) => !!m && !m.deleted && !m.text && m.files.length > 0 && m.files.every((f) => f.kind === "image" && f.sticker);   // nur Sticker: ohne Blase, wie bei WhatsApp
-const picOnly = (m) => m && !m.deleted && !m.pending && !m.text && !m.reply_to && m.files.length && m.files.every((f) => (f.kind === "image" || f.kind === "video") && !f.sticker && f.src) && !snapClip(m);
+const picOnly = (m) => m && !m.deleted && !m.pending && !m.text && !m.reply_to && m.files.length && m.files.every((f) => (f.kind === "image" || f.kind === "video") && !f.sticker && !f.round && f.src) && !snapClip(m);   // Videokreise bleiben einzeln
 const ALBUMS = new Map();   // ID der ersten Nachricht → alle Dateien des Albums (für die Übersicht)
 // Vorschau im Chat: Vorschaubild von Beeper, sonst (z. B. Snapchat-Videos) das erste Bild des Videos selbst – nur die Metadaten und ein Bild werden geladen
 // Ladeanzeige für Bilder und Videos: ein Lichtbogen in der Netzwerkfarbe läuft um die Kachel, in der Mitte Symbol und „… lädt“;
@@ -2541,7 +2554,7 @@ function igShare(m) {
   return { url: x[2].replace(/\/?$/, "/"), kind: x[3].toLowerCase(), author: who ? who[1] : "", caption: (who ? who[2] || "" : pre).trim() };
 }
 // Text einer Nachricht für Zitate und die Antwortleiste: bei einem geteilten Beitrag „Name · Beschreibung“ statt zwei roher Links
-const quoteText = (m) => { if (m?.story) return `📖 Story von ${clean(m.story.name || m.story.user)}`; if (igStory(m)) return "📷 Instagram-Story"; const pf = igProfile(m); if (pf) return `👤 ${pf.name} (@${pf.user})`; const g = igShare(m); return g ? [g.author, g.caption].filter(Boolean).join(" · ") || "Instagram-Beitrag" : m.text || ""; };
+const quoteText = (m) => { if (m?.story) return `📖 Story von ${clean(m.story.name || m.story.user)}`; if (igStory(m)) return "📷 Instagram-Story"; const pf = igProfile(m); if (pf) return `👤 ${pf.name} (@${pf.user})`; const g = igShare(m); return g ? [g.author, g.caption].filter(Boolean).join(" · ") || "Instagram-Beitrag" : callText(m.text || ""); };
 const igPic = (m) => igShare(m) && m.files.length === 1 && m.files[0].kind === "image" && !m.files[0].sticker && m.files[0].src ? m.files[0] : null;   // das echte Bild des Beitrags
 const IGOPEN = new Set();   // Beschreibungen, die aufgeklappt sind (Nachrichten-IDs)
 function igHtml(m, ig, pic) {   // eine Karte: Bild in echtem Seitenverhältnis, darunter Name und Beschreibung (nicht das zugeschnittene Vorschaubild der Seite und nicht die Link-Zeilen)
@@ -2565,7 +2578,53 @@ function lpHtml(l, pic = null) {   // pic: Vorschaubild aus dem Anhang (schärfe
   return `<div class="lp${pic ? " share" : ""}">${shot}<a class="lp-txt" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer"><b>${esc(title)}</b>${l.summary ? `<i>${esc(l.summary)}</i>` : ""}<small>${esc(host(l.url))}</small></a></div>`;
 }
 // Systemhinweis („X left the chat“, „You and Y started a Snapstreak“ – der Dienst setzt m.sys): keine Blase, nur eine kleine graue Zeile in der Mitte
-const isSys = (m) => !!m && (m.sys || m.type === "NOTICE") && !m.deleted && !!m.text && !m.pending && !ownChat(S.id);
+const isSys = (m) => !!m && (m.sys || m.type === "NOTICE") && !m.deleted && !!m.text && !m.pending && !ownChat(S.id) && !callOf(m) && !onceOf(m);
+// Anruf: Die Brücken liefern ihn nur als englischen Hinweis („Incoming call. Use the WhatsApp app to answer.“, „Incoming video call …“,
+// „Missed call“). Daraus wird eine eigene Karte im Chat (Antippen öffnet den Chat in der App) und deutscher Text in Vorschau und Zitat.
+const CALL_RE = /^(incoming|missed)\s+(group\s+)?(video\s+|voice\s+|audio\s+)?call\b\.?(\s+use the [\w ]{1,20} app to (answer|join)\.?)?$/i;
+function callOf(m) {
+  const t = typeof m === "string" ? m : m && !m.deleted && !m.files?.length ? m.text : "";
+  const x = CALL_RE.exec(String(t || "").trim());
+  return x ? { missed: /^missed/i.test(x[1]), group: !!x[2], video: /video/i.test(x[3] || "") } : null;
+}
+// Einmalansicht (WhatsApp): Beeper liefert nur „You received a view once message. For added privacy, you can only open it on the WhatsApp app.“
+// bzw. „You sent a view once message from another device.“ – daraus wird eine richtige Blase (Karte wie beim Anruf), Antippen öffnet den Chat in WhatsApp
+const ONCE_RE = /^you (received|sent) a view once (message|photo|video|voice message)\b[^]{0,160}$/i;
+function onceOf(m) {
+  const t = typeof m === "string" ? m : m && !m.deleted && !m.files?.length ? m.text : "";
+  const x = ONCE_RE.exec(String(t || "").trim());
+  return x ? { once: true, sent: /^sent/i.test(x[1]), kind: x[2].toLowerCase() } : null;
+}
+const onceName = (k) => k.kind === "photo" ? "Foto zur einmaligen Ansicht" : k.kind === "video" ? "Video zur einmaligen Ansicht" : k.kind === "voice message" ? "Sprachnachricht zur einmaligen Ansicht" : "Einmalansicht";
+const callName = (k) => `${k.missed ? "Verpasster " : ""}${k.group ? "Gruppenanruf" : k.video ? "Videoanruf" : k.missed ? "Anruf" : "Sprachanruf"}`;
+const callText = (t) => { const k = callOf(t); if (k) return `${k.video ? "📹" : "📞"} ${callName(k)}`; const o = onceOf(t); return o ? `① ${onceName(o)}` : t; };   // für Vorschau, Zitat, Suche
+function callHtml(m, k) {
+  const net = msgNet(m), appN = NET_NAME[net] || "der App", mc = cur()?.merged;
+  // im gemeinsamen Verlauf: der Teil-Chat dieser Nachricht (sonst der WhatsApp-Teil), damit genau dieser Chat in der App aufgeht
+  const chat = m.chat || (mc ? (mc.find((x) => netKey(x.network) === net) || {}).id || "" : "");
+  const tm = m.at ? fmtTime.format(new Date(m.at)) : "";   // die Uhrzeit ist beim Anruf das Wichtigste: gleich auf der Karte
+  const name = k.once ? onceName(k) : callName(k);
+  const sub = [tm, k.once ? (k.sent ? "Von einem anderen Gerät gesendet" : `Nur in ${appN} zu öffnen`) : canOpenApp(net) ? `In ${appN} öffnen` : ""].filter(Boolean).join(" · ");
+  const ic = k.once ? "counter_1" : k.video ? "videocam" : k.missed ? "phone_missed" : "call";
+  const inner = `<span class="cc-ic${k.missed ? " miss" : ""}${k.once ? " once" : ""}"><span class="ms">${ic}</span></span><span class="cc-t"><b>${esc(name)}</b><small>${esc(sub)}</small></span>`;
+  return canOpenApp(net) ? `<button type="button" class="callcard" data-a="openapp" data-chat="${esc(chat)}" aria-label="${esc(`${name} – in ${appN} öffnen`)}">${inner}<span class="ms cc-go" aria-hidden="true">chevron_right</span></button>`
+    : `<span class="callcard">${inner}</span>`;
+}
+// Umfrage mit Ergebnissen (WhatsApp/Signal): Antworten, Stimmen und Namen kommen aus Beepers Datenbank (snapdb.polls, BEEPER_SSH).
+// Balken wie in WhatsApp: Anteil an allen, die abgestimmt haben. Eigene Wahl mit gefülltem Haken. Abstimmen geht nur in der App.
+function pollHtml(m, p, appN, openBtn) {
+  const tot = p.total || 0, multi = p.max > 1;
+  const opts = p.opts.map((o) => {
+    const pct = tot ? Math.round((o.n / tot) * 100) : 0;
+    const who = o.who?.length ? `<small class="po-who">${esc(o.who.slice(0, 4).join(", "))}${o.who.length > 4 ? ` +${o.who.length - 4}` : ""}</small>` : "";
+    return `<div class="po${o.me ? " me" : ""}"><span class="ms po-ck" aria-hidden="true">${o.me ? (multi ? "check_box" : "check_circle") : (multi ? "check_box_outline_blank" : "radio_button_unchecked")}</span>`
+      + `<span class="po-b"><span class="po-r"><span class="po-t">${mentionHtml(autolink(esc(o.t)))}</span><b class="po-n">${o.n}</b></span>`
+      + `<span class="po-bar"><i style="width:${pct}%"></i></span>${who}</span></div>`;
+  }).join("");
+  const head = `${p.final ? "Beendete Umfrage" : "Umfrage"}${multi ? " · Mehrfachauswahl" : ""}`;
+  return `<div class="poll rich"><span class="poll-h"><span class="ms">ballot</span>${head}</span><span class="poll-q">${mentionHtml(autolink(esc(p.q || m.text)))}</span>`
+    + `<div class="po-list">${opts}</div><span class="poll-n">${tot === 1 ? "1 Stimme" : `${tot} Stimmen`} · Abstimmen in ${esc(appN)}</span>${openBtn}</div>`;
+}
 function sysIcon(t) {
   t = String(t).toLowerCase();
   return /\bpinned\b/.test(t) ? "push_pin" : /streak/.test(t) ? "local_fire_department" : /\b(left|removed|kicked)\b|verlassen|entfernt/.test(t) ? "logout"
@@ -2597,7 +2656,7 @@ const DUPS = new Map();   // ID der angezeigten Nachricht → { n, first }
 const DUP_OPEN = new Set();   // aufgeklappte Folgen (IDs aller Nachrichten darin), gilt bis zum Neuladen
 const fileSig = (f) => `${f.kind}|${f.mime}|${f.size}|${f.w || ""}x${f.h || ""}|${f.sticker ? 1 : 0}`;
 const sameFile = (a, b) => (!!a.src && a.src === b.src) || (a.size > 0 && fileSig(a) === fileSig(b));
-const sameMsg = (a, b) => !!(a && b && !a.deleted && !b.deleted && !a.pending && !b.pending && !a.typing && !b.typing && !isSys(a) && !isSys(b) && !a.poll && !b.poll
+const sameMsg = (a, b) => !!(a && b && !a.deleted && !b.deleted && !a.pending && !b.pending && !a.typing && !b.typing && !isSys(a) && !isSys(b) && !callOf(a) && !callOf(b) && !onceOf(a) && !onceOf(b) && !a.poll && !b.poll
   && a.mine === b.mine && a.sender_id === b.sender_id && (a.chat || "") === (b.chat || "") && (a.reply_to || "") === (b.reply_to || "")
   && (a.text || "") === (b.text || "") && (a.text || a.files.length) && a.files.length === b.files.length
   && a.files.every((f, i) => sameFile(f, b.files[i])) && !snapClip(a) && !snapClip(b));
@@ -2655,11 +2714,12 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   // Umfrage: Beeper liefert nur die Frage (keine Antworten, keine Stimmen) – Karte mit Hinweis auf die App
   const appN = NET_NAME[msgNet(m)] || "der App";
   const openBtn = canOpenApp(msgNet(m)) ? `<button type="button" class="openapp" data-a="openapp" data-chat="${esc(m.chat || "")}"><span class="ms">open_in_new</span>In ${esc(appN)} öffnen</button>` : "";
-  const poll = !m.deleted && m.poll ? `<div class="poll"><span class="poll-h"><span class="ms">ballot</span>Umfrage</span><span class="poll-q">${mentionHtml(autolink(esc(m.text)))}</span><span class="poll-n">Kann hier nicht richtig angezeigt werden. Antworten und Abstimmen in ${esc(appN)}.</span>${openBtn}</div>` : "";
+  const poll = !m.deleted && m.poll && typeof m.poll === "object" ? pollHtml(m, m.poll, appN, openBtn) : !m.deleted && m.poll ? `<div class="poll"><span class="poll-h"><span class="ms">ballot</span>Umfrage</span><span class="poll-q">${mentionHtml(autolink(esc(m.text)))}</span><span class="poll-n">Kann hier nicht richtig angezeigt werden. Antworten und Abstimmen in ${esc(appN)}.</span>${openBtn}</div>` : "";
   // Leer angekommen (Standort, Kontakt, neue Nachrichtenart …): wie bei WhatsApp Web ein Hinweis statt einer leeren Blase
   const nodisp = !snapPh && !m.deleted && !m.pending && !m.pendingFile && !m.text && !m.files.length && !(m.links || []).length && !ownChat(S.id)
     ? `<span class="nodisp-w"><span class="nodisp"><span class="ms">info</span>Diese Nachricht kann hier nicht angezeigt werden. Öffne ${esc(appN)}, um sie zu sehen.</span>${openBtn}</span>` : "";
-  const body = snapPh ? snapPh : poll ? poll : nodisp ? nodisp : m.deleted ? was || `<span class="gone"><span class="ms">block</span>${m.mine ? "Du hast diese Nachricht gelöscht" : "Diese Nachricht wurde gelöscht"}</span>` : m.text && !onlyLink ? `<span class="tx">${mentionHtml(autolink(esc(m.text)))}</span>${prevHtml}` : "";
+  const call = callOf(m) || onceOf(m);
+  const body = snapPh ? snapPh : poll ? poll : call ? callHtml(m, call) : nodisp ? nodisp : m.deleted ? was || `<span class="gone"><span class="ms">block</span>${m.mine ? "Du hast diese Nachricht gelöscht" : "Diese Nachricht wurde gelöscht"}</span>` : m.text && !onlyLink ? `<span class="tx">${mentionHtml(autolink(esc(m.text)))}</span>${prevHtml}` : "";
   const links = m.deleted ? "" : story ? storyHtml(m, story) : prof ? profileHtml(m, prof) : igOn ? igHtml(m, ig, igFile) : share ? lpHtml(prev.find((l) => lk(l.url) === lk(sole)) || { url: sole }, share) : prev.map((l) => lpHtml(l)).join("");
   const ikind = isIda(S.id) ? (m.ida_kind || (m.notice ? "notice" : "chat")) : "";
   const itag = ikind === "notice" ? `<span class="ikind-tag"><span class="ms">notifications</span>${esc(m.sender && m.sender !== "Ida" ? `Mitteilung · ${clean(m.sender)}` : "Mitteilung von Ida")}</span>`
@@ -2678,7 +2738,7 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   const prog = m.pendingFile ? `<div class="prog"><i style="width:${Math.round((m.progress || 0) * 100)}%"></i></div>` : "";
   const mc = cur()?.merged, net = mc ? netKey((mc.find((x) => x.id === (m.chat || target())) || {}).network) : null;
   const rh = m.reply_to && !m.deleted && rmode !== "cont";
-  return `${name}${rh ? replyHead(m, net, rmode === "adj" || rmode === "adjx" ? rmode : "") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}${dupBadge(m)}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""} ${holdB(m, true)}"${m.abort ? ` style="--hd:-${holdT(m)}ms"` : ""}>${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${m.mine && m.by && !m.deleted ? "agent" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, (visual && !split) || stkOnly(m))}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${editFail(m)}${seenBtn(m)}${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? fmtTime.format(new Date(m.at)) : ""}</span></div>`;
+  return `${name}${rh ? replyHead(m, net, rmode === "adj" || rmode === "adjx" ? rmode : "") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}${dupBadge(m)}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""} ${holdB(m, true)}"${m.abort ? ` style="--hd:-${holdT(m)}ms"` : ""}>${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${call ? "callbub" : ""} ${m.mine && m.by && !m.deleted ? "agent" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, (visual && !split) || stkOnly(m))}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${editFail(m)}${seenBtn(m)}${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? fmtTime.format(new Date(m.at)) : ""}</span></div>`;
 }
 const NETS = [["ida", "ida"], ["untis", "untis"], ["snapchat", "snapchat"], ["instagram", "instagram"], ["whatsapp", "whatsapp"], ["signal", "signal"], ["telegram", "telegram"], ["discord", "discord"],
   ["messenger", "messenger"], ["facebook", "messenger"], ["gmessages", "gmessages"], ["google messages", "gmessages"], ["googlechat", "googlechat"], ["google chat", "googlechat"],
@@ -3098,7 +3158,7 @@ function playVideo(el) {
   const dur = clips.map((c) => c.duration || 0);
   const kindName = igUrl ? "Instagram Video" : `${(mime.split("/")[1] || "mp4").split(";")[0].replace("quicktime", "mov").toUpperCase()} Video`;
   const d = document.createElement("div");
-  d.className = "vp";
+  d.className = el.classList.contains("round") ? "vp round" : "vp";   // Videokreis: auch im Player rund
   d.innerHTML = `<div class="vp-top"><button class="icon-btn" data-v="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><div><b>Video</b><small>${esc(kindName)}${clips.length > 1 ? ` · ${clips.length} Teile` : ""}${m && !m.mine && m.sender ? ` · ${esc(clean(m.sender))}` : ""}</small></div></div>
     <div class="vp-stage"><video playsinline preload="auto"></video><video playsinline preload="auto" class="next"></video><button class="vp-big" data-v="play" aria-label="Pause"><span class="ms">pause</span></button></div>
     <div class="vp-bar"><div class="vp-track" data-v="seek">${clips.length > 1 ? '<span class="vp-cuts"></span>' : ""}<i class="vp-fill"></i><b class="vp-thumb"></b><i class="vp-end"></i></div><span class="vp-time">0:00</span></div>
@@ -3337,8 +3397,9 @@ function waHeadRing() {
   const html = waRing(c, avatar(clean(c.title || "Chat"), c.av || S.id));
   if (old.outerHTML !== html) old.outerHTML = html;
 }
-function waWhen(ts) {
+function waWhen(ts, kurz) {
   const d = new Date(ts * 1000), days = Math.round((new Date(new Date().toDateString()) - new Date(d.toDateString())) / 864e5), t = fmtTime.format(d);
+  if (kurz) return days === 0 ? `heute ${t}` : days === 1 ? `gestern ${t}` : `${d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })}. ${t}`;
   return days === 0 ? `heute um ${t}` : days === 1 ? `gestern um ${t}` : `am ${d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })} um ${t}`;
 }
 // In der Liste nur „online“ neben dem Namen
@@ -3356,7 +3417,8 @@ function waDot(p) {
 }
 function waSub(c) {
   const p = waPres(c); if (!p || p.online || !p.last_seen) return "";   // online: nur der Name, der grüne Punkt sagt es schon
-  return `<small class="wasub" id="wasub">zuletzt online ${esc(waWhen(p.last_seen))}</small>`;
+  // kurz, damit es in die Pille passt: „zuletzt heute 13:50“; der lange Text steht im Tooltip
+  return `<small class="wasub" id="wasub" title="${esc(`zuletzt online ${waWhen(p.last_seen)}`)}">zuletzt ${esc(waWhen(p.last_seen, true))}</small>`;
 }
 // Punkt und Zeile unter dem Namen nachziehen, ohne den Kopf neu zu zeichnen
 function waPresDraw() {
@@ -3421,6 +3483,84 @@ function waCard(row) {
   else body = row("qr_code_2", "Mit WhatsApp verbinden", esc([WA_TEXT[st] || "", WA.error || ""].filter(Boolean).join(" · ")) || "QR-Code anzeigen und mit dem Handy scannen", 'data-s="walogin"');
   return `<div class="icard"><small>WhatsApp</small>${body}
       <p class="ihint">Für den Ring ums Profilbild, wenn jemand einen Status hat, und „online“ neben dem Namen. IDA hängt sich dafür wie WhatsApp Web als verknüpftes Gerät an, liest nur mit und schickt kein „Gesehen“. Du giltst dabei dauerhaft als online. Die Anmeldung bleibt auf dem Server, auch bei Updates und Neustarts.</p></div>`;
+}
+// ---------------- Instagram (Dienst igstories): Anmelden nur von Hand, VPN-Profil nach Hause ----------------
+// Der Dienst meldet sich nie von selbst neu an (auch nicht nach Update/Neustart) – nur über „Anmelden“ hier. Mit WireGuard-Profil
+// (z. B. aus der FRITZ!Box) laufen alle Anfragen an Instagram über dein Zuhause; steht der Tunnel nicht, geht nichts raus.
+let IGST = null;
+const IG_ST_TEXT = { ok: "Angemeldet", anmelden: "Meldet sich an …", abgemeldet: "Abgemeldet", "bestätigung nötig": "Bestätigungscode nötig", pause: "Instagram bremst gerade – Pause", "vpn getrennt": "VPN getrennt – nichts geht raus", fehler: "Fehler", aus: "Nicht eingerichtet", "nicht erreichbar": "Dienst nicht erreichbar" };
+async function loadIgSt() {
+  if (!$("#sett")) return;
+  let d; try { d = await api("/igstories/status"); } catch { return; }
+  const changed = JSON.stringify(d) !== JSON.stringify(IGST);
+  IGST = d;
+  if (changed) redrawSett();
+  if (["anmelden", "bestätigung nötig"].includes(d.status)) setTimeout(loadIgSt, 3000);
+}
+function igCard(row) {
+  const d = IGST;
+  if (!d) return `<div class="icard"><small>Instagram</small>${row("hourglass_top", "Lädt …", "", 'data-s="none"')}</div>`;
+  if (d.status === "nicht erreichbar" || (d.status === "aus" && /IGSTORIES_URL/.test(d.error || ""))) return `<div class="icard"><small>Instagram</small><p class="ihint">Der Dienst igstories ist nicht erreichbar (IGSTORIES_URL im Stack).</p></div>`;
+  const v = d.vpn || {}, st = d.status, busy = st === "anmelden" || st === "bestätigung nötig";
+  const stIcon = st === "ok" ? "check_circle" : busy ? "hourglass_top" : st === "abgemeldet" ? "logout" : "error";
+  const vpnSub = !v.configured ? "Aus – Instagram sieht die IP des Servers (Rechenzentrum)"
+    : v.ok ? `An – Instagram sieht ${v.exit_ip || "deine Heim-IP"} · ${v.endpoint}` : `Getrennt – ${v.error || "Tunnel steht nicht"}`;
+  return `<div class="icard"><small>Instagram</small>
+    ${row(stIcon, esc(IG_ST_TEXT[st] || st), esc(d.error || (st === "ok" ? `${d.watch || 0} Personen im Blick` : "")), 'data-s="none"')}
+    ${st === "bestätigung nötig" ? row("pin", "Code eingeben", "Kam per Mail oder SMS von Instagram", 'data-s="igcode"') : ""}
+    ${!busy ? row("login", st === "ok" ? "Neu anmelden" : "Anmelden", d.username ? `Als ${d.username} – oder Benutzername und Passwort ändern` : "Mit Benutzername und Passwort", 'data-s="iglogin"') : ""}
+    ${row(v.configured ? (v.ok ? "vpn_lock" : "vpn_key_off") : "vpn_key", "VPN nach Hause", esc(vpnSub), 'data-s="igvpn"')}
+    ${v.configured && v.warn ? `<p class="ihint igs-warn"><span class="ms">warning</span>${esc(v.warn)}</p>` : ""}
+    ${v.configured ? row("delete", "VPN-Profil entfernen", "Danach gehen die Anfragen wieder direkt vom Server raus", 'data-s="igvpnoff"') : ""}
+    <p class="ihint">Der Dienst meldet sich nie von selbst neu an, auch nicht nach Updates oder Neustarts. Er benutzt nur die gemerkte Sitzung. Endet sie, steht hier „Abgemeldet“, bis du auf „Anmelden“ tippst. Mit einem WireGuard-Profil (z. B. FRITZ!Box → VPN → Gerät mit „Internet über VPN“) kommen alle Anfragen von zu Hause. Erst das Profil hochladen, dann anmelden.</p></div>`;
+}
+// Anmelden: Benutzername + Passwort (merkt sich der Dienst, Passwort kommt nie zurück) oder der Cookie „sessionid“ aus dem Browser.
+// Sind schon Zugangsdaten gemerkt, reicht ein Tipp auf „Anmelden“ mit leerem Passwort. Kein prompt(): das kann die WebView der Android-App nicht.
+function igLogin() {
+  closeMenu();
+  const known = IGST?.username || "";
+  const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
+  d.innerHTML = `<div class="ctx-back"></div><form class="sheet namesheet igsheet"><b>Bei Instagram anmelden</b>
+    <label class="search"><span class="ms">person</span><input name="user" placeholder="Benutzername oder E-Mail" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" value="${esc(known)}"></label>
+    <label class="search"><span class="ms">key</span><input name="pw" type="password" placeholder="${known ? "Passwort (leer = gemerktes)" : "Passwort"}" autocomplete="current-password"></label>
+    <details class="igsid"><summary>Stattdessen mit Browser-Cookie</summary>
+      <label class="search"><span class="ms">cookie</span><input name="sid" placeholder="Cookie „sessionid“" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <p class="ihint">instagram.com im Browser öffnen → Entwicklertools → Cookies → „sessionid“ kopieren.</p></details>
+    <p class="ihint">Benutzername und Passwort bleiben nur auf deinem Server. Lädst du vorher ein VPN-Profil hoch, kommt auch die Anmeldung von zu Hause.</p>
+    <button class="btn" type="submit">Anmelden</button></form>`;
+  const f = d.querySelector("form");
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const user = f.user.value.trim(), pw = f.pw.value, sid = f.sid.value.trim();
+    if (!sid && (!user || (!pw && user !== known))) return (user ? f.pw : f.user).focus();   // ohne Passwort nur mit dem gemerkten Konto
+    const body = sid ? { sessionid: sid } : pw ? { username: user, password: pw } : {};
+    const btn = f.querySelector("button[type=submit]"); btn.disabled = true;
+    try { await api("/igstories/login", { method: "POST", body: JSON.stringify(body) }); }
+    catch (er) { btn.disabled = false; return toast(`Instagram: ${er.message}`); }
+    closeMenu(); toast("Meldet sich bei Instagram an …");
+    IGST = { ...IGST, status: "anmelden", error: "", username: pw ? user : IGST?.username }; redrawSett(); setTimeout(loadIgSt, 2500);
+  };
+  d.querySelector(".ctx-back").onclick = closeMenu;
+  document.body.append(d); setTimeout(() => (known ? f.pw : f.user).focus(), 60);
+}
+function igVpnUp() {
+  const inp = document.createElement("input"); inp.type = "file"; inp.accept = ".conf,text/plain";
+  inp.onchange = async () => {
+    const f = inp.files?.[0]; if (!f) return;
+    if (f.size > 20000) return toast("Datei zu groß für ein WireGuard-Profil");
+    toast("Profil wird getestet …");
+    try {
+      const v = await api("/igstories/vpn", { method: "PUT", body: JSON.stringify({ conf: await f.text() }) });
+      IGST = { ...IGST, vpn: v }; redrawSett();
+      toast(`VPN an – Instagram sieht jetzt ${v.exit_ip}`);
+    } catch (e) { toast(`VPN-Profil nicht übernommen: ${e.message}`); }
+    loadIgSt();
+  };
+  inp.click();
+}
+async function igVpnOff() {
+  try { const v = await api("/igstories/vpn", { method: "DELETE" }); IGST = { ...IGST, vpn: v }; redrawSett(); toast("VPN-Profil entfernt"); }
+  catch (e) { toast(`Ging nicht: ${e.message}`); }
 }
 async function waLogin() {
   try { await api("/whatsapp/login", { method: "POST" }); } catch (e) { if (!/angemeldet/i.test(e.message)) return toast(`WhatsApp: ${e.message}`); }
@@ -5679,7 +5819,7 @@ function openSett(push = true) {
   if (push && !readSett()) pushView({ sett: true }, "", `${BASE}einstellungen`);
   const el = document.createElement("div"); el.className = "info sett"; el.id = "sett";
   $(".side").append(el); document.body.classList.add("setts");
-  redrawSett(); pushState(true); loadFcm(); loadSugg(); loadUntisStatus(); loadWa(); loadStt(); loadStatsOverview();
+  redrawSett(); pushState(true); loadFcm(); loadSugg(); loadUntisStatus(); loadWa(); loadIgSt(); loadStt(); loadStatsOverview();
 }
 function dropSett() {
   clearTimeout(statsOvTimer);
@@ -5776,7 +5916,7 @@ const SETT_PAGES = [
   ["chats", "forum", "Chats & Startseite", ["home", "perchat", "labels", "sugg"]],
   ["msgs", "chat", "Nachrichten", ["sched", "stt", "codes"]],
   ["snap", "photo_camera", "Snapchat", ["snap"]],
-  ["konten", "hub", "Konten & Dienste", ["untis", "wa", "fcm"]],
+  ["konten", "hub", "Konten & Dienste", ["untis", "wa", "ig", "fcm"]],
   ["daten", "database", "Daten & Statistiken", ["stats", "keep", "export"]],
   ["tasten", "keyboard", "Tastenkürzel", ["keys"]],
 ];
@@ -5833,6 +5973,7 @@ function redrawSett() {
         : row("login", "Mit WebUntis anmelden", "Nachrichten deiner Lehrkräfte als Chats – lesen, antworten, neu schreiben", 'data-s="untis"')}
       <p class="ihint">Pro Lehrkraft ein Chat. Schreiben antwortet auf ihre letzte Nachricht, gibt es keine, geht eine neue an sie (Betreff = Anfang des Textes). Lehrkräfte ohne Nachrichten findest du über die Suche. Die Anmeldedaten bleiben auf deinem Server.</p></div>`,
     wa: waCard(row),
+    ig: igCard(row),
     fcm: `<div class="icard"><small>Android-App</small>
       ${row(FCM.client ? "check_circle" : "upload_file", "google-services.json", FCM.client ? `Hochgeladen – Projekt ${esc(FCM.project)}${FCM.package ? `, App ${esc(FCM.package)}` : ""}` : "Aus Firebase: App hinzufügen → Datei herunterladen", 'data-s="fcmfile" data-k="client"')}
       ${row(FCM.account ? "check_circle" : "key", "Schlüssel des Dienstkontos", FCM.account ? `Hochgeladen – Projekt ${esc(FCM.account_project)}` : "Aus Firebase: Projekteinstellungen → Dienstkonten → Neuen privaten Schlüssel generieren", 'data-s="fcmfile" data-k="account"')}
@@ -5898,7 +6039,7 @@ function redrawSett() {
     msgs: [SCHED.length ? `${SCHED.length} geplant` : "Nichts geplant", PREFS.stt_auto ? "Sprachnachrichten automatisch als Text" : "", PREFS.mail_codes ? "Codes aus Mails" : ""].filter(Boolean).join(" · "),
     snap: [PREFS.snaps_quiet ? "Snaps still" : "Snaps wie Nachrichten", PREFS.snap_join ? "Videos zusammengefügt" : ""].filter(Boolean).join(" · "),
     tasten: (() => { const n = Object.keys(keyOverrides()).length; return `${KEY_ACTIONS.length} Kürzel${n ? ` · ${n} angepasst` : ""} · Strg+Leertaste: Suche`; })(),
-    konten: [UNTIS.on ? "WebUntis verbunden" : "WebUntis aus", FCM.client && FCM.account ? "Android-Push eingerichtet" : "Android-Push nicht eingerichtet"].join(" · "),
+    konten: [UNTIS.on ? "WebUntis verbunden" : "WebUntis aus", IGST && IGST.status !== "aus" ? `Instagram: ${IG_ST_TEXT[IGST.status] || IGST.status}${IGST.vpn?.configured ? " (VPN)" : ""}` : "", FCM.client && FCM.account ? "Android-Push eingerichtet" : "Android-Push nicht eingerichtet"].filter(Boolean).join(" · "),
     daten: [STATS_OVERVIEW?.chats ? `${STATS_OVERVIEW.chats} Chats in den Statistiken` : "Statistiken", PREFS.auto_keep ? "Automatisch sichern an" : "", EXPORT?.state === "running" ? "Export läuft …" : "Export"].filter(Boolean).join(" · "),
   };
   const view = P ? P[3].map((k) => C[k]).join("\n") : `<div class="icard">${SETT_PAGES.map(([k, ic, t]) => row(ic, t, esc(sum[k] || ""), `data-s="page" data-p="${k}"`, '<span class="ms" aria-hidden="true">chevron_right</span>')).join("")}</div>`;
@@ -5975,6 +6116,10 @@ document.addEventListener("click", (e) => {
   if (a === "schedgo") { closeSett(); return go(t.dataset.id); }
   if (a === "untis") return untisLogin();
   if (a === "walogin") return waLogin();
+  if (a === "iglogin") return igLogin();
+  if (a === "igcode") return igsCode().then(() => setTimeout(loadIgSt, 4000));
+  if (a === "igvpn") return igVpnUp();
+  if (a === "igvpnoff") return sure("VPN-Profil entfernen?", "Instagram sieht dann wieder die IP des Servers. Ein Wechsel der IP kann Instagram auffallen.", "Entfernen", true).then((ok) => ok && igVpnOff());
   if (a === "waoff") return sure("Von WhatsApp abmelden?", "IDA Chats zeigt dann keine Status und kein „online“ mehr. Das Gerät verschwindet auch am Handy unter „Verknüpfte Geräte“. Deine Chats in Beeper bleiben.", "Abmelden", true).then((ok) => ok && waOff());
   if (a === "untisoff") return sure("Von WebUntis abmelden?", "Die Lehrer-Chats verschwinden aus der Liste. In WebUntis selbst bleibt alles.", "Abmelden", true).then((ok) => ok && untisOff());
   if (a === "mute") return muteMenu(c);

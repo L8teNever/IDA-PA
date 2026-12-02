@@ -1077,8 +1077,8 @@ body.setts .ldock { display: none; }
 #more.more .ms { font-size: 24px; animation: spin .8s linear infinite; }
 
 /* Ältere Nachrichten: lädt von selbst, sobald man oben ankommt */
-#msgs .older { display: grid; place-items: center; width: 40px; height: 40px; padding: 0; margin: 4px auto 10px; border-radius: 50%; background: var(--surface-high); color: var(--muted); box-shadow: 0 4px 14px rgba(0,0,0,.4); }
-#msgs .older .ms { font-size: 22px; animation: spin .8s linear infinite; }
+#msgs .older { display: grid; place-items: center; flex: none; width: 40px; height: 40px; min-height: 40px; aspect-ratio: 1; padding: 0; margin: 4px auto 10px; border-radius: 50%; background: var(--surface-high); color: var(--muted); box-shadow: 0 4px 14px rgba(0,0,0,.4); }
+#msgs .older .ms { display: block; width: 22px; height: 22px; font-size: 22px; line-height: 22px; text-align: center; transform-origin: 50% 50%; animation: spin .8s linear infinite; }
 #qbusy.more { display: grid; place-items: center; height: 56px; color: var(--muted); }
 #qbusy.more .ms { font-size: 24px; animation: spin .8s linear infinite; }
 
@@ -1129,6 +1129,10 @@ body.setts .ldock { display: none; }
 @media (prefers-reduced-motion: reduce) { .b.typing .dots i { animation: none; } }
 
 /* WebUntis-Anmeldung: Schulsuche mit Treffern im Blatt */
+.igsheet .igsid { display: flex; flex-direction: column; gap: 10px; }
+.igsheet .igsid summary { cursor: pointer; font-size: 14px; opacity: .75; padding: 2px 4px; }
+.igsheet .igsid[open] summary { margin-bottom: 10px; }
+.igsheet .ihint { margin: 0; }
 .untissheet .uschools { display: flex; flex-direction: column; gap: 2px; max-height: 38vh; overflow-y: auto; }
 .untissheet .uschools:empty { display: none; }
 .untissheet .uschools .irow { width: 100%; height: auto; min-height: 56px; padding: 6px 8px; text-align: left; }
@@ -1211,6 +1215,20 @@ body.light .iref { border-color: rgba(0,0,0,.08); background: color-mix(in srgb,
 .poll-h { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; opacity: .7; }
 .poll-h .ms { font-size: 17px; }
 .poll-q { font-weight: 600; white-space: pre-wrap; }
+.poll.rich { min-width: 240px; }
+.po-list { display: flex; flex-direction: column; gap: 10px; margin: 8px 0 4px; }
+.po { display: flex; align-items: flex-start; gap: 10px; }
+.po-ck { flex: none; font-size: 22px; opacity: .55; margin-top: -1px; }
+.po.me .po-ck { opacity: 1; color: var(--primary, #a8c7fa); font-variation-settings: "FILL" 1; }
+.b.me .po.me .po-ck { color: inherit; }
+.po-b { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.po-r { display: flex; align-items: baseline; gap: 8px; }
+.po-t { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.po-n { flex: none; font-size: 13px; font-weight: 600; opacity: .8; }
+.po-bar { height: 6px; border-radius: 3px; background: color-mix(in srgb, currentColor 14%, transparent); overflow: hidden; }
+.po-bar i { display: block; height: 100%; border-radius: 3px; background: var(--primary, #a8c7fa); transition: width .3s; }
+.b.me .po-bar i { background: currentColor; opacity: .85; }
+.po-who { font-size: 12px; opacity: .65; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .poll-n { font-size: 12.5px; opacity: .65; padding-top: 6px; margin-top: 2px; border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent); }
 .snapph { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: #e8e200; }
 button.snapph { padding: 0; border: 0; background: none; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
@@ -1350,6 +1368,21 @@ button.snapph { padding: 0; border: 0; background: none; font: inherit; font-wei
   background: color-mix(in srgb, currentColor 14%, transparent); color: inherit; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
 .openapp .ms { font-size: 17px; }
 .openapp:active { opacity: .7; }
+/* Anruf (WhatsApp/Telegram liefern nur „Incoming call …“): Karte mit rundem Telefon-Symbol, Antippen öffnet den Chat in der App */
+.b.callbub { padding: 6px; white-space: normal; min-width: 230px; }
+.callcard { display: flex; align-items: center; gap: 12px; width: 100%; padding: 6px 6px 6px 4px; border: 0; border-radius: 16px; background: none;
+  color: inherit; font: inherit; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; transition: background .15s; }
+button.callcard:active { background: color-mix(in srgb, currentColor 10%, transparent); }
+.cc-ic { flex: none; width: 42px; height: 42px; display: grid; place-items: center; border-radius: 50%;
+  background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent); }
+.b.me .cc-ic { background: color-mix(in srgb, currentColor 16%, transparent); color: inherit; }
+.cc-ic.miss { background: color-mix(in srgb, var(--error, #ffb4ab) 20%, transparent); color: var(--error, #ffb4ab); }
+.cc-ic .ms { font-size: 22px; font-variation-settings: "FILL" 1; }
+.cc-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; line-height: 1.25; }
+.cc-t b { font-weight: 600; font-size: 15px; }
+.cc-t small { font-size: 12.5px; opacity: .7; }
+.cc-go { flex: none; font-size: 22px; opacity: .5; }
+.b.callbub .tm { display: block; text-align: right; margin: -2px 6px 0 0; }
 
 /* Gemerkte Nachrichten: Lesezeichen in der Blase, Notiz in Treffern und auf der Info-Seite, Notiz-Blatt */
 .b .tm .bmk { font-size: 13px; vertical-align: -2px; margin-right: 3px; color: var(--accent); }
@@ -1923,7 +1956,7 @@ body.light ::-webkit-scrollbar-thumb:hover { background-color: rgba(0,0,0,.35); 
 .chead .cinfo > .wadot { position: absolute; left: 33px; top: 33px; width: 12px; height: 12px; border-radius: 50%; background: #8a8f98; pointer-events: none;
   box-shadow: 0 0 0 2.5px var(--surface-high); transition: background-color .3s; }
 .chead .cinfo > .wadot.on { background: #1fa855; }
-.chead .cinfo .t small.wasub { text-transform: none; font-size: 11.5px; }   /* „zuletzt online …“ klein unter dem Namen */
+.chead .cinfo .t small.wasub { text-transform: none; font-size: 11px; }   /* „zuletzt heute 13:50“ klein unter dem Namen */
 
 /* ---------------- Langes Drücken auf einen Chat: Kopf, Schnellknöpfe, Kategorien mit Unterseiten (rowMenu) ---------------- */
 .sheet.rowm { display: flex; flex-direction: column; gap: 2px; max-height: min(82dvh, 680px); overflow-y: auto; overscroll-behavior: contain; }
@@ -1950,3 +1983,13 @@ body.light ::-webkit-scrollbar-thumb:hover { background-color: rgba(0,0,0,.35); 
 .idrop .ms { font-size: 22px; }
 .ctx.shown .idrop { animation: none; }
 @keyframes idrop { from { opacity: 0; transform: scale(.9); } }
+
+/* Videokreis (WhatsApp/Telegram-Videonachricht): rund wie in WhatsApp statt quadratischer Kachel mit schwarzen Ecken */
+.vid.round, .b.media .vid.round { width: min(240px, 62vw); aspect-ratio: 1; max-height: none; border-radius: 50%; background: #111; box-shadow: 0 0 0 3px rgba(255,255,255,.12); }
+body.light .vid.round { box-shadow: 0 0 0 3px rgba(0,0,0,.08); }
+.vid.round > small { left: 50%; bottom: 12px; transform: translateX(-50%); }
+.b.media:has(.vid.round) .tm { position: static; display: inline-block; margin: 4px 4px 0 auto; }
+.b.media:has(.vid.round) { display: flex; flex-direction: column; align-items: flex-end; }
+.bw:not(.me) .b.media:has(.vid.round) { align-items: flex-start; }
+.vp.round .vp-stage video { inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: min(92vw, 70vh); height: min(92vw, 70vh); object-fit: cover; border-radius: 50%; }
+

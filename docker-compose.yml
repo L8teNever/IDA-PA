@@ -204,7 +204,8 @@ services:
 
   # IDA Instagram-Storys – holt Storys ausgewählter Personen für IDA Chats (instagrapi, ohne „gesehen“). Kein Port nach außen: nur "chats"
   # fragt hier. Ohne beobachtete Person (Chat-Info → Instagram-Storys) geht keine Anfrage an Instagram. Sitzung, Storys und Dateien
-  # liegen im Volume igstories-data. Login nur über die .env (IG_USERNAME, IG_PASSWORD). Siehe docs/IGSTORIES.md
+  # liegen im Volume igstories-data. Zugangsdaten gibst du in IDA Chats ein (Einstellungen → Instagram → Anmelden), Rückfall .env (IG_USERNAME, IG_PASSWORD); angemeldet wird nur von Hand in IDA Chats
+  # (Einstellungen → Instagram), nie von selbst. Optional VPN-Profil nach Hause (WireGuard, dort hochladen). Siehe docs/IGSTORIES.md
   igstories:
     image: ${IGSTORIES_IMAGE:-ghcr.io/l8tenever/ida-igstories:latest}
     pull_policy: always

@@ -228,11 +228,37 @@ async def check(state: dict) -> None:
         await notify(fresh)
 
 
+# Anruf: die Brücken liefern nur einen englischen Hinweis („Incoming call. Use the WhatsApp app to answer.“) – in der Meldung deutsch
+_CALL = re.compile(r"^(incoming|missed)\s+(group\s+)?(video\s+|voice\s+|audio\s+)?call\b\.?(\s+use the [\w ]{1,20} app to (answer|join)\.?)?$", re.I)
+
+
+def _call(text: str) -> str:
+    x = _CALL.match(text)
+    if not x:
+        return ""
+    missed, video = x[1].lower() == "missed", "video" in (x[3] or "").lower()
+    name = "Gruppenanruf" if x[2] else "Videoanruf" if video else "Anruf" if missed else "Sprachanruf"
+    return f"{'📹' if video else '📞'} {'Verpasster ' if missed else ''}{name}"
+
+
+# Einmalansicht (WhatsApp): „You received a view once message. For added privacy, you can only open it on the WhatsApp app.“
+_ONCE = re.compile(r"^you (received|sent) a view once (message|photo|video|voice message)\b", re.I)
+_ONCE_NAME = {"photo": "Foto", "video": "Video", "voice message": "Sprachnachricht"}
+
+
+def _once(text: str) -> str:
+    x = _ONCE.match(text)
+    if not x:
+        return ""
+    k = _ONCE_NAME.get(x[2].lower())
+    return f"① {k} zur einmaligen Ansicht" if k else "① Einmalansicht"
+
+
 def _what(p: dict) -> str:
     """Text der Meldung; ohne Text ein Hinweis auf den Anhang."""
     text = re.sub(r"\s+", " ", api.plain(p.get("text") or "")).strip()
     if text:
-        return text[:300]
+        return _call(text) or _once(text) or text[:300]
     att = [a for a in p.get("attachments") or [] if isinstance(a, dict)]
     kinds = [api.kind(a) for a in att]
     t = (p.get("type") or "").upper()

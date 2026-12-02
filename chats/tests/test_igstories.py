@@ -226,3 +226,22 @@ def test_merged_paging_keeps_old_stories_below_edge(monkeypatch):
     ids = [m["id"] for m in d["items"]]
     assert "A~igs:1" not in ids and "A~10" not in ids   # beide kommen mit der nächsten Seite von A
     assert "A~igs:2" in ids and ids[0] == "A~igs:2"
+
+
+def test_login_and_vpn_forwarded(client, monkeypatch):
+    """Einstellungen → Instagram: Anmelden und VPN-Profil gehen an den Dienst, dessen Fehlertexte kommen 1:1 an."""
+    seen = []
+
+    def handler(req):
+        seen.append((req.method, req.url.path, json.loads(req.content) if req.content else None))
+        if req.url.path == "/api/v1/vpn" and req.method == "PUT":
+            return httpx.Response(400, json={"detail": "Kein Internet über den Tunnel"})
+        if req.url.path == "/api/v1/vpn":
+            return httpx.Response(200, json={"configured": False})
+        return httpx.Response(200, json={"ok": True})
+    _patch_service(monkeypatch, handler)
+    assert client.post(f"{API}/igstories/login", json={"sessionid": " abc "}).json() == {"ok": True}
+    r = client.put(f"{API}/igstories/vpn", json={"conf": "[Interface]\nPrivateKey = x\n" * 2})
+    assert r.status_code == 400 and r.json()["detail"] == "Kein Internet über den Tunnel"
+    assert client.delete(f"{API}/igstories/vpn").json() == {"configured": False}
+    assert seen[0] == ("POST", "/api/v1/login", {"sessionid": "abc", "username": "", "password": ""}) and seen[2][:2] == ("DELETE", "/api/v1/vpn")

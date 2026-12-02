@@ -6,6 +6,10 @@ Grundsätze:
 - Pro Runde höchstens zwei Anfragen: die Story-Leiste (wie beim Öffnen der App) und – nur wenn nötig – ein gebündeltes
   reels_media für die beobachteten Personen (wie das Antippen ihrer Storys).
 - Bei „bitte warten“/Rate-Limit/Bestätigung: lange Pause statt erneut versuchen.
+- Nie von selbst neu anmelden: Beim Start (auch nach Update/Neustart) wird nur die gemerkte Sitzung (session.json) weiterbenutzt.
+  Ist sie weg oder beendet Instagram sie, heißt es „abgemeldet“, bis du in IDA Chats → Einstellungen → Instagram „Anmelden“ tippst
+  (POST /login). Jeder neue Login ist für Instagram ein Warnsignal, automatische Wiederholungen erst recht.
+- Mit VPN-Profil (vpn.py) läuft alles über dein Zuhause; steht der Tunnel nicht, geht gar nichts raus.
 Alles hier läuft in einem eigenen Thread (instagrapi ist blockierend) – nie in der Ereignisschleife des Servers."""
 import json
 import logging
@@ -18,6 +22,7 @@ from zoneinfo import ZoneInfo
 
 from . import db, parse
 from .config import get_settings
+from .vpn import VpnError, vpn
 
 log = logging.getLogger("igstories")
 
@@ -27,12 +32,14 @@ REELS_BATCH = 20
 class Engine:
     def __init__(self) -> None:
         self.cl = None
-        self.status = "aus"          # aus | anmelden | ok | bestätigung nötig | pause | fehler
+        self.status = "aus"          # aus | anmelden | ok | abgemeldet | bestätigung nötig | pause | vpn getrennt | fehler
         self.error = ""
         self.last_poll = 0.0
         self.next_poll = 0.0
         self.pause_until = 0.0
-        self.halted = False          # Login endgültig abgelehnt: keine Versuche mehr bis zum Neustart (neue Zugangsdaten)
+        self.halted = False          # abgemeldet / Login abgelehnt: keine Anfragen mehr, bis du von Hand neu anmeldest
+        self._want_login = False     # „Anmelden“ in IDA Chats getippt: der Abruf-Thread meldet sich einmal neu an
+        self._login_sid = ""
         self._wake = threading.Event()
         self._code = threading.Event()
         self._code_val = ""
@@ -61,10 +68,67 @@ class Engine:
             self._wake.set()
         return clean
 
+    # ---------------- Zugangsdaten ----------------
+    # In IDA Chats eingegeben (Einstellungen → Instagram → Anmelden): account.json im Datenordner (nur für den Dienst lesbar),
+    # geht vor IG_USERNAME/IG_PASSWORD aus der .env. Das Passwort wird nie zurückgegeben oder geloggt.
+    @property
+    def _account_file(self) -> Path:
+        return self.data / "account.json"
+
+    def creds(self) -> tuple[str, str]:
+        try:
+            a = json.loads(self._account_file.read_text())
+            if a.get("username") and a.get("password"):
+                return str(a["username"]), str(a["password"])
+        except (OSError, ValueError, AttributeError):
+            pass
+        s = get_settings()
+        return s.ig_username, s.ig_password
+
+    def _save_account(self, username: str, password: str) -> None:
+        """Neue Zugangsdaten merken. Anderes Konto als bisher: die gemerkte Sitzung gehört zum alten – weg damit."""
+        old = self.creds()[0].strip().lstrip("@").lower()
+        if old and old != username.strip().lstrip("@").lower():
+            (self.data / "session.json").unlink(missing_ok=True)   # der Abruf-Thread meldet sich gleich mit dem neuen Konto an
+        self.data.mkdir(parents=True, exist_ok=True)
+        tmp = self._account_file.with_suffix(".tmp")
+        tmp.touch(mode=0o600)
+        tmp.chmod(0o600)
+        tmp.write_text(json.dumps({"username": username.strip(), "password": password}))
+        tmp.replace(self._account_file)
+
     def view(self) -> dict:
         s = get_settings()
-        return {"status": self.status, "error": self.error, "configured": bool((s.ig_username and s.ig_password) or s.ig_sessionid),
-                "last_poll": self.last_poll, "next_poll": self.next_poll, "pause_until": self.pause_until, "watch": len(self.watch())}
+        user, pw = self.creds()
+        return {"status": self.status, "error": self.error, "configured": bool((user and pw) or s.ig_sessionid),
+                "last_poll": self.last_poll, "next_poll": self.next_poll, "pause_until": self.pause_until, "watch": len(self.watch()),
+                "session": (self.data / "session.json").is_file(), "password": bool(user and pw), "username": user if pw else "",
+                "vpn": vpn.view()}
+
+    def request_login(self, sessionid: str = "", username: str = "", password: str = "") -> bool:
+        """Von Hand neu anmelden (Knopf in IDA Chats). Mit Benutzername + Passwort: die werden gemerkt und benutzt.
+        Mit sessionid: Cookie „sessionid“ aus dem Browser statt Passwort. Ohne beides: gemerkte Zugangsdaten bzw. .env."""
+        if self.status in ("anmelden", "bestätigung nötig") or self._want_login:
+            return False
+        if username.strip() and password:
+            self._save_account(username, password)
+        self._login_sid, self._want_login, self.halted = sessionid.strip(), True, False
+        self.status, self.error = "anmelden", ""
+        self._wake.set()
+        return True
+
+    def _logged_out(self, msg: str) -> None:
+        self.cl = None
+        self.halted = True
+        self.next_poll = time.time() + 365 * 86400   # nicht inf: /status liefert JSON
+        self.status, self.error = "abgemeldet", msg[:300]
+        log.warning("Instagram abgemeldet, keine Anfragen bis zum Anmelden von Hand: %s", msg)
+
+    def apply_proxy(self) -> None:
+        """Nach Setzen/Entfernen des VPN-Profils: den laufenden Client umstellen."""
+        with self._lock:
+            if self.cl is not None:
+                self.cl.set_proxy(vpn.proxy())
 
     def poll_soon(self) -> bool:
         if self.halted:
@@ -92,6 +156,7 @@ class Engine:
         self._stop = True
         self._wake.set()
         self._code.set()
+        vpn.shutdown()
 
     # ---------------- Mensch-ähnliche Pausen ----------------
     @staticmethod
@@ -117,17 +182,27 @@ class Engine:
         self.status, self.error = "anmelden", ""
         return code
 
-    def _login(self) -> bool:
+    def _login(self, manual: bool = False, sessionid: str = "") -> bool:
+        """Ohne manual nur die gemerkte Sitzung weiterbenutzen – nie ein neuer Login. Mit manual (Knopf „Anmelden“): gemerkte
+        Sitzung, wenn sie noch gilt, sonst neu anmelden – mit sessionid aus IDA Chats, sonst Passwort, sonst IG_SESSIONID."""
         from instagrapi import Client
-        from instagrapi.exceptions import LoginRequired
+        from instagrapi.exceptions import ChallengeRequired, LoginRequired
         s = get_settings()
-        sid = s.ig_sessionid.strip()
-        has_pw = bool(s.ig_username and s.ig_password)
-        if not (has_pw or sid):
-            self.status, self.error = "aus", "IG_USERNAME/IG_PASSWORD (oder IG_SESSIONID) fehlen"
-            return False
-        self.status = "anmelden"
+        env_sid = s.ig_sessionid.strip()
+        user, pw = self.creds()
+        has_pw = bool(user and pw)
         sess = self.data / "session.json"
+        if not sess.is_file() and not manual:
+            if not (has_pw or env_sid):
+                self.status, self.error = "aus", "Noch keine Zugangsdaten – in IDA Chats unter Einstellungen → Instagram „Anmelden“ tippen"
+                self.halted = True
+                return False
+            self._logged_out("Noch nicht angemeldet – in IDA Chats unter Einstellungen → Instagram „Anmelden“ tippen")
+            return False
+        if manual and not (sessionid or has_pw or env_sid or sess.is_file()):
+            raise RuntimeError("Keine Zugangsdaten – Benutzername und Passwort eingeben")
+        vpn.ensure()   # mit Profil: erst der Tunnel, sonst geht nichts raus
+        self.status = "anmelden"
         cl = Client()
         cl.delay_range = [2, 5]
         cl.challenge_code_handler = self._challenge_handler
@@ -140,33 +215,38 @@ class Engine:
             pass
 
         def fresh() -> None:
-            # Mit Sitzungs-Cookie aus dem Browser kein Passwort-Login (der scheitert gerade oft mit „App veraltet“)
+            cl.set_proxy(vpn.proxy())
             self.human_delay(2.5, 4.5)
-            if sid:
-                cl.login_by_sessionid(sid)
+            if sessionid:
+                cl.login_by_sessionid(sessionid)
+            elif has_pw:
+                cl.login(user, pw)
             else:
-                cl.login(s.ig_username, s.ig_password)
+                cl.login_by_sessionid(env_sid)
 
         if sess.is_file():
-            # Gemerkte Sitzung samt Gerät: kein neues Gerät für Instagram, meist gar kein Login-Aufruf
+            # Gemerkte Sitzung samt Gerät: kein neues Gerät für Instagram und kein Login-Aufruf
             cl.load_settings(sess)
+            cl.set_proxy(vpn.proxy())
             try:
-                if has_pw and not sid:
-                    cl.login(s.ig_username, s.ig_password)
                 self.human_delay(1.2, 2.5)
                 cl.get_timeline_feed()
-            except LoginRequired:
+            except (LoginRequired, ChallengeRequired):
+                if not manual:
+                    self._logged_out("Instagram hat die Sitzung beendet – in IDA Chats unter Einstellungen → Instagram neu anmelden")
+                    return False
                 old = cl.get_settings()
                 cl.set_settings({})
-                cl.set_uuids(old.get("uuids") or {})
+                cl.set_uuids(old.get("uuids") or {})   # gleiches „Gerät“ wie vorher
                 fresh()
         else:
             fresh()
         self.data.mkdir(parents=True, exist_ok=True)
         cl.dump_settings(sess)
         self.cl = cl
+        self.halted = False
         self.status, self.error = "ok", ""
-        log.info("Instagram angemeldet")
+        log.info("Instagram %s", "neu angemeldet" if manual else "Sitzung übernommen")
         return True
 
     @staticmethod
@@ -175,11 +255,11 @@ class Engine:
         from instagrapi import exceptions as ex
         if isinstance(e, getattr(ex, "ClientNeedsUpgradeError", ())):
             return ("Instagram lehnt den Passwort-Login ab („App veraltet“) – oft eigentlich falsches Passwort oder "
-                    "Kontobestätigung nötig. Ausweg: IG_SESSIONID aus dem Browser in die .env, dann igstories neu starten.")
+                    "Kontobestätigung nötig. Ausweg: in IDA Chats unter Einstellungen → Instagram mit dem Cookie „sessionid“ aus dem Browser anmelden.")
         if isinstance(e, (ex.BadPassword, ex.BadCredentials)):
-            return "Instagram: Benutzername oder Passwort falsch – in der .env korrigieren, dann igstories neu starten."
+            return "Instagram: Benutzername oder Passwort falsch – in der .env korrigieren oder mit dem Cookie „sessionid“ anmelden."
         if isinstance(e, AssertionError) and "sessionid" in str(e).lower():
-            return "IG_SESSIONID ist ungültig (ganzen Wert des Cookies „sessionid“ kopieren), dann igstories neu starten."
+            return "Cookie „sessionid“ ist ungültig oder abgelaufen – ganzen Wert frisch aus dem Browser kopieren und neu anmelden."
         return ""
 
     # ---------------- Eine Runde ----------------
@@ -190,7 +270,9 @@ class Engine:
             return True
         import requests
         try:
-            r = requests.get(url, timeout=60, headers={"User-Agent": getattr(self.cl, "user_agent", "") or "Instagram"})
+            p = vpn.proxy()
+            r = requests.get(url, timeout=60, headers={"User-Agent": getattr(self.cl, "user_agent", "") or "Instagram"},
+                             proxies={"http": p, "https": p} if p else None)
             if r.status_code != 200 or not r.content:
                 return False
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -272,8 +354,12 @@ class Engine:
         if not self._lock.acquire(timeout=90):
             raise RuntimeError("Instagram ist gerade beschäftigt, gleich nochmal versuchen")
         try:
-            if self.cl is None and not self._login():
-                raise RuntimeError(self.error or "Instagram nicht angemeldet")
+            try:
+                if self.cl is None and not self._login():
+                    raise RuntimeError(self.error or "Instagram nicht angemeldet")
+                vpn.ensure()
+            except VpnError as e:
+                raise RuntimeError(f"VPN getrennt: {e}") from e
             cl = self.cl
             self.human_delay(0.6, 1.6)
             token = cl.generate_mutation_token()
@@ -308,8 +394,12 @@ class Engine:
         if not self._lock.acquire(timeout=90):
             raise RuntimeError("Instagram ist gerade beschäftigt, gleich nochmal versuchen")
         try:
-            if self.cl is None and not self._login():
-                raise RuntimeError(self.error or "Instagram nicht angemeldet")
+            try:
+                if self.cl is None and not self._login():
+                    raise RuntimeError(self.error or "Instagram nicht angemeldet")
+                vpn.ensure()
+            except VpnError as e:
+                raise RuntimeError(f"VPN getrennt: {e}") from e
             # Nicht cl.story_like(): das schlägt die Story vorher über die öffentliche Web-Schnittstelle nach (media_user → graphql),
             # und die antwortet mit 401. Mit der vollen ID <story>_<person> braucht es keine Nachfrage.
             cl, mid = self.cl, f"{pk}_{user_pk}"
@@ -349,6 +439,9 @@ class Engine:
             self._wake.clear()
             if self._stop:
                 return
+            if self._want_login:
+                self._manual_login()
+                continue
             if self.halted or time.time() < self.next_poll:
                 continue
             if not self.watch():
@@ -358,8 +451,8 @@ class Engine:
             try:
                 with self._lock:
                     if self.cl is None and not self._login():
-                        self.next_poll = time.time() + 3600
-                        continue
+                        continue   # abgemeldet: wartet auf „Anmelden“ von Hand
+                    vpn.ensure()
                     res = self.poll()
                 log.info("Runde: %s", res)
                 self.status, self.error = "ok", ""
@@ -370,21 +463,33 @@ class Engine:
                 self.status, self.error = "pause", f"Instagram bremst: {e}"[:300]
                 self.next_poll = self.pause_until
                 log.warning("Instagram bremst – Pause bis %s", time.strftime("%H:%M", time.localtime(self.pause_until)))
+            except VpnError as e:
+                self.status, self.error = "vpn getrennt", f"VPN nach Hause steht nicht – nichts geht raus: {e}"[:300]
+                self.next_poll = time.time() + random.uniform(600, 900)
+                log.warning("VPN getrennt, Runde ausgelassen: %s", e)
             except (ChallengeRequired, LoginRequired) as e:
-                self.cl = None
-                self.status, self.error = "fehler", f"Anmeldung nötig: {e}"[:300]
-                self.next_poll = time.time() + random.uniform(3600, 5400)
-                log.warning("Instagram-Anmeldung: %s", e)
+                self._logged_out(f"Instagram hat die Sitzung beendet ({e}) – in IDA Chats unter Einstellungen → Instagram neu anmelden")
             except Exception as e:  # noqa: BLE001 – die Schleife darf nie sterben
                 if self.cl is None and (msg := self._final_login_error(e)):
-                    self.halted = True
-                    self.next_poll = time.time() + 365 * 86400   # nicht inf: /status liefert JSON
-                    self.status, self.error = "fehler", msg[:300]
-                    log.warning("Instagram-Login abgelehnt, keine weiteren Versuche bis zum Neustart: %s", e)
+                    self._logged_out(msg)
                     continue
                 self.status, self.error = "fehler", str(e)[:300]
                 self.next_poll = time.time() + random.uniform(1200, 2400)
                 log.warning("Runde fehlgeschlagen: %s", e)
+
+
+    def _manual_login(self) -> None:
+        sid, self._login_sid, self._want_login = self._login_sid, "", False
+        try:
+            with self._lock:
+                ok = self._login(manual=True, sessionid=sid)
+            if ok:
+                self.next_poll = time.time() + random.uniform(30, 90)   # danach bald einmal die Storys holen
+        except VpnError as e:
+            self.status, self.error = "vpn getrennt", f"VPN nach Hause steht nicht – keine Anmeldung: {e}"[:300]
+            self.halted = True
+        except Exception as e:  # noqa: BLE001
+            self._logged_out(self._final_login_error(e) or f"Anmeldung fehlgeschlagen: {e}")
 
 
 engine = Engine()

@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     ig_poll_max_s: int = 1500
     ig_night_factor: float = 3.0   # nachts (0–7 Uhr) so viel seltener
     ig_tz: str = "Europe/Berlin"
+    ig_vpn_port: int = 25344       # SOCKS5 von wireproxy (nur 127.0.0.1), wenn ein VPN-Profil gesetzt ist (Einstellungen → Instagram)
+    ig_wireproxy: str = "/usr/local/bin/wireproxy"
     ig_media_keep_days: int = 3    # heruntergeladene Bilder/Videos so lange behalten (IDA Chats kopiert sie sofort zu sich)
 
 

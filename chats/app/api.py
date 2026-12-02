@@ -89,6 +89,14 @@ def kind(a: dict) -> str:
     return "file"
 
 
+def is_round(m: dict, a: dict) -> bool:
+    """Videokreis (WhatsApp-Videonachricht, Telegram-Videonachricht): Beeper liefert dafür kein eigenes Kennzeichen, nur ein
+    quadratisches Video (WhatsApp: 480×480). Daran erkannt – die App zeigt es dann rund statt als Kachel mit schwarzen Ecken."""
+    acc, sz = (m.get("accountID") or "").lower(), a.get("size") or {}
+    return (("whatsapp" in acc or "telegram" in acc) and kind(a) == "video" and not a.get("isGif") and not a.get("isSticker")
+            and len(m.get("attachments") or []) == 1 and bool(sz.get("width")) and sz.get("width") == sz.get("height"))
+
+
 def reactions(m: dict, me: set[str] | None = None) -> list[dict]:
     out: dict[str, dict] = {}
     for r in m.get("reactions") or []:
@@ -305,7 +313,7 @@ def message(m: dict, me: set[str] | None = None, names: dict[str, str] | None = 
     return {
         "read_by": seen_by(m, me or set(), names or {}), "sender_id": m.get("senderID") or "",
         "id": m.get("id"), "sk": str(m.get("sortKey") or ""), "at": m.get("timestamp"), "mine": bool(m.get("isSender")), "unseen": bool(m.get("isUnread")) and not m.get("isSender"), "sender": m.get("senderName") or "",
-        "type": (m.get("type") or "TEXT").upper(), "sys": is_system(m), "poll": is_poll(m), "text": plain(m.get("text") or ""), "deleted": bool(m.get("isDeleted")), "edited": real_edit(m),
+        "type": (m.get("type") or "TEXT").upper(), "sys": is_system(m), "poll": m.get("_poll") or is_poll(m), "text": plain(m.get("text") or ""), "deleted": bool(m.get("isDeleted")), "edited": real_edit(m),
         **({"snap": True} if is_snap(m) else {}),
         "reply_to": m.get("linkedMessageID") or None, "reactions": reactions(m, me),
         # Erwähnungen: wen (IDs) – und ob du gemeint bist (auch @room = alle)
@@ -314,7 +322,7 @@ def message(m: dict, me: set[str] | None = None, names: dict[str, str] | None = 
         "files": [{"src": (s := a.get("srcURL") or a.get("id")), "kind": kind(a), "mime": a.get("mimeType") or "", "name": a.get("fileName") or "",
                    "size": a.get("fileSize") or 0, "duration": a.get("duration") or 0, "w": (a.get("size") or {}).get("width"), "h": (a.get("size") or {}).get("height"),
                    "transcript": ((a.get("transcription") or {}).get("transcription") or "").strip(), "sticker": bool(a.get("isSticker")), "gif": bool(a.get("isGif")), "poster": media_src(a.get("posterImg")),
-                   **({"hash": h} if s and (h := _media_hash.get(s)) else {})}
+                   **({"hash": h} if s and (h := _media_hash.get(s)) else {}), **({"round": True} if is_round(m, a) else {})}
                   for a in m.get("attachments") or []],
         # Link-Vorschau (Titel, Bild), wie Beeper sie zeigt
         "links": uniq_links([{"url": l.get("originalURL") or l.get("url") or "", "title": plain(l.get("title") or "")[:200], "summary": plain(l.get("summary") or "")[:300],
@@ -914,6 +922,18 @@ async def add_receipts(chat_id: str, d: dict) -> dict:
     if isinstance(items, list) and any(isinstance(m, dict) and m.get("isSender") and "snapchat" in (m.get("accountID") or "") for m in items):
         from . import snapdb
         snapdb.apply(items, await snapdb.receipts(chat_id))
+    # Umfragen: Antworten und Stimmen stehen nur in Beepers Datenbank (snapdb.polls) – als m["_poll"] für message()
+    if isinstance(items, list) and (pl := [m for m in items if isinstance(m, dict) and is_poll(m) and not m.get("isDeleted")]):
+        from . import snapdb
+        got = await snapdb.polls([str(m.get("id")) for m in pl])
+        if got:
+            try:
+                people = (await chat_info(chat_id)).get("people") or {}
+            except HTTPException:
+                people = {}
+            for m in pl:
+                if (p := got.get(str(m.get("id")))):
+                    m["_poll"] = snapdb.shape_poll(p, people)
     return d
 
 

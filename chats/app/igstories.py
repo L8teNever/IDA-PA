@@ -512,3 +512,49 @@ async def challenge(body: CodeIn):
 @router.get("/igstories/status")
 async def status():
     return await _status()
+
+
+class LoginIn(BaseModel):
+    sessionid: str = Field("", max_length=400)
+    username: str = Field("", max_length=100)
+    password: str = Field("", max_length=200)
+
+
+class VpnIn(BaseModel):
+    conf: str = Field(min_length=20, max_length=20000)
+
+
+async def _forward(method: str, path: str, body: dict | None = None) -> dict:
+    """An den Dienst durchreichen; Fehlertexte (z. B. „Kein Internet über den Tunnel“) kommen 1:1 an. Den Inhalt (Profil mit
+    privatem Schlüssel, Sitzungs-Cookie) nie loggen oder speichern – er geht nur an den Dienst."""
+    if not enabled():
+        raise HTTPException(409, "Instagram-Storys sind nicht eingerichtet")
+    try:
+        async with await _client() as c:
+            r = await c.request(method, path, json=body, timeout=60)
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"Instagram-Dienst nicht erreichbar: {e.__class__.__name__}") from None
+    try:
+        data = r.json()
+    except ValueError:
+        data = {}
+    if r.status_code != 200:
+        raise HTTPException(r.status_code if r.status_code in (400, 404, 409) else 502, data.get("detail") or "Ging nicht")
+    return data
+
+
+@router.post("/igstories/login")
+async def login(body: LoginIn):
+    """Von Hand neu anmelden (Einstellungen → Instagram). Von selbst meldet sich der Dienst nie neu an."""
+    return await _forward("POST", "/api/v1/login", {"sessionid": body.sessionid.strip(), "username": body.username.strip(), "password": body.password})
+
+
+@router.put("/igstories/vpn")
+async def put_vpn(body: VpnIn):
+    """WireGuard-Profil nach Hause: Instagram sieht dann deine Heim-IP statt der des Servers."""
+    return await _forward("PUT", "/api/v1/vpn", {"conf": body.conf})
+
+
+@router.delete("/igstories/vpn")
+async def del_vpn():
+    return await _forward("DELETE", "/api/v1/vpn")
