@@ -2040,8 +2040,8 @@ async function jumpPin() {
 function head() {
   const c = cur(), title = clean(c?.title || "Chat");
   const sub = [c?.ida ? "Deine Assistentin" : c?.untis ? "WebUntis" : "", c?.type === "group" ? (isChan(c.id) ? "Kanal" : "Gruppe") : ""].filter(Boolean).join(" · ");   // kein App-Name unter dem Namen (WhatsApp, Snapchat …)
-  return `<div class="chead"><button class="icon-btn back float" data-a="back" aria-label="Zurück"><span class="ms">arrow_back</span></button><div class="cinfo float" data-a="info" role="button" title="Info anzeigen">${c ? igRing(c, avatar(title, c?.av || S.id)) : avatar(title, S.id)}
-    <div class="t"><div class="tn"><b>${esc(title)}</b><span class="wat">${c ? waTag(WA_INFO.get(c.id)?.presence ?? c.wa, true) : ""}</span></div>${sub ? `<small>${esc(sub)}</small>` : ""}</div></div>${c?.merged ? filterBtn() : ""}${callBtn()}</div>`;
+  return `<div class="chead"><button class="icon-btn back float" data-a="back" aria-label="Zurück"><span class="ms">arrow_back</span></button><div class="cinfo float" data-a="info" role="button" title="Info anzeigen">${c ? igRing(c, avatar(title, c?.av || S.id)) : avatar(title, S.id)}${c ? waDot(waPres(c)) : ""}
+    <div class="t"><div class="tn"><b>${esc(title)}</b></div>${sub ? `<small>${esc(sub)}</small>` : ""}</div></div>${c?.merged ? filterBtn() : ""}${callBtn()}</div>`;
 }
 // ---------------- Anrufen (Knopf ganz rechts im Kopf): bei Einzelchats, deren Gegenüber eine Telefonnummer hat ----------------
 // Fragt „WhatsApp oder Telefon“. In der Android-App ruft beides direkt an (Calls.kt): Telefon mit Recht „Anrufe“ sofort, sonst Telefon-App mit Nummer;
@@ -2147,7 +2147,7 @@ async function openChat() {
       <span class="recdot"></span><span class="rectime" id="rectime">0:00</span><div class="recwave" id="recwave"></div>
       <button class="icon-btn" type="button" data-rec="pause" aria-label="Pause"><span class="ms">pause</span></button>
       <button class="send" type="button" data-rec="send" aria-label="Sprachnachricht senden"><span class="ms">send</span></button></div></div>`;
-  if (waChat(cur())) waLoad(S.id).catch(() => {});   // „online“ / „zuletzt online“ neben dem Namen
+  if (waChat(cur())) waLoad(S.id).catch(() => {});   // Online-Punkt am Profilbild und „zuletzt online“ unten im Verlauf
   pvScope();   // Privat-Modus: gilt ab jetzt für diesen Chat (oder nicht)
   bgApply();   // Hintergrund dieses Chats (liegt im Gerät, sofort da)
   // Kopf und Eingabe schweben über dem Verlauf: der Verlauf bekommt oben/unten so viel Platz, wie sie gerade hoch sind
@@ -2690,6 +2690,7 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
     if (lm) html += seenRow(L.find((x) => x.id === lastMine));
     i = j;
   }
+  if (L.length && !only) html += waLastLine(cur());   // WhatsApp: „zuletzt online …“ als Zeile unter der letzten Nachricht
   html += schedHtml();   // Später senden: Geplantes steht als gestrichelte Blase ganz unten
   box.innerHTML = html;
   pvReapply();   // Privat-Modus: aufgedeckte Nachrichten bleiben nach dem Neuzeichnen aufgedeckt
@@ -3260,16 +3261,40 @@ function waWhen(ts) {
   const d = new Date(ts * 1000), days = Math.round((new Date(new Date().toDateString()) - new Date(d.toDateString())) / 864e5), t = fmtTime.format(d);
   return days === 0 ? `heute um ${t}` : days === 1 ? `gestern um ${t}` : `am ${d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })} um ${t}`;
 }
-// In der Liste nur „online“, im Kopf auch „zuletzt online …“ (wenn die Person es zeigt)
-function waTag(p, head = false) {
+// In der Liste nur „online“ neben dem Namen
+function waTag(p) {
+  return p?.online ? '<span class="waon">online</span>' : "";
+}
+// Im Chat: kein Text mehr im Kopf (der Name wurde sonst abgeschnitten). Stattdessen ein Punkt am Profilbild – grün = online,
+// grau = offline – und unten im Verlauf eine dezente Zeile wie die Datumstrenner: „online“ bzw. „zuletzt online heute um 12:54“.
+// Nur, wenn der WhatsApp-Dienst die Person verfolgt („online“ ist dann immer mitgeliefert).
+const waPres = (c) => { const p = c && (WA_INFO.get(c.id)?.presence ?? c.wa); return p && "online" in p ? p : null; };
+function waDot(p) {
   if (!p) return "";
-  if (p.online) return '<span class="waon">online</span>';
-  return head && p.last_seen ? `<span class="waon ls">zuletzt online ${waWhen(p.last_seen)}</span>` : "";
+  const t = p.online ? "online" : p.last_seen ? `zuletzt online ${waWhen(p.last_seen)}` : "offline";
+  return `<i class="wadot${p.online ? " on" : ""}" title="${esc(t)}" aria-label="${esc(t)}"></i>`;
+}
+function waLastLine(c) {
+  const p = waPres(c); if (!p || (!p.online && !p.last_seen)) return "";
+  return `<div class="day walast${p.online ? " on" : ""}" id="walast">${p.online ? "online" : `zuletzt online ${esc(waWhen(p.last_seen))}`}</div>`;
+}
+// Punkt und Zeile nachziehen, ohne den ganzen Verlauf neu zu zeichnen; steht man unten, bleibt man unten
+function waPresDraw() {
+  const c = cur(); if (!c) return;
+  const box = $(".chead .cinfo");
+  if (box) { const html = waDot(waPres(c)), old = box.querySelector(":scope > .wadot"); if (old) { if (html) { if (old.outerHTML !== html) old.outerHTML = html; } else old.remove(); } else if (html) box.firstElementChild?.insertAdjacentHTML("afterend", html); }
+  const msgs = $("#msgs"); if (!msgs || drawn.id !== S.id) return;
+  const html = waLastLine(c), old = $("#walast");
+  if (old ? old.outerHTML === html : !html) return;
+  const stay = atBottom;
+  if (old) { if (html) old.outerHTML = html; else old.remove(); }
+  else { const sched = msgs.querySelector(".schedrow"); if (sched) sched.insertAdjacentHTML("beforebegin", html); else msgs.insertAdjacentHTML("beforeend", html); }
+  if (stay) msgs.scrollTop = msgs.scrollHeight;
 }
 async function waLoad(id) {
   const d = await api(`/chats/${encodeURIComponent(id)}/whatsapp`);
   WA_INFO.set(id, d);
-  if (id === S.id) { const el = $(".chead .wat"); if (el) el.innerHTML = waTag(d.presence, true); waHeadRing(); }
+  if (id === S.id) { waPresDraw(); waHeadRing(); }
   return d;
 }
 const waChat = (c) => !!c && (c.wa || /whatsapp/i.test(String(c.network || "")));
