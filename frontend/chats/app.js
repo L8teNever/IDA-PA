@@ -1147,13 +1147,31 @@ function dropInfo() {
 const readInfo = () => /^chat\/[^/]+\/info(?:\/(?!menue$)[a-z]+)?$/.test(location.pathname.slice(BASE.length));
 // Unterseiten der Info (…/info/<seite>): eigener Verlaufseintrag, die Zurück-Taste führt zur Info zurück
 const infoPage = () => { const m = /^chat\/[^/]+\/info\/([a-z]+)/.exec(location.pathname.slice(BASE.length)); return m && m[1] !== "menue" ? m[1] : ""; };
-function infoOpen(p) { pushView({ ...(history.state || {}), ip: true }, "", `${urlFor(S.id)}/info/${p}`); redrawInfo(); }
+// ip = Tiefe unter der Info (Info → Einstellungen → Benachrichtigungen = 2), damit „ganz zu“ alle Ebenen auf einmal zurücknimmt
+function infoOpen(p) { const { mdepth, ...st } = history.state || {}; pushView({ ...st, ip: (+st.ip || 0) + 1 }, "", `${urlFor(S.id)}/info/${p}`); redrawInfo(); }
 function infoBack() {
   if (history.state?.ip) return history.back();
-  history.replaceState(history.state, "", `${urlFor(S.id)}/info`); redrawInfo();
+  history.replaceState(history.state, "", `${urlFor(S.id)}/info${infoPage() === "einstellungen" ? "" : "/einstellungen"}`); redrawInfo();
+}
+// Drei Punkte oben rechts in der Kontaktinfo: Anpinnen und Einstellungen. Das Menü hat wie alle Menüs die Adresse …/info/menue,
+// „Einstellungen“ ersetzt diesen Eintrag durch …/info/einstellungen – Zurück führt von dort zur Info, nicht ins Menü.
+function infoMore(c, btn) {
+  closeMenu();
+  const r = btn.getBoundingClientRect(), pinned = PINS.some((p) => p.id === c.id), d = document.createElement("div");
+  d.className = "ctx"; d.id = "ctx";
+  d.innerHTML = `<div class="ctx-back clear"></div><div class="idrop" role="menu" style="top:${Math.round(r.bottom + 4)}px;right:${Math.max(8, Math.round(innerWidth - r.right))}px">
+    <button data-v="pin" role="menuitem"><span class="ms">push_pin</span>${pinned ? "Lösen" : "Anpinnen"}</button>
+    <button data-v="sett" role="menuitem"><span class="ms">settings</span>Einstellungen</button></div>`;
+  d.addEventListener("click", (e) => {
+    const v = e.target.closest("[data-v]")?.dataset.v;
+    if (v === "sett") { infoOpen("einstellungen"); return closeMenu(); }   // erst die neue Adresse (ersetzt …/menue), dann zu: sonst nimmt das Schließen sie zurück
+    closeMenu();
+    if (v === "pin") { togglePin(c); setTimeout(redrawInfo, 50); }
+  });
+  document.body.append(d);
 }
 function closeInfo() {   // auch von einer Unterseite aus ganz zu
-  if (readInfo()) { const st = history.state; if (st?.info) history.go(st.ip ? -2 : -1); else history.replaceState(history.state, "", urlFor(S.id)); }
+  if (readInfo()) { const st = history.state; if (st?.info) history.go(-1 - (+st.ip || 0)); else history.replaceState(history.state, "", urlFor(S.id)); }
   dropInfo();
 }
 async function openInfo() {
@@ -1164,7 +1182,9 @@ async function openInfo() {
   const path = `${urlFor(c.id)}/info`, sub = infoPage();
   if (location.pathname === path || sub) history.replaceState(history.state, "", urlFor(c.id));   // per Link geöffnet: davor liegt der Chat
   pushView({ ...(history.state || {}), info: true }, "", path);
-  if (sub) pushView({ ...(history.state || {}), ip: true }, "", `${path}/${sub}`);   // Link auf eine Unterseite: Zurück führt zur Info
+  // Link auf eine Unterseite: davor liegen Info und Einstellungen, Zurück führt Ebene für Ebene zurück
+  if (sub) pushView({ ...(history.state || {}), ip: 1 }, "", `${path}/einstellungen`);
+  if (sub && sub !== "einstellungen") pushView({ ...(history.state || {}), ip: 2 }, "", `${path}/${sub}`);
   const draw = (d) => { if (el.isConnected) { morphHtml(el, infoHtml(c, d)); pageTop(el, infoPage()); bgInfoApply(); } };   // nur ändern, was anders ist: kein Flackern, Bilder laden nicht neu, Stelle bleibt
   const hit = ABOUT.get(c.id);
   draw(hit?.d || null);
@@ -1226,7 +1246,6 @@ function infoHtml(c, d) {
   const media = S.msgs.flatMap((m) => m.deleted ? [] : m.files.filter((f) => f.kind === "image" || f.kind === "video")).slice(-60).reverse();
   const nLinks = S.msgs.reduce((a, m) => a + (m.deleted ? 0 : (m.links?.length || (/https?:\/\//.test(m.text || "") ? 1 : 0))), 0);
   const nFiles = S.msgs.reduce((a, m) => a + (m.deleted ? 0 : m.files.filter((f) => f.kind === "file" || f.kind === "audio").length), 0);
-  const pinned = PINS.some((p) => p.id === c.id);
   const untisCh = chats.find((x) => x.untis);
   const sub = c.merged ? c.merged.map((x) => netName(x.network)).join(" · ") : ida ? "Deine persönliche Assistentin" : untis ? [untisCh?.class_teacher ? "Klassenlehrkraft" : "Lehrkraft", untisCh?.school || "WebUntis"].filter(Boolean).join(" · ") : isGroup ? `Gruppe · ${one ? one.total : "…"} Mitglieder` : phone || netName(c.network);
   const row = (icon, main, small = "", attrs = "") => `<button class="irow" ${attrs}><span class="ms">${icon}</span><span class="it"><b>${main}</b>${small ? `<small>${small}</small>` : ""}</span></button>`;
@@ -1281,14 +1300,15 @@ function infoHtml(c, d) {
   ].filter((x) => x[4].replace(/<[^>]*>|\s/g, ""));   // leere Seiten (z. B. keine Storys) gar nicht anbieten
   const pg = infoPage(), P = pages.find((x) => x[0] === pg);
   const setCard = `<div class="icard"><small>Einstellungen</small>${pages.map(([k, ic, t, sm]) => `<button class="irow" data-i="ipage" data-p="${k}"><span class="ms">${ic}</span><span class="it"><b>${t}</b>${sm ? `<small>${esc(sm)}</small>` : ""}</span><span class="ms ichev" aria-hidden="true">chevron_right</span></button>`).join("")}</div>`;
+  if (pg === "einstellungen") return `<div class="ihead"><button class="icon-btn" data-i="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>Einstellungen</b></div>
+  <div class="ibody"><div class="isub">${setCard}</div></div>`;
   if (P) return `<div class="ihead"><button class="icon-btn" data-i="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>${esc(P[2])}</b></div>
   <div class="ibody"><div class="isub">${P[4]}</div></div>`;
-  return `<div class="ihead"><button class="icon-btn" data-i="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>${isGroup ? "Gruppeninfo" : "Kontaktinfo"}</b></div>
+  return `<div class="ihead"><button class="icon-btn" data-i="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>${isGroup ? "Gruppeninfo" : "Kontaktinfo"}</b><button class="icon-btn imore" data-i="more" aria-label="Mehr" title="Mehr"><span class="ms">more_vert</span></button></div>
   <div class="ibody"><div class="icols"><div class="icol l">
     <div class="iitem" style="--o:1"><div class="ihero">${waRing(c, avatar(title, c.av || c.id), 'data-i="wast" data-k="0"')}<div class="iname-row"><h2>${esc(title)}</h2>${!ida ? '<button type="button" class="icon-btn iname-btn" data-i="rename" aria-label="Namen ändern" title="Namen ändern"><span class="ms">edit</span></button>' : ""}</div><p>${esc(sub)}</p>
       <div class="iacts">
         <button data-i="chat"><span class="ms">chat</span>Chat</button>
-        <button data-i="pin"><span class="ms">push_pin</span>${pinned ? "Gelöst" : "Anpinnen"}</button>
         <button data-i="search"><span class="ms">search</span>Suchen</button>
         ${phone ? `<a href="tel:${esc(phone.replace(/[^\d+]/g, ""))}"><span class="ms">call</span>Anrufen</a>` : ""}
         ${(() => {   // mehrere Apps (zusammengeführt): ein Knopf „Öffnen“ mit Auswahl – sonst wird die Reihe zu eng und die Namen laufen ineinander
@@ -1306,7 +1326,6 @@ function infoHtml(c, d) {
       ${untisCh.class_teacher ? row("verified", "Klassenlehrkraft", untisCh.school || "Deine Klasse") : ""}
       ${(untisCh.subjects || []).length ? `<div class="ufachs">${untisCh.subjects.map((s) => `<span class="ufach">${esc(s)}</span>`).join("")}</div>` : '<p class="ihint">Keine Fächer in WebUntis hinterlegt.</p>'}
     </div></div>` : ""}
-    <div class="iitem" style="--o:5">${setCard}</div>
     <div class="iitem" style="--o:10">${isGroup && one ? `<div class="icard"><div class="ich"><small>${one.total} Mitglieder</small></div>${one.people.filter((p) => !p.bot).sort((a, b) => (b.self - a.self) || (b.admin - a.admin) || a.name.localeCompare(b.name)).map((p) =>
         `<div class="iperson${p.self ? "" : " dm"}"${p.self ? "" : ` data-i="dm" data-user="${esc(p.id)}" data-from="${esc(one.id || c.id)}" data-name="${esc(clean(p.name) || "Unbekannt")}" role="button" tabindex="0" title="Chat öffnen"`}>${avatar(clean(p.name), c.id, p.id)}<span class="it"><b>${p.self ? "Du" : esc(clean(p.name) || "Unbekannt")}</b><small>${esc([p.phone, p.username && "@" + p.username].filter(Boolean).join(" · "))}</small></span>${p.admin ? '<span class="iadm">Admin</span>' : ""}</div>`).join("")}</div>` : ""}</div>
     <div class="iitem" style="--o:13">${keepCard(c)}</div>
@@ -1386,6 +1405,7 @@ document.addEventListener("click", (e) => {
   const c = cur(); if (!c) return;
   if (a === "close") return infoPage() ? infoBack() : closeInfo();
   if (a === "chat") return closeInfo();
+  if (a === "more") return infoMore(c, e.target.closest("[data-i]"));
   if (a === "ipage") return infoOpen(e.target.closest("[data-p]").dataset.p);
   if (a === "rename") return renameSheet(c);
   if (a === "stats-sync") return loadStats(c, true);
@@ -2336,6 +2356,19 @@ function fileHtml(f, clips = null) {
 // Lesebestätigung wie in Beeper: ein Häkchen = gesendet, zwei (mint) = gelesen. Wer wann gelesen hat, steht unter Halten → Info.
 // In der Blase nur noch die Uhr beim Senden; Gesendet/Gesehen steht einmal unter meiner letzten Nachricht (seenRow).
 const ticks = (m) => m.mine && !m.deleted && m.pending ? '<span class="ms tick">schedule</span>' : "";
+// Gelesen gilt rückwirkend: WhatsApp & Co. hängen die Bestätigung nur an die neueste Nachricht. Ist die gelöscht (oder sonst
+// nicht die letzte sichtbare), stünde sonst „Gesendet“ unter einer längst gelesenen Nachricht. Daher: eigene Bestätigung, sonst die
+// einer späteren eigenen Nachricht aus demselben Chat (auch gelöscht); sonst gilt sie als gesehen, wenn die Person darauf reagiert
+// oder danach im selben Chat geschrieben hat.
+function seenOf(L, id) {
+  const i = L.findIndex((x) => x.id === id), m = L[i];
+  if (!m || m.read_by?.length) return m;
+  const later = L.slice(i + 1).filter((x) => !isSys(x) && (x.chat || "") === (m.chat || ""));
+  const by = later.find((x) => x.mine && x.read_by?.length)?.read_by;
+  if (by) return { ...m, read_by: by };
+  if ((m.reactions || []).some((r) => !r.mine) || later.some((x) => !x.mine)) return { ...m, read_by: [{ name: "" }] };
+  return m;
+}
 function seenRow(m) {
   const r = (m.read_by || []).map((x) => clean(x.name)).filter(Boolean);
   const grp = cur()?.type === "group";
@@ -2735,7 +2768,7 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
     const rmode = !m.reply_to || m.deleted || !p || isSys(p) ? "" : p.reply_to === m.reply_to && !p.deleted && p.mine === m.mine && p.sender_id === m.sender_id ? "cont" : p.id === m.reply_to ? (p.mine === m.mine ? "adj" : "adjx") : "";   // adjx: Zitierte steht direkt darüber, aber auf der anderen Seite – nur ein kurzer Haken zur Mitte (kein Strich quer über den Chat)
     html += agentRow(show);
     html += bubble(show, !n || isSys(n) || n.mine || n.sender_id !== m.sender_id || (n.at && dayKey(n.at) !== k), files, !p || isSys(p) || p.mine || p.sender_id !== m.sender_id || (p.at && dayKey(p.at) !== k), rmode);
-    if (lm) html += seenRow(L.find((x) => x.id === lastMine));
+    if (lm) html += seenRow(seenOf(L, lastMine));
     i = j;
   }
   html += schedHtml();   // Später senden: Geplantes steht als gestrichelte Blase ganz unten
@@ -3312,7 +3345,7 @@ function waWhen(ts) {
 function waTag(p) {
   return p?.online ? '<span class="waon">online</span>' : "";
 }
-// Im Chat: ein Punkt am Profilbild – grün = online, grau = offline – und klein unter dem Namen eine eigene Zeile „online“ bzw.
+// Im Chat: ein Punkt am Profilbild – grün = online, grau = offline – und nur offline klein unter dem Namen
 // „zuletzt online heute um 12:54“ (früher stand das neben dem Namen und hat ihn abgeschnitten).
 // Nur, wenn der WhatsApp-Dienst die Person verfolgt („online“ ist dann immer mitgeliefert).
 const waPres = (c) => { const p = c && (WA_INFO.get(c.id)?.presence ?? c.wa); return p && "online" in p ? p : null; };
@@ -3322,8 +3355,8 @@ function waDot(p) {
   return `<i class="wadot${p.online ? " on" : ""}" title="${esc(t)}" aria-label="${esc(t)}"></i>`;
 }
 function waSub(c) {
-  const p = waPres(c); if (!p || (!p.online && !p.last_seen)) return "";
-  return `<small class="wasub${p.online ? " on" : ""}" id="wasub">${p.online ? "online" : `zuletzt online ${esc(waWhen(p.last_seen))}`}</small>`;
+  const p = waPres(c); if (!p || p.online || !p.last_seen) return "";   // online: nur der Name, der grüne Punkt sagt es schon
+  return `<small class="wasub" id="wasub">zuletzt online ${esc(waWhen(p.last_seen))}</small>`;
 }
 // Punkt und Zeile unter dem Namen nachziehen, ohne den Kopf neu zu zeichnen
 function waPresDraw() {
