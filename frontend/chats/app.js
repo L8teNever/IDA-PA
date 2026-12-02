@@ -1168,6 +1168,7 @@ async function openInfo() {
   loadBmFull(c);
   loadStats(c);
   loadIgs(c);
+  if (waChat(c)) waLoad(c.id).then(() => { if (el.isConnected) redrawInfo(); }).catch(() => {});   // WhatsApp-Status für den Bereich „Status“
   if (hit && Date.now() - hit.t < 60000) return;
   try { const d = await api(`/chats/${encodeURIComponent(c.id)}/about`); ABOUT.set(c.id, { t: Date.now(), d }); draw(d); }
   catch (e) { if (!hit) draw({ error: e.message }); }
@@ -1290,6 +1291,7 @@ function infoHtml(c, d) {
         ${ida && one?.ida_url ? `<a href="${esc(one.ida_url)}" target="_blank" rel="noopener"><span class="ms">open_in_new</span>IDA</a>` : ""}
         ${untis && untisCh?.web_url ? `<a href="${esc(untisCh.web_url)}" target="_blank" rel="noopener"><span class="ms">open_in_new</span>WebUntis</a>` : ""}
       </div></div></div>
+    ${waStCard(c)}
     ${d?.error ? `<div class="iitem" style="--o:2"><div class="icard ierr"><span class="ms">cloud_off</span>${esc(d.error)}</div></div>` : ""}
     ${desc ? `<div class="iitem" style="--o:3"><div class="icard"><small>${isGroup ? "Beschreibung" : "Info"}</small><div class="idesc">${autolink(esc(desc))}</div></div></div>` : ""}
     ${untisCh ? `<div class="iitem" style="--o:4"><div class="icard"><small>Unterricht bei dir</small>
@@ -1399,6 +1401,7 @@ document.addEventListener("click", (e) => {
   if (a === "autoread") return autoReadMenu(c);
   if (a === "igs") { const sub = e.target.closest("[data-chat]")?.dataset.chat, x = IGS.get(c.id)?.items?.find((y) => y.chat === sub); return x && sheetPick(IGS_MODES, x.mode, (mode) => setIgs(c, sub, mode)); }
   if (a === "igs-code") return igsCode();
+  if (a === "wast") return waView(c.id, +e.target.closest("[data-k]").dataset.k);
   if (a === "vis") return visMenu(c);
   if (a === "pv") return pvChatMenu(c);
   if (a === "bg") return bgMenu(c.id);
@@ -3226,13 +3229,27 @@ async function waLoad(id) {
 }
 const waChat = (c) => !!c && (c.wa || /whatsapp/i.test(String(c.network || "")));
 setInterval(() => { if (S.id && WA_INFO.has(S.id) && !document.hidden) waLoad(S.id).catch(() => {}); }, 30000);   // „online“ im offenen Chat aktuell halten
-async function waView(id) {
+// Kontaktinfo: Bereich „Status“ mit den aktuellen Status als Vorschau – nur, wenn die Person gerade einen hat
+function waStCard(c) {
+  const items = WA_INFO.get(c.id)?.items || [];
+  if (!items.length) return "";
+  const n = items.filter((x) => !x.seen).length;
+  const ago = (ts) => { const m = Math.max(0, Math.round((Date.now() / 1000 - ts) / 60)); return m < 60 ? `vor ${m} Min.` : `vor ${Math.round(m / 60)} Std.`; };
+  const thumb = (x, k) => `<button class="ithumb wast${x.seen ? " seen" : ""}" data-i="wast" data-k="${k}" title="Status ansehen">${
+    x.kind === "image" && x.url ? `<img loading="lazy" alt="" src="${esc(x.url)}">`
+    : x.kind === "video" && x.url ? `<video muted playsinline preload="metadata" tabindex="-1" aria-hidden="true" src="${esc(x.url)}#t=0.1"></video><span class="ms">play_circle</span>`
+    : `<span class="wast-t">${esc(x.text || "Status")}</span>`}<small class="wast-ago">${ago(x.at)}</small></button>`;
+  return `<div class="iitem" style="--o:2"><div class="icard"><div class="ich"><small>Status</small><small>${items.length} aktuell${n ? ` · ${n} neu` : ""}</small></div>
+    <div class="igrid">${items.map(thumb).join("")}</div>
+    <p class="ihint">Aus WhatsApp · nur IDA Chats merkt sich, was du gesehen hast</p></div></div>`;
+}
+async function waView(id, start = null) {
   let d; try { d = await waLoad(id); } catch (e) { return toast(`Status: ${e.message}`); }
   if (!d.items?.length) { toast("Gerade kein Status"); loadChats({ quiet: true }); return; }
   const c = chatOf(id);
   storyView(id, d.items.map((x) => ({ at: new Date(x.at * 1000).toISOString(), chat: id,
     files: [{ kind: x.kind, local: x.url, mime: x.kind === "video" ? "video/mp4" : "image/jpeg", text: x.text }],
-    story: { pk: `wa:${x.id}`, wa: x.id, seen: x.seen, name: clean(c.title !== "Chat" ? c.title : x.name), user: "", caption: x.kind === "text" ? "" : x.text, state: "wa" } })));
+    story: { pk: `wa:${x.id}`, wa: x.id, seen: x.seen, name: clean(c.title !== "Chat" ? c.title : x.name), user: "", caption: x.kind === "text" ? "" : x.text, state: "wa" } })), start);
 }
 // Anmeldung (Einstellungen → Konten & Dienste → WhatsApp): QR-Code mit dem Handy scannen. Die Sitzung bleibt auf dem Server, auch bei Updates.
 let WA = { state: "", configured: true };
@@ -3290,14 +3307,14 @@ async function storyLike(m, listId = S.id) {
   } catch (e) { st.liked = !on; likeSync(st.pk, !on); toast(`${on ? "Like" : "Like zurücknehmen"} ging nicht: ${e.message}`); }
   finally { st.likeBusy = false; }
 }
-async function storyView(id, given = null) {
+async function storyView(id, given = null, start = null) {
   let items = given || IGS_LIVE.get(id);
   if (!given && items?.some((m) => m.story.expires && new Date(m.story.expires) <= new Date())) items = null;
   if (given) { /* WhatsApp-Status (waView): schon frisch geholt */ }
   else if (items?.length) igsLive(id).catch(() => {});   // schon vorgeladen: sofort zeigen, im Hintergrund auffrischen
   else try { items = await igsLive(id); } catch (e) { return toast(`Storys: ${e.message}`); }
   if (!items.length) { toast("Gerade keine Story online"); loadChats({ quiet: true }); return; }
-  let i = Math.max(0, items.findIndex((m) => !IGS_SEEN.has(m.story.pk) && !m.story.seen));
+  let i = start != null && items[start] ? start : Math.max(0, items.findIndex((m) => !IGS_SEEN.has(m.story.pk) && !m.story.seen));   // aus der Kontaktinfo: der angetippte Status
   const IMG_MS = 5000;
   const d = document.createElement("div");
   d.className = "sview";

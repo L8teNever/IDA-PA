@@ -13,6 +13,8 @@ import logging
 import re
 import time
 
+from urllib.parse import quote
+
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -26,7 +28,12 @@ router = APIRouter(prefix="/api/v1")
 SYNC_S = 30.0          # so oft holt IDA Chats Status und Online-Status beim Dienst
 MAP_S = 300.0          # so oft wird die Zuordnung Chat → WhatsApp-Kennung neu gebaut
 WA_ID = re.compile(r"^@whatsapp_(lid-)?(\d{5,20}):")
+MISS_S = 3600.0        # Status ohne passenden Chat: so lange nicht erneut bei Beeper suchen
+FIND_MAX = 5           # höchstens so viele Suchen pro Abgleich
 _state: dict = {"map": {}, "jids": [], "map_at": 0.0, "statuses": [], "presence": {}, "watch": "", "info": {}}
+# Chats außerhalb der neuesten 200, die erst über einen Status gefunden wurden ({Chat-ID: [Kennungen]}), und erfolglose Suchen
+_extra: dict[str, list[str]] = {}
+_miss: dict[str, float] = {}
 
 
 def enabled() -> bool:
@@ -79,12 +86,63 @@ async def build_map() -> dict[str, list[str]]:
         if not ids:
             continue
         jids.add(jid)
-        cid = str(c["id"])
-        for key in {cid, store.group_of(cid) or cid}:
-            lst = out.setdefault(key, [])
-            lst += [i for i in ids if i not in lst]
+        _add(out, str(c["id"]), ids)
     _state["jids"] = sorted(jids)
+    for cid, ids in _extra.items():
+        _add(out, cid, ids)
     return out
+
+
+def _add(m: dict[str, list[str]], cid: str, ids: list[str]) -> None:
+    for key in {cid, store.group_of(cid) or cid}:
+        lst = m.setdefault(key, [])
+        lst += [i for i in ids if i not in lst]
+
+
+async def find_chat(num: str) -> tuple[str, list[str]] | None:
+    """WhatsApp-Einzelchat zu einer Kennung über Beepers Teilnehmersuche (findet die Nummer); geprüft über die Teilnehmer des Chats."""
+    text = await api.call(api.beeper().text, "search_chats", {"query": num, "scope": "participants", "type": "single", "limit": 10})
+    items, _ = api.parse_chats(text)
+    for c in items:
+        if not c["network"].startswith("whatsapp"):
+            continue
+        r = await api.rest_get(f"/v1/chats/{quote(c['id'], safe='')}")
+        if r.status_code != 200:
+            continue
+        ids, _ = ids_of(r.json())
+        if num in ids:
+            return c["id"], ids
+    return None
+
+
+async def resolve_missing() -> None:
+    """Status von Leuten, deren Chat nicht unter den neuesten 200 ist (z. B. lange nicht geschrieben): Chat suchen und merken."""
+    known = {i for ids in _state["map"].values() for i in ids}
+    now = time.monotonic()
+    tries = 0
+    for st in _state["statuses"]:
+        ids = [str(i) for i in st.get("ids") or []]
+        if not ids or known & set(ids):
+            continue
+        for num in ids:
+            if tries >= FIND_MAX:
+                return
+            if now - _miss.get(num, -MISS_S) < MISS_S:
+                continue
+            tries += 1
+            try:
+                hit = await find_chat(num)
+            except Exception as e:  # noqa: BLE001 – Beeper hakt: später nochmal
+                log.info("WhatsApp-Chat suchen: %s", e)
+                hit = None
+            if not hit:
+                _miss[num] = now
+                continue
+            cid, found = hit
+            _extra[cid] = found
+            _add(_state["map"], cid, found)
+            known |= set(found)
+            break
 
 
 # ---------------- Abgleich ----------------
@@ -102,6 +160,7 @@ async def sync() -> None:
         r = await c.get("/statuses")
         r.raise_for_status()
         _state["statuses"] = r.json().get("items") or []
+        await resolve_missing()
         r = await c.get("/presence")
         r.raise_for_status()
         _state["presence"] = r.json().get("items") or {}
@@ -171,6 +230,15 @@ async def chat_info(chat_id: str):
         _state["map"] = await build_map()
         _state["map_at"] = time.monotonic()
         ids = _state["map"].get(chat_id) or []
+    if not ids and chat_id.isdigit():   # älterer Einzelchat außerhalb der neuesten 200: Kennungen direkt aus seinen Teilnehmern
+        try:
+            r = await api.rest_get(f"/v1/chats/{quote(chat_id, safe='')}")
+            ids = ids_of(r.json())[0] if r.status_code == 200 else []
+        except HTTPException:
+            ids = []
+        if ids:
+            _extra[chat_id] = ids
+            _add(_state["map"], chat_id, ids)
     if not ids:
         return {"items": [], "presence": None}
     try:

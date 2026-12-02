@@ -156,11 +156,15 @@ struct OnlyStatusHistory;
 
 impl HistorySyncAdmission for OnlyStatusHistory {
     fn decide(&self, m: &HistorySyncMetadata<'_>) -> HistorySyncDecision {
-        if m.sync_type == Some(SYNC_STATUS_V3) {
-            HistorySyncDecision::Accept
-        } else {
-            HistorySyncDecision::RejectAndAcknowledge
-        }
+        let ok = m.sync_type == Some(SYNC_STATUS_V3);
+        info!(
+            "History-Sync Typ {:?} Teil {:?} ({:?} %): {}",
+            m.sync_type,
+            m.chunk_order,
+            m.progress,
+            if ok { "Status – angenommen" } else { "verworfen" }
+        );
+        if ok { HistorySyncDecision::Accept } else { HistorySyncDecision::RejectAndAcknowledge }
     }
 }
 
@@ -206,24 +210,44 @@ async fn on_live_status(app: Shared, client: Arc<Client>, m: &InboundMessage) {
 async fn on_status_history(app: Shared, client: Arc<Client>, hs: &wa::HistorySync) {
     let cut = now() - STATUS_TTL_S;
     let mut n = 0;
+    // Zähler fürs Log: warum ein Status übersprungen wurde
+    let (mut no_key, mut mine, mut no_msg, mut old, mut no_who, mut no_id) = (0, 0, 0, 0, 0, 0);
     for w in &hs.status_v3_messages {
-        let Some(key) = w.key.as_option() else { continue };
+        let Some(key) = w.key.as_option() else {
+            no_key += 1;
+            continue;
+        };
         if key.from_me.unwrap_or(false) {
+            mine += 1;
             continue;
         }
-        let Some(msg) = w.message.as_option() else { continue };
+        let Some(msg) = w.message.as_option() else {
+            no_msg += 1;
+            continue;
+        };
         let at = w.message_timestamp.unwrap_or(0) as i64;
         if at < cut {
+            old += 1;
             continue;
         }
         let who = w.participant.clone().or_else(|| key.participant.clone()).unwrap_or_default();
-        let Ok(sender) = who.parse::<Jid>() else { continue };
-        let Some(id) = key.id.clone() else { continue };
+        let Ok(sender) = who.parse::<Jid>() else {
+            no_who += 1;
+            continue;
+        };
+        let Some(id) = key.id.clone() else {
+            no_id += 1;
+            continue;
+        };
         let st = StatusIn { id, sender, sender_alt: None, at, name: w.push_name.clone().unwrap_or_default(), msg };
         on_status(app.clone(), client.clone(), st).await;
         n += 1;
     }
-    info!("Status aus der History-Sync: {n}");
+    info!(
+        "Status aus der History-Sync: {n} von {} (übersprungen: ohne Schlüssel {no_key}, eigene {mine}, ohne Inhalt {no_msg}, \
+         älter als 24 h {old}, ohne Absender {no_who}, ohne ID {no_id})",
+        hs.status_v3_messages.len()
+    );
 }
 
 async fn on_status(app: Shared, client: Arc<Client>, st: StatusIn<'_>) {

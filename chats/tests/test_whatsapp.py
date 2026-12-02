@@ -83,6 +83,14 @@ def wa(client, monkeypatch):
     async def rest():
         return [{**c, "id": c["localChatID"]} for c in [_chat("48256", f"@whatsapp_lid-{LID}:beeper.local"), _chat("7", "@snap:beeper.local")]]
     monkeypatch.setattr(api, "rest_chats_safe", rest)
+
+    async def no_find(num):
+        fake.finds.append(num)
+        return None
+    fake.finds = []
+    monkeypatch.setattr(whatsapp, "find_chat", no_find)
+    whatsapp._extra.clear()
+    whatsapp._miss.clear()
     whatsapp._state.update(map={}, jids=[], map_at=0.0, statuses=[], presence={}, watch="")
     with store._lock:
         whatsapp._db().execute("DELETE FROM wa_seen")
@@ -110,6 +118,27 @@ def test_sync_ring_online_seen(client, wa):
 
     assert client.post(f"{API}/whatsapp/seen", json={"ids": ["3EB0AA"]}).json()["ok"]
     assert whatsapp.apply_list([{"id": "48256"}])[0]["wa"]["seen"] is True
+
+
+def test_status_of_old_chat_is_found(client, wa, monkeypatch):
+    """Status von jemandem, dessen Chat nicht unter den neuesten 200 ist: Chat wird über Beeper gesucht und bekommt den Ring."""
+    async def find(num):
+        wa.finds.append(num)
+        return ("26180", ["999", "4915750482679"]) if num == "999" else None
+    monkeypatch.setattr(whatsapp, "find_chat", find)
+    asyncio.run(whatsapp.sync())
+    assert wa.finds == ["999"]
+    assert whatsapp.apply_list([{"id": "26180"}])[0]["wa"]["n"] == 1
+    assert [x["id"] for x in client.get(f"{API}/chats/26180/whatsapp").json()["items"]] == ["3EB0BB"]
+    whatsapp._state["map_at"] = 0.0          # neu gebaute Zuordnung behält den gefundenen Chat, ohne erneut zu suchen
+    asyncio.run(whatsapp.sync())
+    assert wa.finds == ["999"] and "26180" in whatsapp._state["map"]
+
+
+def test_unknown_status_searched_once(client, wa):
+    asyncio.run(whatsapp.sync())
+    asyncio.run(whatsapp.sync())
+    assert wa.finds == ["999"]
 
 
 def test_status_and_qr(client, wa):
