@@ -20,6 +20,9 @@ class FakeWa:
         self.statuses = [{"id": "3EB0AA", "ids": [LID, PN], "name": "Lena", "at": int(time.time()) - 600, "kind": "image", "text": "Hi", "file": "3EB0AA.jpg"},
                          {"id": "3EB0BB", "ids": ["999"], "name": "X", "at": int(time.time()) - 60, "kind": "text", "text": "andere", "file": ""}]
         self.presence = {LID: {"online": True, "last_seen": None, "at": int(time.time())}}
+        self.typing: dict = {}
+        self.typing_seq = 0
+        self.typing_paths: list[str] = []
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -38,6 +41,9 @@ class FakeWa:
                 outer.auth = self.headers.get("authorization", "")
                 if self.path == "/statuses":
                     return self.reply(200, {"items": outer.statuses})
+                if self.path.startswith("/typing"):
+                    outer.typing_paths.append(self.path)
+                    return self.reply(200, {"seq": outer.typing_seq, "ttl": 25, "items": outer.typing})
                 if self.path == "/presence":
                     return self.reply(200, {"items": outer.presence})
                 if self.path == "/status":
@@ -92,6 +98,7 @@ def wa(client, monkeypatch):
     whatsapp._extra.clear()
     whatsapp._miss.clear()
     whatsapp._state.update(map={}, jids=[], map_at=0.0, statuses=[], presence={}, last_pres=None, watch="")
+    whatsapp._typing.update(seq=None, items={}, ttl=25, last={})
     with store._lock:
         whatsapp._db().execute("DELETE FROM wa_seen")
         store.db().commit()
@@ -205,3 +212,32 @@ def test_snapshot_refreshes_presence(client, wa, monkeypatch):
     hit2 = api.snapshot()
     assert hit2["items"][0]["wa"]["online"] is False
     assert hit2["items"][0]["wa"]["last_seen"] == 1796220123
+
+
+def test_typing_live_sse(client, wa):
+    """„schreibt …“ / „nimmt Audio auf …“ geht als Ereignis „typing“ an offene Fenster; erst ohne, dann mit Long-Poll-Stand."""
+    asyncio.run(whatsapp.sync())
+    q = bus.subscribe()
+    try:
+        asyncio.run(whatsapp.sync_typing())
+        assert q.empty()                                 # niemand schreibt
+        assert wa.typing_paths[-1] == "/typing"           # erster Abruf ohne Warten
+        now = int(time.time())
+        wa.typing, wa.typing_seq = {PN: {"state": "typing", "at": now}}, 1   # Kennung über die Nummer reicht
+        asyncio.run(whatsapp.sync_typing())
+        assert wa.typing_paths[-1] == "/typing?wait=0"
+        assert q.get_nowait() == {"type": "typing", "ttl": 25, "items": {"48256": {"state": "typing", "at": now}}}
+        assert client.get(f"{API}/chats/48256/whatsapp").json()["typing"] == {"state": "typing", "at": now}
+        asyncio.run(whatsapp.sync_typing())
+        assert q.empty()                                 # unverändert → nichts senden
+        wa.typing, wa.typing_seq = {LID: {"state": "audio", "at": now + 1}}, 2
+        asyncio.run(whatsapp.sync_typing())
+        assert q.get_nowait()["items"] == {"48256": {"state": "audio", "at": now + 1}}
+        wa.typing, wa.typing_seq = {}, 3                 # aufgehört
+        asyncio.run(whatsapp.sync_typing())
+        assert q.get_nowait()["items"] == {"48256": None}
+        wa.typing, wa.typing_seq = {LID: {"state": "typing", "at": now - 60}}, 4   # verfallen (älter als ttl)
+        asyncio.run(whatsapp.sync_typing())
+        assert q.empty()
+    finally:
+        bus.unsubscribe(q)

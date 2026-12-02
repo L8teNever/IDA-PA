@@ -1,5 +1,6 @@
 //! IDA WhatsApp – hängt sich wie WhatsApp Web als verknüpftes Gerät an dein WhatsApp (whatsapp-rust) und liefert IDA Chats
-//! die Status deiner Kontakte (Ring ums Profilbild) und ihren Online-Status („online“ / „zuletzt online“). Siehe docs/WHATSAPP.md
+//! die Status deiner Kontakte (Ring ums Profilbild), ihren Online-Status („online“ / „zuletzt online“) und wer dir gerade
+//! schreibt oder eine Sprachnachricht aufnimmt („schreibt …“ / „nimmt Audio auf …“). Siehe docs/WHATSAPP.md
 //!
 //! - Anmeldung einmal per QR-Code (IDA Chats → Einstellungen → WhatsApp). Die Sitzung liegt in /data/whatsapp.db (Volume
 //!   whatsapp-data) und übersteht Updates und Neustarts – neu scannen nur nach „Abmelden“ oder wenn du das Gerät am Handy entfernst.
@@ -8,11 +9,12 @@
 //! - Nur intern im Stack (kein Port nach außen), jeder Aufruf außer /health braucht `Authorization: Bearer $WA_TOKEN`.
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::{Path as UrlPath, Request, State};
+use axum::extract::{Path as UrlPath, Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -21,7 +23,7 @@ use axum::Json;
 use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use whatsapp_rust::download::DownloadLimits;
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::waproto::whatsapp as wa;
@@ -29,6 +31,11 @@ use whatsapp_rust::{HistorySyncAdmission, HistorySyncDecision, HistorySyncMetada
 
 const STATUS_TTL_S: i64 = 24 * 3600;
 const MEDIA_MAX: usize = 64 * 1024 * 1024;
+/// „schreibt …“ verfällt von selbst, falls WhatsApp das „aufgehört“ verschluckt (WhatsApp schickt es beim Weiterschreiben neu)
+const TYPING_TTL_S: i64 = 25;
+/// so lange wartet GET /typing höchstens auf eine Änderung (Long-Poll)
+const TYPING_WAIT_S: u64 = 25;
+static TYPING_ORD: AtomicU64 = AtomicU64::new(1);
 
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
@@ -59,6 +66,14 @@ struct PresenceInfo {
     at: i64,
 }
 
+#[derive(Clone, Serialize)]
+struct TypingInfo {
+    /// typing | audio
+    state: String,
+    /// wann WhatsApp es gemeldet hat (Unix-Sekunden)
+    at: i64,
+}
+
 #[derive(Default)]
 struct Inner {
     /// start | qr | verbinde | verbunden | getrennt | abgemeldet | qr_abgelaufen
@@ -69,6 +84,11 @@ struct Inner {
     error: String,
     statuses: Vec<StatusItem>,
     presence: HashMap<String, PresenceInfo>,
+    /// wer gerade in einem Einzelchat schreibt/aufnimmt, unter LID und Nummer (Benutzerteil)
+    typing: HashMap<String, TypingInfo>,
+    /// Reihenfolge der zuletzt übernommenen Tipp-Meldung je Kennung: WhatsApp-Ereignisse laufen parallel, ein spätes
+    /// „schreibt“ darf ein früheres „aufgehört“ (oder die Nachricht selbst) nicht überholen
+    typing_ord: HashMap<String, u64>,
     /// gewünschte Abos (JIDs wie "1886…@lid" oder "4917…@s.whatsapp.net")
     watch: HashSet<String>,
     subscribed: HashSet<String>,
@@ -81,6 +101,8 @@ struct App {
     data: PathBuf,
     token: String,
     restart: Notify,
+    /// zählt bei jeder Änderung an `typing` hoch und weckt wartende GET /typing
+    typing_tx: watch::Sender<u64>,
 }
 
 type Shared = Arc<App>;
@@ -98,6 +120,32 @@ impl App {
         }
         if s != "qr" {
             g.qr = None;
+        }
+    }
+    fn typing_changed(&self) {
+        self.typing_tx.send_modify(|v| *v += 1);
+    }
+    /// „schreibt“/„nimmt auf“ (Some) oder aufgehört (None) für eine Person übernehmen, wenn nichts Neueres schon da ist
+    fn set_typing(&self, ids: Vec<String>, state: Option<&str>, ord: u64) {
+        let mut changed = false;
+        {
+            let mut g = self.lock();
+            for u in ids {
+                if g.typing_ord.get(&u).is_some_and(|o| *o > ord) {
+                    continue;
+                }
+                g.typing_ord.insert(u.clone(), ord);
+                changed |= match state {
+                    Some(s) => {
+                        g.typing.insert(u, TypingInfo { state: s.into(), at: now() });
+                        true
+                    }
+                    None => g.typing.remove(&u).is_some(),
+                };
+            }
+        }
+        if changed {
+            self.typing_changed();
         }
     }
     fn status_file(&self) -> PathBuf {
@@ -362,6 +410,8 @@ async fn on_event(app: Shared, event: Arc<Event>, client: Arc<Client>) {
             if app.lock().state == "verbunden" {
                 app.set_state("getrennt");
             }
+            app.lock().typing.clear();
+            app.typing_changed();
         }
         Event::LoggedOut(_) => {
             warn!("Von WhatsApp abgemeldet (Gerät am Handy entfernt?)");
@@ -387,6 +437,21 @@ async fn on_event(app: Shared, event: Arc<Event>, client: Arc<Client>) {
                 g.presence.insert(u, i);
             }
         }
+        Event::ChatPresence(p) => {
+            // nur Einzelchats: Beeper nennt bei WhatsApp-Gruppen keine Gruppen-JID, IDA Chats könnte sie keinem Chat zuordnen
+            if p.source.is_group || p.source.is_from_me {
+                return;
+            }
+            use whatsapp_rust::wacore::types::presence::ChatActivity;
+            let state = match p.state {
+                ChatActivity::Typing => Some("typing"),
+                ChatActivity::RecordingAudio => Some("audio"),
+                _ => None,
+            };
+            let ord = TYPING_ORD.fetch_add(1, Ordering::Relaxed); // vor dem await: Reihenfolge des Eintreffens
+            let ids = alt_ids(&client, &p.source.sender).await;
+            app.set_typing(ids, state, ord);
+        }
         Event::HistorySync(h) if h.sync_type() == SYNC_STATUS_V3 => {
             if let Some(hs) = h.get() {
                 on_status_history(app.clone(), client.clone(), hs).await;
@@ -394,8 +459,17 @@ async fn on_event(app: Shared, event: Arc<Event>, client: Arc<Client>) {
         }
         Event::Messages(_) => {
             for m in event.messages() {
-                if m.info.source.chat.to_string() == "status@broadcast" {
+                let src = &m.info.source;
+                if src.chat.to_string() == "status@broadcast" {
                     on_live_status(app.clone(), client.clone(), m).await;
+                } else if !src.is_group && !src.is_from_me {
+                    // Nachricht ist da: „schreibt …“ sofort weg, wie in WhatsApp (falls das „aufgehört“ ausbleibt)
+                    let ord = TYPING_ORD.fetch_add(1, Ordering::Relaxed);
+                    let mut ids = alt_ids(&client, &src.sender).await;
+                    if let Some(alt) = &src.sender_alt {
+                        ids.push(alt.user.to_string());
+                    }
+                    app.set_typing(ids, None, ord);
                 }
             }
         }
@@ -443,6 +517,7 @@ async fn wa_loop(app: Shared) {
             EventKind::LoggedOut,
             EventKind::TemporaryBan,
             EventKind::Presence,
+            EventKind::ChatPresence,
             EventKind::Messages,
             EventKind::HistorySync,
         ];
@@ -566,6 +641,28 @@ async fn presence(State(app): State<Shared>) -> impl IntoResponse {
     Json(json!({ "items": app.lock().presence.clone() }))
 }
 
+#[derive(Deserialize)]
+struct TypingQ {
+    /// Stand, den der Aufrufer schon kennt: dann bis zu TYPING_WAIT_S auf eine Änderung warten
+    wait: Option<u64>,
+}
+
+/// Wer gerade schreibt/aufnimmt ({Kennung: {state, at}}), mit Stand `seq`. Mit `?wait=<seq>` als Long-Poll: antwortet sofort,
+/// sobald sich etwas ändert, sonst nach TYPING_WAIT_S – so kommt „schreibt …“ ohne Verzögerung in IDA Chats an.
+async fn typing(State(app): State<Shared>, Query(q): Query<TypingQ>) -> impl IntoResponse {
+    if let Some(known) = q.wait {
+        let mut rx = app.typing_tx.subscribe();
+        if *rx.borrow_and_update() == known {
+            let _ = tokio::time::timeout(Duration::from_secs(TYPING_WAIT_S), rx.changed()).await;
+        }
+    }
+    let seq = *app.typing_tx.borrow();
+    let cut = now() - TYPING_TTL_S;
+    let mut g = app.lock();
+    g.typing.retain(|_, t| t.at >= cut);
+    Json(json!({ "seq": seq, "ttl": TYPING_TTL_S, "items": g.typing.clone() }))
+}
+
 async fn list_statuses(State(app): State<Shared>) -> impl IntoResponse {
     app.prune();
     Json(json!({ "items": app.lock().statuses.clone() }))
@@ -624,6 +721,7 @@ fn main() {
         data,
         token,
         restart: Notify::new(),
+        typing_tx: watch::channel(0).0,
     });
 
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
@@ -653,6 +751,7 @@ fn main() {
             .route("/logout", post(logout))
             .route("/watch", put(put_watch))
             .route("/presence", get(presence))
+            .route("/typing", get(typing))
             .route("/statuses", get(list_statuses))
             .route("/media/{name}", get(media))
             .layer(middleware::from_fn_with_state(app.clone(), auth));

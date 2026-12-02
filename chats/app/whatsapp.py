@@ -4,6 +4,8 @@ WhatsApp und liefert die Status deiner Kontakte und wer gerade online ist. Hier 
 - Ring ums Profilbild (Chatliste und Kopf), solange jemand einen Status hat – grün = neu, grau = alles gesehen. Antippen zeigt ihn.
   „Gesehen“ merkt sich nur IDA Chats; WhatsApp und die Person erfahren davon nichts.
 - „online“ bzw. „zuletzt online …“ neben dem Namen.
+- „schreibt …“ / „nimmt Audio auf …“ in der Chatliste und als Tipp-Blase unten im offenen Chat (nur Einzelchats). Kommt per Long-Poll
+  (GET /typing?wait=…) ohne Verzögerung vom Dienst und als Ereignis „typing“ an die offenen Apps.
 - Anmeldung per QR-Code in den Einstellungen (Konten & Dienste → WhatsApp).
 
 Zuordnung: Beeper nennt WhatsApp-Kontakte „@whatsapp_lid-<LID>:beeper.local“ (oder „@whatsapp_<Nummer>:…“) und gibt die Telefonnummer mit.
@@ -31,6 +33,9 @@ MAP_S = 300.0          # so oft wird die Zuordnung Chat → WhatsApp-Kennung neu
 WA_ID = re.compile(r"^@whatsapp_(lid-)?(\d{5,20}):")
 MISS_S = 3600.0        # Status ohne passenden Chat: so lange nicht erneut bei Beeper suchen
 FIND_MAX = 5           # höchstens so viele Suchen pro Abgleich
+TYPING_ERR_S = 5.0    # Dienst hakt: so lange warten, bevor „schreibt …“ wieder abgefragt wird
+TYPING_OLD_S = 300.0  # Dienst kennt /typing noch nicht (altes Image): so lange nicht erneut fragen
+_typing: dict = {"seq": None, "items": {}, "ttl": 25, "last": {}}
 _state: dict = {"map": {}, "jids": [], "map_at": 0.0, "statuses": [], "presence": {}, "last_pres": None, "watch": "", "info": {}}
 # Chats außerhalb der neuesten 200, die erst über einen Status gefunden wurden ({Chat-ID: [Kennungen]}), und erfolglose Suchen
 _extra: dict[str, list[str]] = {}
@@ -235,6 +240,61 @@ def _presence_for(ids: list[str]) -> dict | None:
     return {"online": bool(best.get("online")), "last_seen": best.get("last_seen")}
 
 
+def _typing_for(ids: list[str]) -> dict | None:
+    """Neueste Meldung „schreibt“/„nimmt auf“ zu den Kennungen einer Person, solange sie nicht verfallen ist."""
+    cut = time.time() - float(_typing.get("ttl") or 25)
+    best = None
+    for i in ids:
+        t = _typing["items"].get(i)
+        if t and float(t.get("at") or 0) >= cut and (best is None or t["at"] > best["at"]):
+            best = t
+    return {"state": best["state"], "at": best["at"]} if best else None
+
+
+def _publish_typing() -> None:
+    """Wer gerade schreibt, als Ereignis „typing“ an die offenen Apps: {Chat-ID: {state, at} oder None (aufgehört)}."""
+    cur = {cid: t for cid, ids in _state["map"].items() if (t := _typing_for(ids))}
+    prev = _typing["last"]
+    _typing["last"] = cur
+    diff: dict = {cid: t for cid, t in cur.items() if prev.get(cid) != t}
+    diff.update({cid: None for cid in prev if cid not in cur})
+    if diff and bus.count():
+        bus.publish({"type": "typing", "ttl": _typing["ttl"], "items": diff})
+
+
+async def sync_typing(wait: bool = True) -> None:
+    """Einmal beim Dienst nachfragen; mit wait wartet der Dienst, bis sich etwas ändert (höchstens ~25 s)."""
+    seq = _typing["seq"]
+    q = f"?wait={seq}" if wait and seq is not None else ""
+    async with _client() as c:
+        r = await c.get(f"/typing{q}", timeout=40)
+        r.raise_for_status()
+        d = r.json()
+    _typing.update(seq=d.get("seq"), items=d.get("items") or {}, ttl=d.get("ttl") or 25)
+    _publish_typing()
+
+
+async def typing_loop() -> None:
+    """Nur solange eine App offen ist: „schreibt …“ live mitlesen (Long-Poll, kein WhatsApp-Verkehr)."""
+    while True:
+        pause = 1.0
+        try:
+            if enabled() and bus.count() and _state["map"]:
+                await sync_typing()
+                pause = 0.0
+            elif _typing["last"]:   # alle Apps zu: vergessen, damit beim Öffnen nichts Altes stehen bleibt
+                _typing.update(seq=None, items={}, last={})
+        except asyncio.CancelledError:
+            raise
+        except httpx.HTTPStatusError as e:
+            pause = TYPING_OLD_S if e.response.status_code == 404 else TYPING_ERR_S
+        except Exception as e:  # noqa: BLE001 – darf nie sterben
+            log.info("WhatsApp „schreibt“: %s", e)
+            pause = TYPING_ERR_S
+        if pause:
+            await asyncio.sleep(pause)
+
+
 def apply_list(items: list[dict]) -> list[dict]:
     """Ring („wa“: Anzahl, alles gesehen?) und Online-Status („online“/„last_seen“) an die Chats der Liste hängen."""
     if not enabled() or not _state["map"]:
@@ -283,7 +343,7 @@ async def chat_info(chat_id: str):
             _extra[chat_id] = ids
             _add(_state["map"], chat_id, ids)
     if not ids:
-        return {"items": [], "presence": None}
+        return {"items": [], "presence": None, "typing": None}
     try:
         async with _client() as c:
             r = await c.get("/presence")
@@ -295,7 +355,7 @@ async def chat_info(chat_id: str):
     seen = _seen_ids()
     items = [{"id": s["id"], "at": s["at"], "kind": s["kind"], "text": s.get("text") or "", "name": s.get("name") or "",
               "url": _media_url(s["file"]) if s.get("file") else "", "seen": s["id"] in seen} for s in _statuses_for(ids)]
-    return {"items": items, "presence": _presence_for(ids)}
+    return {"items": items, "presence": _presence_for(ids), "typing": _typing_for(ids)}
 
 
 @router.get("/whatsapp/chats")

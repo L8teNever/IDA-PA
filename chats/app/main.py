@@ -49,12 +49,15 @@ async def lifespan(app: FastAPI):
     stats_task = asyncio.create_task(stats.startup_loop()) if get_settings().archive_poll_s > 0 else None
     ig_task = asyncio.create_task(igstories.loop()) if get_settings().igstories_url else None   # Instagram-Storys im Chat
     wa_task = asyncio.create_task(whatsapp.loop()) if get_settings().whatsapp_url else None   # WhatsApp-Status und „online“
+    wa_typing = asyncio.create_task(whatsapp.typing_loop()) if get_settings().whatsapp_url else None   # „schreibt …“ live
     compact_task = asyncio.create_task(compact.loop())   # gleiche Dateien nur einmal, nachts die Datenbank verkleinern
     log.info("Chats bereit")
     yield
     compact_task.cancel()
     if wa_task:
         wa_task.cancel()
+    if wa_typing:
+        wa_typing.cancel()
     task.cancel()
     ida_task.cancel()
     untis_task.cancel()

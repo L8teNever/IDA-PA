@@ -129,6 +129,7 @@ function back() {
 }
 const WA_CHATS = new Map();   // Liste „Status“ (waChats weiter unten) – früh, weil drawList sie braucht
 const WA_PRES = new Map();    // Live-Online-Status (nur im Speicher, nie aus localStorage) – früh, weil drawList ihn liest
+const WA_TYPE = new Map();    // WhatsApp „schreibt …“ / „nimmt Audio auf …“: Chat → { state: "typing" | "audio", until } (nur im Speicher)
 S.f = readFilter();   // per Link oder Neuladen mit Filter geöffnet
 window.addEventListener("popstate", () => {
   if ($("#attpanel") && !readAtt()) closeAtt(true);           // Zurück-Taste schließt das Plus-Menü
@@ -1781,7 +1782,7 @@ function drawList() {
   }
   const row = (c, pin) => `<div class="row ${left(c) ? "unread" : ""} ${c.id === S.id ? "sel" : ""}" data-id="${esc(c.id)}">
       ${igRing(c, pickAv(c))}<div class="rmain"><div class="rtop"><span class="rtn"><span class="rtitle">${esc(clean(c.title))}</span>${waTag(waPres(c))}</span><span class="rtime">${when(c.at)}</span></div>
-      <div class="rsub"><span class="last">${lastLine(c)}</span>${schedPending(c.id) ? '<span class="ms sch" title="Geplante Nachricht">schedule_send</span>' : ""}${isMuted(c.id) ? '<span class="ms mute">notifications_off</span>' : ""}${pin ? '<span class="ms pin">push_pin</span>' : ""}${left(c) ? `<span class="cnt">${c.unread}</span>` : c.snaps && !(c.id in seen && (c.at || "") <= seen[c.id]) ? `<span class="snapchip" title="Neue Snaps (ohne Meldung)"><span class="ms">photo_camera</span>${c.snaps > 1 ? c.snaps : ""}</span>` : ""}</div></div></div>`;
+      <div class="rsub"><span class="last${waTyping(c) ? " watype" : ""}">${waTyping(c) ? waTypeLine(waTyping(c)) : lastLine(c)}</span>${schedPending(c.id) ? '<span class="ms sch" title="Geplante Nachricht">schedule_send</span>' : ""}${isMuted(c.id) ? '<span class="ms mute">notifications_off</span>' : ""}${pin ? '<span class="ms pin">push_pin</span>' : ""}${left(c) ? `<span class="cnt">${c.unread}</span>` : c.snaps && !(c.id in seen && (c.at || "") <= seen[c.id]) ? `<span class="snapchip" title="Neue Snaps (ohne Meldung)"><span class="ms">photo_camera</span>${c.snaps > 1 ? c.snaps : ""}</span>` : ""}</div></div></div>`;
   // Angepinnte Chats: große runde Bilder nebeneinander ganz oben (wie in Beeper), darunter die übrige Liste
   const tile = (c) => `<button type="button" class="ptile ${left(c) ? "unread" : ""} ${c.id === S.id ? "sel" : ""}" data-id="${esc(c.id)}">
       <span class="pav">${igRing(c, pickAv(c))}${left(c) ? `<span class="cnt">${c.unread}</span>` : ""}</span>
@@ -2853,6 +2854,7 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
   }
   html += schedHtml();   // Später senden: Geplantes steht als gestrichelte Blase ganz unten
   box.innerHTML = html;
+  waTypeBubble();   // WhatsApp „schreibt …“ bleibt nach dem Neuzeichnen ganz unten stehen
   pvReapply();   // Privat-Modus: aufgedeckte Nachrichten bleiben nach dem Neuzeichnen aufgedeckt
   // Chat geht auf: die Nachrichten tauchen von unten nach oben nacheinander auf. Kommt währenddessen Frisches und der Verlauf wird
   // neu gezeichnet, läuft der Auftritt an derselben Stelle weiter (negative Verzögerung) statt neu zu starten oder zu springen.
@@ -2861,7 +2863,7 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
   for (const m of fresh) document.getElementById(`m-${m.id}`)?.classList.add("in");
   if (cascade && cascade.id === S.id && performance.now() - cascade.t0 < CAS_N * CAS_STEP + 300) {
     const gone = performance.now() - cascade.t0;
-    [...box.querySelectorAll(".bw, .sysrow, .day, .unsep, .seenrow")].slice(-CAS_N).reverse().forEach((el, i) => { if (!el.classList.contains("in")) { el.style.animationDelay = `${Math.round(i * CAS_STEP - gone)}ms`; el.classList.add("cin"); } });
+    [...box.querySelectorAll(".bw:not(.watyping), .sysrow, .day, .unsep, .seenrow")].slice(-CAS_N).reverse().forEach((el, i) => { if (!el.classList.contains("in")) { el.style.animationDelay = `${Math.round(i * CAS_STEP - gone)}ms`; el.classList.add("cin"); } });
   } else cascade = null;
   if (cascade) { const c0 = cascade; setTimeout(() => { if (cascade === c0) { cascade = null; const o = $("#older"); if (o && olderObs) { olderObs.unobserve(o); olderObs.observe(o); } } }, CAS_N * CAS_STEP + 320); }
   $("#conv").dataset.net = cur()?.merged ? "" : netKey(cur()?.network);   // eigene Nachrichten in Netzwerkfarbe, eingehende mit Akzenten in Netzwerkfarbe
@@ -3484,6 +3486,8 @@ function waDot(p) {
   return `<i class="wadot${p.online ? " on" : ""}" title="${esc(t)}" aria-label="${esc(t)}"></i>`;
 }
 function waSub(c) {
+  const ty = waTyping(c);
+  if (ty) return `<small class="wasub watype" id="wasub">${ty.state === "audio" ? "nimmt Audio auf …" : "schreibt …"}</small>`;
   const p = waPres(c); if (!p || p.online || !p.last_seen) return "";   // online: nur der Name, der grüne Punkt sagt es schon
   // kurz, damit es in die Pille passt: „zuletzt heute 13:50“; der lange Text steht im Tooltip
   return `<small class="wasub" id="wasub" title="${esc(`zuletzt online ${waWhen(p.last_seen)}`)}">zuletzt ${esc(waWhen(p.last_seen, true))}</small>`;
@@ -3497,10 +3501,64 @@ function waPresDraw() {
   const sub = waSub(c), os = box.querySelector("#wasub");
   if (os) { if (sub) { if (os.outerHTML !== sub) os.outerHTML = sub; } else os.remove(); } else if (sub) box.querySelector(".t .tn")?.insertAdjacentHTML("afterend", sub);
 }
+// „schreibt …“ / „nimmt Audio auf …“ (live vom WhatsApp-Dienst, nur Einzelchats). Verfällt von selbst nach ttl Sekunden,
+// falls WhatsApp das „aufgehört“ verschluckt. Zusammengeführte Chats tragen es unter Gruppen-ID und Teil-Chat.
+function waTyping(c) {
+  if (!c) return null;
+  const now = Date.now();
+  for (const id of [c.id, ...(c.merged || []).map((m) => m.id)]) { const t = WA_TYPE.get(id); if (t && t.until > now) return t; }
+  return null;
+}
+const waTypeLine = (t) => t.state === "audio" ? '<span class="ms">mic</span>nimmt Audio auf …' : "schreibt …";
+let waTypeT = 0;
+function waTypeSet(id, t, ttl = 25) {
+  const g = grpOf(id) || MERGES.find((x) => x.id === id);
+  const ids = [id, ...(g ? [g.id] : [])];
+  // Zeitpunkt vom Dienst (Unix-Sekunden); eine falsch gehende Uhr am Handy darf es nicht sofort verfallen lassen → höchstens ttl ab jetzt
+  const val = t?.state ? { state: t.state, until: Date.now() + Math.max(3, Math.min(ttl, ttl - (Date.now() / 1000 - (t.at || 0)))) * 1000 } : null;
+  for (const x of ids) { if (val) WA_TYPE.set(x, val); else WA_TYPE.delete(x); }
+}
+function waApplyTyping(items, ttl) {
+  if (!items) return;
+  for (const [id, t] of Object.entries(items)) waTypeSet(id, t, ttl || 25);
+  waTypeDraw();
+}
+// Liste, Kopf und Tipp-Blase nachziehen, ohne neu zu zeichnen; plant das Ausblenden beim Verfallen
+function waTypeDraw() {
+  const now = Date.now();
+  for (const [k, t] of WA_TYPE) if (t.until <= now) WA_TYPE.delete(k);
+  for (const el of document.querySelectorAll("#list .row[data-id]")) {
+    const c = rowChat(el.dataset.id), last = el.querySelector(".rsub .last"); if (!c || !last) continue;
+    const ty = waTyping(c), html = ty ? waTypeLine(ty) : null;
+    if (html) { if (!last.classList.contains("watype") || last.innerHTML !== html) { last.classList.add("watype"); last.innerHTML = html; } }
+    else if (last.classList.contains("watype")) { last.classList.remove("watype"); last.innerHTML = lastLine(c); }
+  }
+  if (S.id && $(".chead")) waPresDraw();
+  waTypeBubble();
+  clearTimeout(waTypeT);
+  const next = Math.min(...[...WA_TYPE.values()].map((t) => t.until));
+  if (Number.isFinite(next)) waTypeT = setTimeout(waTypeDraw, Math.max(250, next - Date.now() + 50));
+}
+// Unten im offenen Chat: Blase mit springenden Punkten (schreibt) bzw. Mikrofon (nimmt Audio auf), wie in WhatsApp
+let waTypeShown = "";   // Chat, in dem die Blase schon steht: nach dem Neuzeichnen nicht noch mal reinspringen lassen
+function waTypeBubble() {
+  const box = $("#msgs"); if (!box) return;
+  const ty = S.id ? waTyping(cur()) : null, old = box.querySelector("#m-watyping");
+  const want = ty ? (ty.state === "audio" ? "audio" : "typing") : "";
+  if (old && old.dataset.state === want) { if (old !== box.lastElementChild) box.append(old); return; }
+  const stick = atBottom;
+  if (!want) { old?.remove(); waTypeShown = ""; return; }
+  const again = waTypeShown === S.id; waTypeShown = S.id;
+  const inner = want === "audio" ? '<span class="ms wamic">mic</span><span class="dots"><i></i><i></i><i></i></span>' : '<span class="dots"><i></i><i></i><i></i></span>';
+  const html = `<div class="bw watyping${old || again ? "" : " in"}" id="m-watyping" data-id="watyping" data-state="${want}"><div class="bcol"><div class="b typing" role="status" aria-label="${want === "audio" ? "nimmt Audio auf" : "schreibt"}">${inner}</div></div></div>`;
+  if (old) old.outerHTML = html; else box.insertAdjacentHTML("beforeend", html);
+  if (stick) { box.scrollTop = box.scrollHeight; requestAnimationFrame(pinEnd); }
+}
 async function waLoad(id) {
   const d = await api(`/chats/${encodeURIComponent(id)}/whatsapp`);
   WA_INFO.set(id, d);
   if (d.presence) waApplyPres({ [id]: d.presence });
+  if ("typing" in d) waApplyTyping({ [id]: d.typing });
   if (id === S.id) { waPresDraw(); waHeadRing(); }
   return d;
 }
@@ -5387,6 +5445,7 @@ function live(on) {
     if (d.type === "org") { loadOrg(); return; }
     if (d.type === "ui") { uiLoad(); return; }   // Privat-Modus / Hintergrund auf anderem Gerät geändert
     if (d.type === "presence" && d.items) { waApplyPres(d.items); return; }   // WhatsApp „online“/offline live nachziehen
+    if (d.type === "typing" && d.items) { waApplyTyping(d.items, d.ttl); return; }   // WhatsApp „schreibt …“ / „nimmt Audio auf …“
     if (d.type === "sched") { loadSched(); setTimeout(() => { if (S.id) loadMsgs({ quiet: true }); }, 500); return; }   // Geplantes wurde gesendet/geändert
     const gid = d.id && (grpOf(d.id)?.id || d.id);
     if (d.type === "stt") { if (S.id && gid === S.id) loadMsgs({ quiet: true }); return; }   // eine Sprachnachricht wurde umgewandelt: Text laden

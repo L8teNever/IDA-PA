@@ -14,6 +14,7 @@ Alles hier läuft in einem eigenen Thread (instagrapi ist blockierend) – nie i
 import json
 import logging
 import random
+import re
 import threading
 import time
 from datetime import datetime
@@ -121,7 +122,7 @@ class Engine:
         self.cl = None
         self.halted = True
         self.next_poll = time.time() + 365 * 86400   # nicht inf: /status liefert JSON
-        self.status, self.error = "abgemeldet", msg[:300]
+        self.status, self.error = "abgemeldet", msg[:600]
         log.warning("Instagram abgemeldet, keine Anfragen bis zum Anmelden von Hand: %s", msg)
 
     def apply_proxy(self) -> None:
@@ -250,12 +251,53 @@ class Engine:
         return True
 
     @staticmethod
-    def _final_login_error(e: Exception) -> str:
+    def _caa_reason(e: Exception) -> str:
+        """Was Instagram beim (neuen) Bloks-/CAA-Login wirklich sagt. instagrapi fällt danach auf den alten Login zurück, der nur
+        „needs_upgrade“ meldet; die erste Antwort hängt als caa_initial_outcome am Fehler. Nur kurze, lesbare Sätze und CAA-Marker
+        – keine Tokens, Nonces oder Base64 (landet im Log und in IDA Chats)."""
+        texts: list[str] = []
+        markers: list[str] = []
+
+        def walk(v) -> None:
+            if isinstance(v, str):
+                for m in re.findall(r"CAA_[A-Z_]+:[A-Za-z0-9_.\-]+", v):
+                    if m not in markers:
+                        markers.append(m)
+                for q in re.findall(r'"((?:[^"\\]|\\.){6,240})"', v) or [v]:
+                    q = q.replace('\\"', '"').replace("\\n", " ").strip()
+                    if (len(q) <= 240 and " " in q and re.search(r"[A-Za-zÄÖÜäöü]{3,}\s+[A-Za-zÄÖÜäöü]{2,}", q)
+                            and not re.search(r"[A-Za-z0-9+/_=\-]{28,}", q) and not re.search(r"[{}()\[\];<>]|\bbk\.|https?:", q)
+                            and q not in texts):
+                        texts.append(q)
+            elif isinstance(v, dict):
+                for k, c in v.items():
+                    if k not in ("password", "enc_password", "authorization", "headers"):
+                        walk(c)
+            elif isinstance(v, (list, tuple)):
+                for c in v:
+                    walk(c)
+
+        outcome = getattr(e, "caa_initial_outcome", None)
+        if isinstance(outcome, dict):
+            walk(outcome.get("result"))
+            if outcome.get("reason") and outcome["reason"] != "CAA login did not return a session":
+                walk(str(outcome["reason"]) + " ")
+        walk(getattr(e, "caa_actions", None) or [])
+        parts = texts[:3] + [m for m in markers if not m.startswith("CAA_LOGIN_FALLBACK")][:2]
+        return " · ".join(parts)[:300]
+
+    @classmethod
+    def _final_login_error(cls, e: Exception) -> str:
         """Fehler, bei denen ein neuer Versuch mit denselben Zugangsdaten nichts bringt (und das Konto nur verdächtig macht)."""
         from instagrapi import exceptions as ex
-        if isinstance(e, getattr(ex, "ClientNeedsUpgradeError", ())):
-            return ("Instagram lehnt den Passwort-Login ab („App veraltet“) – oft eigentlich falsches Passwort oder "
-                    "Kontobestätigung nötig. Ausweg: in IDA Chats unter Einstellungen → Instagram mit dem Cookie „sessionid“ aus dem Browser anmelden.")
+        reason = cls._caa_reason(e)
+        if reason:
+            log.warning("Instagram-Login abgelehnt, Antwort von Instagram: %s", reason)
+        if isinstance(e, getattr(ex, "ClientNeedsUpgradeError", ())) or getattr(e, "caa_initial_outcome", None) is not None:
+            return ((f"Instagram sagt: „{reason}“. " if reason else "Instagram lehnt den Passwort-Login ab. ")
+                    + "Meist hilft: in der Instagram-App am Handy „Das war ich“ bestätigen (Benachrichtigung oder Einstellungen → "
+                    "Sicherheit → Login-Aktivität), Passwort prüfen und mit dem Benutzernamen statt der E-Mail anmelden. "
+                    "Danach einmal neu anmelden – die Sitzung wird gemerkt und hält Monate.")[:600]
         if isinstance(e, (ex.BadPassword, ex.BadCredentials)):
             return "Instagram: Benutzername oder Passwort falsch – in der .env korrigieren oder mit dem Cookie „sessionid“ anmelden."
         if isinstance(e, AssertionError) and "sessionid" in str(e).lower():

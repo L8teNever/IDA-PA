@@ -187,7 +187,7 @@ def test_manual_login_password_and_final_errors(monkeypatch, tmp_path):
     _env(monkeypatch)
     e = eng.Engine()
     assert e._login(manual=True) and "login" in calls and "dump_settings" in calls
-    assert "sessionid" in eng.Engine._final_login_error(ClientNeedsUpgradeError("veraltet"))
+    assert "Das war ich" in eng.Engine._final_login_error(ClientNeedsUpgradeError("veraltet"))
     assert "Passwort falsch" in eng.Engine._final_login_error(BadPassword("nein"))
     assert eng.Engine._final_login_error(RuntimeError("Netz weg")) == ""
 
@@ -347,3 +347,21 @@ def test_like_sends_story_like_without_lookup(monkeypatch):
     assert e.like("401", "77", True) == {"ok": True, "liked": True}
     assert e.like("401", "77", False)["liked"] is False
     assert calls == [("seen", ["401_77"]), ("story_interactions/send_story_like", "401_77"), ("story_interactions/unsend_story_like", "401_77")]
+
+
+def test_caa_reason_shows_instagram_text_without_tokens():
+    """Der echte Grund aus der ersten CAA-Antwort landet in der Meldung – ohne Tokens/Base64 und ohne Bloks-Code."""
+    err = RuntimeError("needs_upgrade")
+    err.caa_initial_outcome = {"logged_in": False, "reason": "CAA login did not return a session", "result": {
+        "layout": {"bloks_payload": {"tree": '(bk.action.core.TakeLast, (bk.action.dialog.Open, "Check your notifications on '
+                                            'another device", "Approve this login from a device you have used before."), '
+                                            '"CAA_LOGIN_FALLBACK:legacy", "CAA_REDIRECT:checkpoint", '
+                                            '"AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/=")'}},
+        "password": "#PWD_INSTAGRAM:4:123:geheim mit leerzeichen"}}
+    r = eng.Engine._caa_reason(err)
+    assert "Check your notifications on another device" in r and "Approve this login" in r
+    assert "CAA_REDIRECT:checkpoint" in r and "CAA_LOGIN_FALLBACK" not in r
+    assert "AbCdEf" not in r and "geheim" not in r and "bk.action" not in r
+    msg = eng.Engine._final_login_error(err)
+    assert msg.startswith("Instagram sagt: „Check your notifications") and "Das war ich" in msg
+    assert eng.Engine._caa_reason(RuntimeError("x")) == ""

@@ -1138,6 +1138,12 @@ body.setts .ldock { display: none; }
 .b.typing .dots i:nth-child(3) { animation-delay: .3s; }
 @keyframes tdot { 0%, 60%, 100% { transform: translateY(0); opacity: .4; } 30% { transform: translateY(-4px); opacity: .9; } }
 @media (prefers-reduced-motion: reduce) { .b.typing .dots i { animation: none; } }
+/* WhatsApp „schreibt …“ / „nimmt Audio auf …“: dieselbe Blase unten im Chat, beim Aufnehmen mit pulsierendem Mikrofon */
+.bw.watyping .b.typing { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.bw.watyping .wamic { font-size: 18px; color: #1fa855; animation: blink 1.2s infinite ease-in-out; }
+.rsub .last.watype, .chead .cinfo .t small.wasub.watype { color: #1fa855; font-weight: 500; font-style: normal; }
+.rsub .last.watype .ms { font-size: 15px; vertical-align: -3px; margin-right: 2px; }
+@media (prefers-reduced-motion: reduce) { .bw.watyping .wamic { animation: none; } }
 
 /* WebUntis-Anmeldung: Schulsuche mit Treffern im Blatt */
 .igsheet .igsid { display: flex; flex-direction: column; gap: 10px; }
@@ -1610,7 +1616,7 @@ button.callcard:active { background: color-mix(in srgb, currentColor 10%, transp
 /* ---------------- Privat-Modus (app.js: pvApply/pvScope) ----------------
    Unscharf ist nur, was in einem .pvc steckt (Zeile/Kachel eines privaten Chats bzw. #conv beim offenen privaten Chat).
    Aufgedeckt = .peek an der Blase (.bw, dazu Zitat und Name davor) bzw. an der Zeile. Eingabefeld und Entwürfe (.drft) bleiben lesbar. */
-body.privacy .pvc :is(.tx, .was, .poll, .vtext, .lp, .file, .rq-b, :where(.last:not(:has(.drft)))),
+body.privacy .pvc :is(.tx, .was, .poll, .vtext, .lp, .file, .rq-b, :where(.last:not(:has(.drft)):not(.watype))),
 body.pv-media .pvc :is(.pic, .vid, .mwrap, .stack, .pl),
 body.pv-names .pvc :is(.av, .gname, .rtitle, .pname) {
   filter: blur(7px); user-select: none; -webkit-user-select: none; transition: filter .15s ease-out;
