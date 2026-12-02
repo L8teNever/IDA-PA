@@ -1,0 +1,569 @@
+//! IDA WhatsApp – hängt sich wie WhatsApp Web als verknüpftes Gerät an dein WhatsApp (whatsapp-rust) und liefert IDA Chats
+//! die Status deiner Kontakte (Ring ums Profilbild) und ihren Online-Status („online“ / „zuletzt online“). Siehe docs/WHATSAPP.md
+//!
+//! - Anmeldung einmal per QR-Code (IDA Chats → Einstellungen → WhatsApp). Die Sitzung liegt in /data/whatsapp.db (Volume
+//!   whatsapp-data) und übersteht Updates und Neustarts – neu scannen nur nach „Abmelden“ oder wenn du das Gerät am Handy entfernst.
+//! - Liest nur mit: sendet keine Nachrichten und kein „Gesehen“ für Status. Gilt dauerhaft als „online“ (so schickt WhatsApp
+//!   überhaupt den Online-Status anderer); Benachrichtigungen kommen weiter über Beeper.
+//! - Nur intern im Stack (kein Port nach außen), jeder Aufruf außer /health braucht `Authorization: Bearer $WA_TOKEN`.
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::extract::{Path as UrlPath, Request, State};
+use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::Json;
+use log::{info, warn};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::sync::Notify;
+use whatsapp_rust::download::DownloadLimits;
+use whatsapp_rust::prelude::*;
+
+const STATUS_TTL_S: i64 = 24 * 3600;
+const MEDIA_MAX: usize = 64 * 1024 * 1024;
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct StatusItem {
+    id: String,
+    /// Absender (Benutzerteil), dazu die andere Kennung (LID ↔ Telefonnummer), soweit bekannt
+    ids: Vec<String>,
+    name: String,
+    at: i64,
+    /// text | image | video
+    kind: String,
+    #[serde(default)]
+    text: String,
+    /// Dateiname unter /data/media, leer bei Text
+    #[serde(default)]
+    file: String,
+}
+
+#[derive(Clone, Serialize)]
+struct PresenceInfo {
+    online: bool,
+    /// Unix-Sekunden, wenn die Person es zeigt
+    last_seen: Option<i64>,
+    /// wann wir das erfahren haben
+    at: i64,
+}
+
+#[derive(Default)]
+struct Inner {
+    /// start | qr | verbinde | verbunden | getrennt | abgemeldet | qr_abgelaufen
+    state: String,
+    qr: Option<(String, i64)>,
+    me: String,
+    since: i64,
+    error: String,
+    statuses: Vec<StatusItem>,
+    presence: HashMap<String, PresenceInfo>,
+    /// gewünschte Abos (JIDs wie "1886…@lid" oder "4917…@s.whatsapp.net")
+    watch: HashSet<String>,
+    subscribed: HashSet<String>,
+    client: Option<Arc<Client>>,
+    logged_out: bool,
+}
+
+struct App {
+    inner: Mutex<Inner>,
+    data: PathBuf,
+    token: String,
+    restart: Notify,
+}
+
+type Shared = Arc<App>;
+
+impl App {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    fn set_state(&self, s: &str) {
+        let mut g = self.lock();
+        if g.state != s {
+            info!("Zustand: {s}");
+            g.state = s.to_string();
+            g.since = now();
+        }
+        if s != "qr" {
+            g.qr = None;
+        }
+    }
+    fn status_file(&self) -> PathBuf {
+        self.data.join("status.json")
+    }
+    fn save_statuses(&self) {
+        let list = self.lock().statuses.clone();
+        if let Ok(b) = serde_json::to_vec(&list) {
+            let tmp = self.data.join("status.json.tmp");
+            if std::fs::write(&tmp, b).is_ok() {
+                let _ = std::fs::rename(tmp, self.status_file());
+            }
+        }
+    }
+    /// abgelaufene Status (älter als 24 h) samt Datei entfernen
+    fn prune(&self) {
+        let cut = now() - STATUS_TTL_S;
+        let gone: Vec<StatusItem> = {
+            let mut g = self.lock();
+            let (keep, gone): (Vec<_>, Vec<_>) = g.statuses.drain(..).partition(|s| s.at >= cut);
+            g.statuses = keep;
+            gone
+        };
+        if gone.is_empty() {
+            return;
+        }
+        for s in &gone {
+            if !s.file.is_empty() {
+                let _ = std::fs::remove_file(self.data.join("media").join(&s.file));
+            }
+        }
+        self.save_statuses();
+    }
+    fn remove_status(&self, id: &str) {
+        let file = {
+            let mut g = self.lock();
+            let pos = g.statuses.iter().position(|s| s.id == id);
+            pos.map(|p| g.statuses.remove(p).file)
+        };
+        if let Some(f) = file {
+            if !f.is_empty() {
+                let _ = std::fs::remove_file(self.data.join("media").join(f));
+            }
+            self.save_statuses();
+        }
+    }
+}
+
+// ---------------- WhatsApp ----------------
+
+async fn alt_ids(client: &Client, jid: &Jid) -> Vec<String> {
+    let mut ids = vec![jid.user.to_string()];
+    if let Ok(Some(e)) = client.get_lid_pn_entry(jid).await {
+        for u in [e.lid.to_string(), e.phone_number.to_string()] {
+            if !u.is_empty() && !ids.contains(&u) {
+                ids.push(u);
+            }
+        }
+    }
+    ids
+}
+
+async fn on_status(app: Shared, client: Arc<Client>, m: &InboundMessage) {
+    let src = &m.info.source;
+    if src.is_from_me {
+        return;
+    }
+    let base = m.message.get_base_message();
+    // Gelöscht: Status-Widerruf
+    if let Some(p) = base.protocol_message.as_option() {
+        if let Some(id) = p.key.as_option().and_then(|k| k.id.clone()) {
+            info!("Status zurückgezogen");
+            app.remove_status(&id);
+        }
+        return;
+    }
+    let id = m.info.id.to_string();
+    if app.lock().statuses.iter().any(|s| s.id == id) {
+        return;
+    }
+    let mut ids = alt_ids(&client, &src.sender).await;
+    if let Some(alt) = &src.sender_alt {
+        let u = alt.user.to_string();
+        if !ids.contains(&u) {
+            ids.push(u);
+        }
+    }
+    let at = m.info.timestamp.as_secs();
+    let (kind, ext, media): (&str, &str, Option<&dyn whatsapp_rust::wacore::download::Downloadable>) =
+        if let Some(img) = base.image_message.as_option() {
+            ("image", "jpg", Some(img))
+        } else if let Some(vid) = base.video_message.as_option() {
+            ("video", "mp4", Some(vid))
+        } else if m.message.text_content().is_some() {
+            ("text", "", None)
+        } else {
+            return; // Musik, Umfragen u. Ä. lassen wir weg
+        };
+    let text = m.message.get_caption().or_else(|| m.message.text_content()).unwrap_or("").to_string();
+    let mut file = String::new();
+    if let Some(d) = media {
+        match client.download(d, DownloadLimits::new(MEDIA_MAX as u64, MEDIA_MAX as u64)).await {
+            Ok(bytes) => {
+                let name: String = id.chars().filter(|c| c.is_ascii_alphanumeric()).take(64).collect();
+                let name = format!("{name}.{ext}");
+                let path = app.data.join("media").join(&name);
+                if let Err(e) = tokio::fs::write(&path, bytes).await {
+                    warn!("Status-Datei speichern: {e}");
+                    return;
+                }
+                file = name;
+            }
+            Err(e) => {
+                warn!("Status-Download: {e}");
+                return;
+            }
+        }
+    }
+    let item = StatusItem { id, ids, name: m.info.push_name.to_string(), at, kind: kind.into(), text, file };
+    info!("neuer Status ({kind})");
+    app.lock().statuses.push(item);
+    app.save_statuses();
+}
+
+async fn subscribe_missing(app: &Shared) {
+    let (client, todo) = {
+        let g = app.lock();
+        let Some(c) = g.client.clone() else { return };
+        if g.state != "verbunden" {
+            return;
+        }
+        (c, g.watch.difference(&g.subscribed).cloned().collect::<Vec<_>>())
+    };
+    for j in todo {
+        let Ok(jid) = j.parse::<Jid>() else {
+            app.lock().watch.remove(&j);
+            continue;
+        };
+        match client.presence().subscribe(jid).await {
+            Ok(()) => {
+                app.lock().subscribed.insert(j);
+            }
+            Err(e) => {
+                warn!("Online-Status abonnieren: {e}");
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await; // nicht alle auf einmal
+    }
+}
+
+async fn on_event(app: Shared, event: Arc<Event>, client: Arc<Client>) {
+    match &*event {
+        Event::PairingQrCode(qr) => {
+            let mut g = app.lock();
+            g.state = "qr".into();
+            g.qr = Some((qr.code.clone(), now() + qr.timeout.as_secs() as i64));
+        }
+        Event::PairingQrCodesExhausted(_) => app.set_state("qr_abgelaufen"),
+        Event::PairSuccess(_) => app.set_state("verbinde"),
+        Event::Connected(_) => {
+            app.set_state("verbunden");
+            {
+                let mut g = app.lock();
+                g.me = client.pn().map(|j| j.user.to_string()).unwrap_or_default();
+                g.subscribed.clear(); // nach jedem Verbinden neu abonnieren
+                g.error.clear();
+            }
+            // dauerhaft „online“: nur dann schickt WhatsApp den Online-Status der anderen
+            if let Err(e) = client.presence().set_available().await {
+                warn!("online setzen: {e}");
+            }
+            subscribe_missing(&app).await;
+        }
+        Event::Disconnected(_) => {
+            if app.lock().state == "verbunden" {
+                app.set_state("getrennt");
+            }
+        }
+        Event::LoggedOut(_) => {
+            warn!("Von WhatsApp abgemeldet (Gerät am Handy entfernt?)");
+            app.lock().logged_out = true;
+            app.set_state("abgemeldet");
+            app.restart.notify_one();
+        }
+        Event::TemporaryBan(b) => {
+            app.lock().error = format!("vorübergehend gesperrt: {b:?}");
+        }
+        Event::Presence(p) => {
+            let online = matches!(p.status, whatsapp_rust::wacore::types::presence::PresenceStatus::Available);
+            let last_seen = p.last_seen.map(|t| t.as_secs());
+            let info = PresenceInfo { online, last_seen, at: now() };
+            let ids = alt_ids(&client, &p.from).await;
+            let mut g = app.lock();
+            for u in ids {
+                let keep_seen = g.presence.get(&u).and_then(|o| o.last_seen);
+                let mut i = info.clone();
+                if i.last_seen.is_none() && !online {
+                    i.last_seen = keep_seen.or(Some(now()));
+                }
+                g.presence.insert(u, i);
+            }
+        }
+        Event::Messages(_) => {
+            for m in event.messages() {
+                if m.info.source.chat.to_string() == "status@broadcast" {
+                    on_status(app.clone(), client.clone(), m).await;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn db_path(data: &Path) -> PathBuf {
+    data.join("whatsapp.db")
+}
+
+fn wipe_session(data: &Path) {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", db_path(data).display()));
+    }
+}
+
+/// Läuft für immer: Sitzung aus whatsapp.db öffnen (oder QR anbieten), verbunden halten, nach Abmelden neu anfangen.
+async fn wa_loop(app: Shared) {
+    loop {
+        if app.lock().logged_out {
+            wipe_session(&app.data);
+            let mut g = app.lock();
+            g.logged_out = false;
+            g.subscribed.clear();
+        }
+        app.set_state("start");
+        let store = match SqliteStore::open(&db_path(&app.data).to_string_lossy()).await {
+            Ok(s) => s,
+            Err(e) => {
+                app.lock().error = format!("Datenbank: {e}");
+                warn!("Datenbank öffnen: {e}");
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                continue;
+            }
+        };
+        let a = app.clone();
+        let bot = Bot::builder().with_backend(store).on_event(move |ev, client| {
+            let a = a.clone();
+            async move { on_event(a, ev, client).await }
+        });
+        let bot = match bot.build().await {
+            Ok(b) => b,
+            Err(e) => {
+                app.lock().error = format!("Start: {e}");
+                warn!("Bot bauen: {e}");
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                continue;
+            }
+        };
+        app.lock().client = Some(bot.client());
+        let mut handle = bot.spawn();
+        let restart = tokio::select! {
+            r = &mut handle => { warn!("WhatsApp-Verbindung beendet: {r:?}"); false }
+            _ = app.restart.notified() => true,
+        };
+        if restart {
+            let _ = handle.shutdown().await;
+        }
+        app.lock().client = None;
+        if !restart && !app.lock().logged_out {
+            app.set_state("getrennt");
+            tokio::time::sleep(Duration::from_secs(15)).await;
+        }
+    }
+}
+
+// ---------------- HTTP ----------------
+
+async fn auth(State(app): State<Shared>, req: Request, next: Next) -> Response {
+    if app.token.is_empty() {
+        return next.run(req).await;
+    }
+    let ok = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .is_some_and(|t| t.as_bytes() == app.token.as_bytes());
+    if ok { next.run(req).await } else { StatusCode::UNAUTHORIZED.into_response() }
+}
+
+async fn status(State(app): State<Shared>) -> impl IntoResponse {
+    let g = app.lock();
+    let qr = g.qr.as_ref().filter(|(_, exp)| *exp > now());
+    Json(json!({
+        "state": g.state, "since": g.since, "me": g.me, "error": g.error,
+        "qr": qr.map(|q| q.0.clone()), "qr_expires": qr.map(|q| q.1),
+        "statuses": g.statuses.len(), "watching": g.watch.len(), "subscribed": g.subscribed.len(),
+    }))
+}
+
+/// QR-Code als SVG (für die Anmeldung in IDA Chats → Einstellungen → WhatsApp); 404, wenn gerade keiner gilt
+async fn qr_svg(State(app): State<Shared>) -> Response {
+    let code = app.lock().qr.clone().filter(|(_, exp)| *exp > now()).map(|q| q.0);
+    let Some(code) = code else { return StatusCode::NOT_FOUND.into_response() };
+    match qrcode::QrCode::new(code.as_bytes()) {
+        Ok(q) => {
+            let svg = q
+                .render::<qrcode::render::svg::Color>()
+                .min_dimensions(264, 264)
+                .quiet_zone(true)
+                .dark_color(qrcode::render::svg::Color("#000000"))
+                .light_color(qrcode::render::svg::Color("#ffffff"))
+                .build();
+            ([(header::CONTENT_TYPE, "image/svg+xml"), (header::CACHE_CONTROL, "no-store")], svg).into_response()
+        }
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// Neu koppeln: Sitzung verwerfen (falls noch eine da ist) und frischen QR-Code anbieten
+async fn login(State(app): State<Shared>) -> impl IntoResponse {
+    let st = app.lock().state.clone();
+    if st == "verbunden" {
+        return (StatusCode::CONFLICT, Json(json!({"error": "schon angemeldet"})));
+    }
+    app.restart.notify_one();
+    (StatusCode::OK, Json(json!({"ok": true})))
+}
+
+async fn logout(State(app): State<Shared>) -> impl IntoResponse {
+    let client = app.lock().client.clone();
+    if let Some(c) = client {
+        let _ = c.logout().await; // entfernt das Gerät auch am Handy
+    }
+    app.lock().logged_out = true;
+    app.restart.notify_one();
+    Json(json!({"ok": true}))
+}
+
+#[derive(Deserialize)]
+struct WatchIn {
+    jids: Vec<String>,
+}
+
+async fn put_watch(State(app): State<Shared>, Json(body): Json<WatchIn>) -> impl IntoResponse {
+    {
+        let mut g = app.lock();
+        let new: HashSet<String> = body
+            .jids
+            .into_iter()
+            .filter(|j| j.len() < 64 && (j.ends_with("@lid") || j.ends_with("@s.whatsapp.net")))
+            .take(2000)
+            .collect();
+        g.subscribed.retain(|j| new.contains(j));
+        g.watch = new;
+    }
+    let a = app.clone();
+    tokio::spawn(async move { subscribe_missing(&a).await });
+    Json(json!({"ok": true}))
+}
+
+async fn presence(State(app): State<Shared>) -> impl IntoResponse {
+    Json(json!({ "items": app.lock().presence.clone() }))
+}
+
+async fn list_statuses(State(app): State<Shared>) -> impl IntoResponse {
+    app.prune();
+    Json(json!({ "items": app.lock().statuses.clone() }))
+}
+
+async fn media(State(app): State<Shared>, UrlPath(name): UrlPath<String>) -> Response {
+    let ok = name.len() < 80
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')
+        && (name.ends_with(".jpg") || name.ends_with(".mp4"));
+    if !ok {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match tokio::fs::read(app.data.join("media").join(&name)).await {
+        Ok(b) => {
+            let ct = if name.ends_with(".mp4") { "video/mp4" } else { "image/jpeg" };
+            ([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, "private, max-age=86400")], b).into_response()
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// `--healthcheck` (distroless hat keine Shell/kein curl): GET /health auf dem eigenen Port
+fn healthcheck(port: u16) -> ! {
+    use std::io::{Read, Write};
+    let ok = (|| -> std::io::Result<bool> {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port))?;
+        s.set_read_timeout(Some(Duration::from_secs(4)))?;
+        s.write_all(b"GET /health HTTP/1.0\r\nHost: localhost\r\n\r\n")?;
+        let mut buf = [0u8; 32];
+        let n = s.read(&mut buf)?;
+        Ok(buf[..n].windows(3).any(|w| w == b"200"))
+    })()
+    .unwrap_or(false);
+    std::process::exit(if ok { 0 } else { 1 });
+}
+
+fn main() {
+    let port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8000);
+    if std::env::args().any(|a| a == "--healthcheck") {
+        healthcheck(port);
+    }
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,whatsapp_rust=warn,wacore=warn"))
+        .init();
+    let data = PathBuf::from(std::env::var("DATA_DIR").unwrap_or_else(|_| "/data".into()));
+    let _ = std::fs::create_dir_all(data.join("media"));
+    let token = std::env::var("WA_TOKEN").unwrap_or_default();
+    if token.is_empty() {
+        warn!("WA_TOKEN ist leer – die API ist ohne Token offen (nur im internen Netz betreiben)");
+    }
+    let statuses: Vec<StatusItem> = std::fs::read(data.join("status.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let app: Shared = Arc::new(App {
+        inner: Mutex::new(Inner { state: "start".into(), statuses, since: now(), ..Default::default() }),
+        data,
+        token,
+        restart: Notify::new(),
+    });
+
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
+    rt.block_on(async move {
+        tokio::spawn(wa_loop(app.clone()));
+        let a = app.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                a.prune();
+                // „online“ ab und zu bestätigen, falls WhatsApp es unterwegs verloren hat
+                let c = a.lock().client.clone().filter(|_| a.lock().state == "verbunden");
+                if let Some(c) = c {
+                    let _ = c.presence().set_available().await;
+                }
+                subscribe_missing(&a).await;
+            }
+        });
+        let api = Router::new()
+            .route("/status", get(status))
+            .route("/qr.svg", get(qr_svg))
+            .route("/login", post(login))
+            .route("/logout", post(logout))
+            .route("/watch", put(put_watch))
+            .route("/presence", get(presence))
+            .route("/statuses", get(list_statuses))
+            .route("/media/{name}", get(media))
+            .layer(middleware::from_fn_with_state(app.clone(), auth));
+        let app_end = app.clone();
+        let router = Router::new().route("/health", get(|| async { "ok" })).merge(api).with_state(app);
+        let listener = tokio::net::TcpListener::bind(("0.0.0.0", port)).await.expect("Port");
+        info!("IDA WhatsApp hört auf Port {port}");
+        let shutdown = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        #[cfg(unix)]
+        let shutdown = async {
+            let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM");
+            tokio::select! { _ = shutdown => {}, _ = term.recv() => {} }
+        };
+        let _ = axum::serve(listener, router).with_graceful_shutdown(shutdown).await;
+        // sauber trennen, damit die Sitzung in whatsapp.db vollständig gespeichert ist (Update/Neustart ohne neuen QR-Code)
+        let client = app_end.lock().client.clone();
+        if let Some(c) = client {
+            info!("beende WhatsApp-Verbindung …");
+            let _ = tokio::time::timeout(Duration::from_secs(8), c.shutdown()).await;
+        }
+    });
+}

@@ -1,0 +1,44 @@
+# IDA WhatsApp – Status und „online“ in IDA Chats
+
+Der Dienst `whatsapp` (Rust, [`whatsapp-rust`](https://github.com/oxidezap/whatsapp-rust), MIT) hängt sich wie WhatsApp Web als **verknüpftes Gerät** an dein WhatsApp. IDA Chats zeigt damit:
+
+- **Status als Ring ums Profilbild**, in der Chatliste und oben im Chat. Der Ring ist ein durchgehender Kreis in WhatsApp-Grün, innen hohl, sodass das Profilbild sichtbar bleibt. Hast du alle Status gesehen, wird er grau. Antippen öffnet den Status im selben Betrachter wie Instagram-Storys (Bild, Video oder Text).
+- **„online“ neben dem Namen**, in der Liste und im Chat-Kopf. Im Chat-Kopf steht sonst „zuletzt online heute um 14:32“, wenn die Person das zeigt.
+
+Nachrichten, Benachrichtigungen und Senden laufen weiter über Beeper. Der Dienst liest nur mit.
+
+## Einrichten
+
+1. In `.env` ein Token setzen: `WHATSAPP_TOKEN=$(openssl rand -hex 32)`. `WHATSAPP_URL` ist in der Compose schon `http://whatsapp:8000`.
+2. `docker compose up -d whatsapp chats`
+3. IDA Chats → Einstellungen → Konten & Dienste → **WhatsApp** → „Mit WhatsApp verbinden“. Den QR-Code scannst du am Handy unter WhatsApp → Einstellungen → Verknüpfte Geräte → Gerät hinzufügen.
+
+Das belegt einen der 4 Plätze für verknüpfte Geräte.
+
+## Anmeldung bleibt erhalten
+
+Die Sitzung (Schlüssel, Gerät) liegt in `/data/whatsapp.db` im Volume **`whatsapp-data`**. Updates (`docker compose pull`, Watchtower) und Neustarts lassen sie unangetastet. Der Dienst trennt beim Stoppen sauber (`stop_grace_period: 20s`), damit nichts halb gespeichert ist.
+
+Neu scannen musst du nur, wenn:
+- du in den Einstellungen auf „Abmelden“ tippst,
+- du das Gerät am Handy unter „Verknüpfte Geräte“ entfernst,
+- das Handy etwa 14 Tage nicht online war (WhatsApp meldet verknüpfte Geräte dann ab),
+- das Volume gelöscht wird (`docker compose down -v`, das also nicht tun).
+
+## Verhalten
+
+- **Dauerhaft online:** Der Dienst meldet sich als „online“, denn nur dann schickt WhatsApp den Online-Status der anderen. Deine Kontakte sehen dich deshalb rund um die Uhr als online. Die WhatsApp-App am Handy meldet neue Nachrichten in der Zeit nicht, Beeper und IDA Chats schon.
+- **Kein „Gesehen“:** Status gelten nur in IDA Chats als gesehen (Tabelle `wa_seen` in chats.db). WhatsApp und die Person erfahren nichts davon.
+- **Online-Status** gibt es nur bei Leuten, deren Privatsphäre-Einstellung ihn dir zeigt. Beobachtet werden die WhatsApp-Einzelchats unter den neuesten 200 Chats.
+- Status-Bilder und -Videos lädt der Dienst einmal herunter (`/data/media`). Nach 24 Stunden löscht er sie wieder, zurückgezogene Status sofort.
+- Risiko: Das ist kein offizieller Zugang. WhatsApp kann solche Geräte sperren. Bei einem Gerät, das nur mitliest, ist das Risiko eher gering.
+
+## Technik
+
+| | |
+|---|---|
+| Dienst | `whatsapp/` (Rust, axum), Image `ghcr.io/l8tenever/ida-whatsapp`, distroless, ohne Root |
+| Netz | kein Port nach außen. Nur `chats` fragt, mit `Authorization: Bearer $WHATSAPP_TOKEN` (`WA_TOKEN` im Dienst) |
+| API | `GET /status`, `GET /qr.svg`, `POST /login`, `POST /logout`, `PUT /watch {jids}`, `GET /presence`, `GET /statuses`, `GET /media/<datei>`, `GET /health` |
+| Chats | `chats/app/whatsapp.py`: gleicht alle 30 s ab und ordnet Beeper-Chats über `@whatsapp_lid-<LID>` bzw. die Telefonnummer zu. Endpunkte unter `/api/v1/whatsapp/*` und `/api/v1/chats/{id}/whatsapp` |
+| Speicher | Volume `whatsapp-data`: `whatsapp.db` (Sitzung), `status.json`, `media/` |

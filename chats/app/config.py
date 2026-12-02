@@ -17,11 +17,15 @@ class Settings(BaseSettings):
     chats_public_url: str = ""
     voice_public_url: str = ""      # Adresse der Live-App (Stella); gesetzt = Mikrofon-Knopf in der Leiste unten, der das Gespräch direkt startet
     live_poll_s: float = 5.0        # so oft fragt der Dienst Beeper nach Änderungen – nur solange die App irgendwo offen ist
+    live_ws: bool = True            # LIVE_WS: Beepers Live-Kanal (/v1/ws) hören – Neues kommt sofort, die Abfrage oben ist nur noch Sicherheitsnetz
+    live_backup_s: float = 45.0     # so oft fragt er trotzdem, solange der Live-Kanal steht (fällt er aus, gelten wieder die kurzen Abstände)
     page_size: int = 40
     data_dir: Path = Path("/data")  # chats.db: gemerkte Nachrichten (damit Gelöschtes lesbar bleibt)
     korrektur_url: str = ""         # Dienst "korrektur" (Tippfehler-Vorschläge beim Tippen); leer = aus
     mail_url: str = ""              # Dienst "mail" (intern, z. B. http://mail:8000): neue Mails nach Bestätigungscodes durchsuchen; leer = aus
     igstories_url: str = ""         # Dienst "igstories" (Instagram-Storys im Chat, Chat-Info → Instagram-Storys); leer = aus
+    whatsapp_url: str = ""          # Dienst "whatsapp" (Status als Ring ums Profilbild, „online“ neben dem Namen, Einstellungen → WhatsApp); leer = aus
+    whatsapp_token: str = ""        # Bearer-Token für den Dienst (WA_TOKEN dort)
     whisper_url: str = ""           # Dienst "whisper" (Sprachnachrichten lokal in Text umwandeln, Einstellungen → Sprachnachrichten); leer = nur Beeper
     ida_public_url: str = ""   # IDA_PUBLIC_URL: Link „IDA“ beim Chat mit Ida; leer = kein Link
     ida_url: str = "http://app:8000"  # IDA (intern): Tippfehler per Claude Haiku + Engine-Einstellung; leer = nur T5

@@ -1673,7 +1673,7 @@ function drawList() {
     $("#list").innerHTML = `<div class="empty"><span class="ms">${ic}</span>${t}</div>`; return;
   }
   const row = (c, pin) => `<div class="row ${left(c) ? "unread" : ""} ${c.id === S.id ? "sel" : ""}" data-id="${esc(c.id)}">
-      ${igRing(c, pickAv(c))}<div class="rmain"><div class="rtop"><span class="rtitle">${esc(clean(c.title))}</span><span class="rtime">${when(c.at)}</span></div>
+      ${igRing(c, pickAv(c))}<div class="rmain"><div class="rtop"><span class="rtn"><span class="rtitle">${esc(clean(c.title))}</span>${waTag(c.wa)}</span><span class="rtime">${when(c.at)}</span></div>
       <div class="rsub"><span class="last">${lastLine(c)}</span>${schedPending(c.id) ? '<span class="ms sch" title="Geplante Nachricht">schedule_send</span>' : ""}${isMuted(c.id) ? '<span class="ms mute">notifications_off</span>' : ""}${pin ? '<span class="ms pin">push_pin</span>' : ""}${left(c) ? `<span class="cnt">${c.unread}</span>` : c.snaps && !(c.id in seen && (c.at || "") <= seen[c.id]) ? `<span class="snapchip" title="Neue Snaps (ohne Meldung)"><span class="ms">photo_camera</span>${c.snaps > 1 ? c.snaps : ""}</span>` : ""}</div></div></div>`;
   // Angepinnte Chats: große runde Bilder nebeneinander ganz oben (wie in Beeper), darunter die übrige Liste
   const tile = (c) => `<button type="button" class="ptile ${left(c) ? "unread" : ""} ${c.id === S.id ? "sel" : ""}" data-id="${esc(c.id)}">
@@ -1702,7 +1702,7 @@ $("#list").addEventListener("click", (e) => {
     return copyText(lc.dataset.v);
   }
   if (rowHeld) { rowHeld = false; return; }
-  const ring = e.target.closest(".row .igring"); if (ring) return storyView(ring.closest(".row").dataset.id);
+  const ring = e.target.closest(".row .igring"); if (ring) return (ring.classList.contains("waring") ? waView : storyView)(ring.closest(".row").dataset.id);
   const av = e.target.closest(".row .av"); if (av && avatarBig(av)) return;
   const r = e.target.closest(".row, .ptile");
   if (!r) return;
@@ -2027,7 +2027,7 @@ function head() {
   const c = cur(), title = clean(c?.title || "Chat");
   const sub = [c?.ida ? "Deine Assistentin" : c?.untis ? "WebUntis" : "", c?.type === "group" ? (isChan(c.id) ? "Kanal" : "Gruppe") : ""].filter(Boolean).join(" · ");   // kein App-Name unter dem Namen (WhatsApp, Snapchat …)
   return `<div class="chead"><button class="icon-btn back float" data-a="back" aria-label="Zurück"><span class="ms">arrow_back</span></button><div class="cinfo float" data-a="info" role="button" title="Info anzeigen">${c ? igRing(c, avatar(title, c?.av || S.id)) : avatar(title, S.id)}
-    <div class="t"><b>${esc(title)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</div></div>${c?.merged ? filterBtn() : ""}${callBtn()}</div>`;
+    <div class="t"><div class="tn"><b>${esc(title)}</b><span class="wat">${c ? waTag(WA_INFO.get(c.id)?.presence ?? c.wa, true) : ""}</span></div>${sub ? `<small>${esc(sub)}</small>` : ""}</div></div>${c?.merged ? filterBtn() : ""}${callBtn()}</div>`;
 }
 // ---------------- Anrufen (Knopf ganz rechts im Kopf): bei Einzelchats, deren Gegenüber eine Telefonnummer hat ----------------
 // Fragt „WhatsApp oder Telefon“. In der Android-App ruft beides direkt an (Calls.kt): Telefon mit Recht „Anrufe“ sofort, sonst Telefon-App mit Nummer;
@@ -2133,6 +2133,7 @@ async function openChat() {
       <span class="recdot"></span><span class="rectime" id="rectime">0:00</span><div class="recwave" id="recwave"></div>
       <button class="icon-btn" type="button" data-rec="pause" aria-label="Pause"><span class="ms">pause</span></button>
       <button class="send" type="button" data-rec="send" aria-label="Sprachnachricht senden"><span class="ms">send</span></button></div></div>`;
+  if (waChat(cur())) waLoad(S.id).catch(() => {});   // „online“ / „zuletzt online“ neben dem Namen
   pvScope();   // Privat-Modus: gilt ab jetzt für diesen Chat (oder nicht)
   bgApply();   // Hintergrund dieses Chats (liegt im Gerät, sofort da)
   // Kopf und Eingabe schweben über dem Verlauf: der Verlauf bekommt oben/unten so viel Platz, wie sie gerade hoch sind
@@ -2253,7 +2254,7 @@ function bars(key) {   // Wellenform: aus der Adresse abgeleitet, damit sie pro 
 function fileHtml(f, clips = null) {
   const src = esc(f.src || "");
   if (f.kind === "image") {
-    const r = f.w && f.h ? ` style="aspect-ratio:${f.w}/${f.h}"` : "", url = mediaUrl(f);
+    const url = mediaUrl(f), d = f.w && f.h ? [f.w, f.h] : DIMS.get(url), r = d ? ` style="aspect-ratio:${d[0]}/${d[1]}"` : "";
     const img = `<img class="pic ${f.sticker ? "stk" : ""}" loading="lazy" data-a="zoom" data-src="${src}" alt="${esc(f.name || "Bild")}"${r} src="${url}">`;
     return f.sticker || LOADED.has(url) ? img : `<span class="pl ld">${img}${loadOv(f)}</span>`;
   }
@@ -2321,6 +2322,10 @@ const ALBUMS = new Map();   // ID der ersten Nachricht → alle Dateien des Albu
 // dahinter das Bild selbst unscharf (es baut sich beim Laden auf) über einem weichen Farbschein. Ist es da, wird es scharf und die
 // Anzeige blendet aus. Einmal Geladenes merkt LOADED – beim Neuzeichnen blinkt so nichts erneut auf.
 const LOADED = new Set();
+// Bildmaße, die Beeper nicht mitliefert: beim ersten Laden gemerkt. Beim Neuzeichnen steht das Bild so gleich in der richtigen Höhe da,
+// statt erst als 180-px-Platzhalter zu kommen und dann zu wachsen (das schob den Verlauf beim Hochscrollen weg).
+const DIMS = new Map();
+document.addEventListener("load", (e) => { const t = e.target; if (t.tagName === "IMG" && t.classList.contains("pic") && t.naturalWidth && t.naturalHeight) DIMS.set(t.getAttribute("src"), [t.naturalWidth, t.naturalHeight]); }, true);
 const isSnapFile = (f) => /^SNAP-/i.test(f.name || "");
 const loadOv = (f) => `<span class="plov" aria-hidden="true"><span class="ms">${isSnapFile(f) ? "photo_camera" : f.kind === "video" ? "videocam" : "image"}</span><span class="plt">${isSnapFile(f) ? "Snap" : f.kind === "video" ? "Video" : "Bild"} lädt …</span></span>`;
 const vidPosterKey = (f) => f.poster ? mediaUrl({ src: f.poster }) : f.src || f.local ? `${mediaUrl(f)}#t=0.1` : "";
@@ -2586,12 +2591,35 @@ const NETS = [["ida", "ida"], ["untis", "untis"], ["snapchat", "snapchat"], ["in
 const netKey = (n) => { n = String(n || "").toLowerCase().split("|")[0]; return (NETS.find(([k]) => n.includes(k)) || [, ""])[1]; };
 // Steht der Chat am Ende? Nur dann darf nachladendes (Bilder, Tastatur) ans Ende schieben – wer hochgescrollt hat, bleibt dort.
 let atBottom = true;
-document.addEventListener("scroll", (e) => { const b = e.target; if (b.id === "msgs") atBottom = b.scrollHeight - b.scrollTop - b.clientHeight < 150; }, { capture: true, passive: true });
+document.addEventListener("scroll", (e) => { const b = e.target; if (b.id === "msgs") { atBottom = b.scrollHeight - b.scrollTop - b.clientHeight < 150; setAnchor(); } }, { capture: true, passive: true });
 // Nachladendes (Bilder, Video-Vorschauen, Link-Vorschauen, Schrift) ändert die Höhe erst nach dem Zeichnen.
 // Solange der Chat am Ende steht, hält ihn das am Ende – sonst landet man beim Öffnen irgendwo darüber.
 const pinEnd = () => { const b = $("#msgs"); if (b && atBottom) b.scrollTop = b.scrollHeight; };
-const growth = new ResizeObserver(pinEnd);
-document.fonts?.ready.then(pinEnd);
+// Wer hochgescrollt hat, bleibt an seiner Nachricht: Wächst darüber etwas (Bild, Video-Vorschau, Link-Vorschau lädt nach) oder wird der
+// Verlauf neu gezeichnet, rückt der Verlauf um genau so viel nach, dass die oberste sichtbare Nachricht still steht. Von Hand statt mit
+// overflow-anchor, weil drawMsgs beim Nachladen älterer Nachrichten selbst korrigiert (sonst doppelt) und iOS das nicht sauber kann.
+// Gemerkt wird die Nachricht über ihre id – nach dem Neuzeichnen ist das Element ein anderes.
+let anchor = null;   // { id, off }: oberste sichtbare Nachricht und ihr Abstand zur Oberkante des Verlaufs
+const ANCH = ".bw[id^='m-'], .sysrow[id^='m-']";
+function setAnchor() {
+  const b = $("#msgs"); anchor = null;
+  if (!b || atBottom) return;
+  const top = b.getBoundingClientRect().top, els = b.querySelectorAll(ANCH);
+  let lo = 0, hi = els.length - 1, hit = -1;   // binär suchen: lange Verläufe haben Hunderte Nachrichten, das läuft bei jedem Scrollen
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (els[mid].getBoundingClientRect().bottom > top + 1) { hit = mid; hi = mid - 1; } else lo = mid + 1; }
+  if (hit >= 0) anchor = { id: els[hit].id, off: els[hit].getBoundingClientRect().top - top };
+}
+function holdAnchor() {   // true: Stelle gehalten
+  const b = $("#msgs"), el = anchor && document.getElementById(anchor.id);
+  if (!b || !el || !b.contains(el)) return false;
+  const d = el.getBoundingClientRect().top - b.getBoundingClientRect().top - anchor.off;
+  if (Math.abs(d) >= 0.5) b.scrollTop += d;
+  setAnchor();
+  return true;
+}
+const keepPlace = () => { if (atBottom) pinEnd(); else holdAnchor(); };
+const growth = new ResizeObserver(keepPlace);
+document.fonts?.ready.then(keepPlace);
 let drawn = { id: null, ids: new Set() };
 let olderObs = null, olderBusy = false;
 const keepBusy = () => olderBusy || !!cascade;   // nicht während des Auftritts beim Öffnen (dann steht der Chat noch nicht unten)
@@ -2603,6 +2631,8 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
   const only = activeOnly(), L = only ? S.msgs.filter((m) => !m.chat || m.chat === only) : S.msgs;   // Filter oben rechts: nur ein Netzwerk eines zusammengeführten Chats
   const fresh = drawn.id === S.id && !keepTop ? L.slice(-6).filter((m) => !drawn.ids.has(m.id)) : [];
   const prevH = box.scrollHeight, prevTop = box.scrollTop;
+  if (!atBottom && drawn.id === S.id) setAnchor();
+  const prevAnchor = !atBottom && drawn.id === S.id ? anchor : null;
   S.replies = new Map();
   for (const m of S.msgs) if (m.reply_to) S.replies.set(m.reply_to, [...(S.replies.get(m.reply_to) || []), m.id]);
   let last = "", html = S.more ? '<button class="older" id="older" data-a="older" aria-label="Ältere laden"><span class="ms">refresh</span></button>' : "";
@@ -2658,11 +2688,12 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
   paint();
   if (keepTop) box.scrollTop = box.scrollHeight - prevH + prevTop;
   else if (stick) { atBottom = true; box.scrollTop = box.scrollHeight; requestAnimationFrame(pinEnd); }
-  else box.scrollTop = prevTop;
+  else if (!(prevAnchor && (anchor = prevAnchor) && holdAnchor())) box.scrollTop = prevTop;   // an derselben Nachricht bleiben, nicht nur an denselben Pixeln
+  setAnchor();
   growth.disconnect(); growth.observe(box); for (const c of box.children) growth.observe(c);
   olderObs?.disconnect(); olderObs = null;
   if ($("#older")) { olderObs = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting) && !keepBusy()) loadMsgs({ older: true }); }, { root: box, rootMargin: "400px 0px 0px 0px" }); olderObs.observe($("#older")); }
-  if (!box.dataset.pin) { box.dataset.pin = 1; for (const ev of ["load", "loadedmetadata", "error"]) box.addEventListener(ev, pinEnd, true); }
+  if (!box.dataset.pin) { box.dataset.pin = 1; for (const ev of ["load", "loadedmetadata", "error"]) box.addEventListener(ev, keepPlace, true); }
   ogFetch();
   codeBar();
 }
@@ -2689,6 +2720,7 @@ $("#conv").addEventListener("click", (e) => {
   if (a.dataset.a === "back") return back();
   if (a.dataset.a === "gset") return groupSettings(cur());
   if (a.dataset.a === "igsview") return storyView(S.id);
+  if (a.dataset.a === "wasview") return waView(S.id);
   if (a.dataset.a === "info") return openInfo();
   if (a.dataset.a === "filter") return filterMenu();
   if (a.dataset.a === "call") return callSheet();
@@ -3164,9 +3196,76 @@ function igsSeenAdd(pk) {
   try { localStorage.setItem(IGS_SEEN_KEY, JSON.stringify([...IGS_SEEN].slice(-400))); } catch { /* voll */ }
 }
 function igRing(c, av) {
-  const g = c.ig; if (!g?.pks?.length) return av;
+  const g = c.ig; if (!g?.pks?.length) return waRing(c, av);
   const seen = g.pks.every((pk) => IGS_SEEN.has(pk));
   return `<span class="igring ${seen ? "seen" : ""} ${g.close ? "close" : ""}" data-a="igsview" role="button" aria-label="Story ansehen" title="Story ansehen">${av}</span>`;
+}
+// ---------------- WhatsApp: Status als Ring ums Profilbild, „online“ neben dem Namen (whatsapp.py, Dienst whatsapp) ----------------
+// Ring: durchgehender Kreis in WhatsApp-Grün, solange die Person einen Status hat; grau, wenn du alle gesehen hast. Antippen zeigt ihn
+// (gleicher Betrachter wie Instagram). „Gesehen“ merkt sich nur IDA Chats – WhatsApp und die Person erfahren davon nichts.
+const WA_INFO = new Map();   // Chat → { items, presence } (frisch beim Öffnen des Chats)
+function waRing(c, av) {
+  const w = c?.wa; if (!w?.n) return av;
+  return `<span class="igring waring ${w.seen ? "seen" : ""}" data-a="wasview" role="button" aria-label="Status ansehen" title="Status ansehen">${av}</span>`;
+}
+function waWhen(ts) {
+  const d = new Date(ts * 1000), days = Math.round((new Date(new Date().toDateString()) - new Date(d.toDateString())) / 864e5), t = fmtTime.format(d);
+  return days === 0 ? `heute um ${t}` : days === 1 ? `gestern um ${t}` : `am ${d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit" })} um ${t}`;
+}
+// In der Liste nur „online“, im Kopf auch „zuletzt online …“ (wenn die Person es zeigt)
+function waTag(p, head = false) {
+  if (!p) return "";
+  if (p.online) return '<span class="waon">online</span>';
+  return head && p.last_seen ? `<span class="waon ls">zuletzt online ${waWhen(p.last_seen)}</span>` : "";
+}
+async function waLoad(id) {
+  const d = await api(`/chats/${encodeURIComponent(id)}/whatsapp`);
+  WA_INFO.set(id, d);
+  if (id === S.id) { const el = $(".chead .wat"); if (el) el.innerHTML = waTag(d.presence, true); }
+  return d;
+}
+const waChat = (c) => !!c && (c.wa || /whatsapp/i.test(String(c.network || "")));
+setInterval(() => { if (S.id && WA_INFO.has(S.id) && !document.hidden) waLoad(S.id).catch(() => {}); }, 30000);   // „online“ im offenen Chat aktuell halten
+async function waView(id) {
+  let d; try { d = await waLoad(id); } catch (e) { return toast(`Status: ${e.message}`); }
+  if (!d.items?.length) { toast("Gerade kein Status"); loadChats({ quiet: true }); return; }
+  const c = chatOf(id);
+  storyView(id, d.items.map((x) => ({ at: new Date(x.at * 1000).toISOString(), chat: id,
+    files: [{ kind: x.kind, local: x.url, mime: x.kind === "video" ? "video/mp4" : "image/jpeg", text: x.text }],
+    story: { pk: `wa:${x.id}`, wa: x.id, seen: x.seen, name: clean(c.title !== "Chat" ? c.title : x.name), user: "", caption: x.kind === "text" ? "" : x.text, state: "wa" } })));
+}
+// Anmeldung (Einstellungen → Konten & Dienste → WhatsApp): QR-Code mit dem Handy scannen. Die Sitzung bleibt auf dem Server, auch bei Updates.
+let WA = { state: "", configured: true };
+const WA_TEXT = { start: "Startet …", verbinde: "Verbinde …", verbunden: "Verbunden", getrennt: "Verbindung kurz weg – verbindet sich neu",
+  abgemeldet: "Abgemeldet", qr_abgelaufen: "QR-Code abgelaufen", qr: "Warte auf den QR-Scan", fehler: "Fehler", aus: "Nicht eingerichtet" };
+async function loadWa() {
+  if (!$("#sett")) return;
+  let d; try { d = await api("/whatsapp/status"); } catch { return; }
+  const changed = JSON.stringify(d) !== JSON.stringify(WA);
+  WA = d;
+  if (changed) redrawSett();
+  if (["start", "verbinde", "qr", "getrennt"].includes(d.state)) setTimeout(loadWa, 3000);   // bis verbunden: neuen QR-Code bzw. Erfolg zeigen
+}
+function waCard(row) {
+  const st = WA.state;
+  let body;
+  if (WA.configured === false || st === "aus") body = '<p class="ihint">Nicht eingerichtet – der Dienst whatsapp fehlt (WHATSAPP_URL).</p>';
+  else if (st === "verbunden") body = row("check_circle", WA.me ? `Verbunden als +${esc(WA.me)}` : "Verbunden", `${WA.statuses || 0} Status gerade · ${WA.watching || 0} Kontakte im Blick`, 'data-s="none"')
+    + row("logout", "Abmelden", "Entfernt IDA auch am Handy aus „Verknüpfte Geräte“", 'data-s="waoff"');
+  else if (st === "qr" && WA.qr) body = `<div class="waqr"><img alt="QR-Code für WhatsApp" src="${API}/whatsapp/qr.svg?e=${WA.qr_expires || 0}"></div>
+      <p class="ihint">Am Handy: WhatsApp → Einstellungen → Verknüpfte Geräte → Gerät hinzufügen, dann diesen Code scannen. Er erneuert sich von selbst.</p>`;
+  else if (["start", "verbinde"].includes(st)) body = row("hourglass_top", WA_TEXT[st], "", 'data-s="none"');
+  else body = row("qr_code_2", "Mit WhatsApp verbinden", esc([WA_TEXT[st] || "", WA.error || ""].filter(Boolean).join(" · ")) || "QR-Code anzeigen und mit dem Handy scannen", 'data-s="walogin"');
+  return `<div class="icard"><small>WhatsApp</small>${body}
+      <p class="ihint">Für den Ring ums Profilbild, wenn jemand einen Status hat, und „online“ neben dem Namen. IDA hängt sich dafür wie WhatsApp Web als verknüpftes Gerät an, liest nur mit und schickt kein „Gesehen“. Du giltst dabei dauerhaft als online. Die Anmeldung bleibt auf dem Server, auch bei Updates und Neustarts.</p></div>`;
+}
+async function waLogin() {
+  try { await api("/whatsapp/login", { method: "POST" }); } catch (e) { if (!/angemeldet/i.test(e.message)) return toast(`WhatsApp: ${e.message}`); }
+  WA = { ...WA, state: "start" }; redrawSett(); setTimeout(loadWa, 1500);
+}
+async function waOff() {
+  try { await api("/whatsapp/logout", { method: "POST" }); toast("Von WhatsApp abgemeldet"); } catch (e) { toast(`Nicht abgemeldet: ${e.message}`); }
+  WA = { ...WA, state: "start" }; redrawSett(); setTimeout(loadWa, 2000);
 }
 // Bilder und Videos der Storys liegen auf dem Server (chats.db, vom Dienst igstories einmal bei Instagram geholt) und kommen immer
 // von dort (/api/v1/media?src=igstory:…), nie direkt von Instagram. Die Liste der laufenden Storys merkt sich der Betrachter pro Chat.
@@ -3191,13 +3290,14 @@ async function storyLike(m, listId = S.id) {
   } catch (e) { st.liked = !on; likeSync(st.pk, !on); toast(`${on ? "Like" : "Like zurücknehmen"} ging nicht: ${e.message}`); }
   finally { st.likeBusy = false; }
 }
-async function storyView(id) {
-  let items = IGS_LIVE.get(id);
-  if (items?.some((m) => m.story.expires && new Date(m.story.expires) <= new Date())) items = null;
-  if (items?.length) igsLive(id).catch(() => {});   // schon vorgeladen: sofort zeigen, im Hintergrund auffrischen
+async function storyView(id, given = null) {
+  let items = given || IGS_LIVE.get(id);
+  if (!given && items?.some((m) => m.story.expires && new Date(m.story.expires) <= new Date())) items = null;
+  if (given) { /* WhatsApp-Status (waView): schon frisch geholt */ }
+  else if (items?.length) igsLive(id).catch(() => {});   // schon vorgeladen: sofort zeigen, im Hintergrund auffrischen
   else try { items = await igsLive(id); } catch (e) { return toast(`Storys: ${e.message}`); }
   if (!items.length) { toast("Gerade keine Story online"); loadChats({ quiet: true }); return; }
-  let i = Math.max(0, items.findIndex((m) => !IGS_SEEN.has(m.story.pk)));
+  let i = Math.max(0, items.findIndex((m) => !IGS_SEEN.has(m.story.pk) && !m.story.seen));
   const IMG_MS = 5000;
   const d = document.createElement("div");
   d.className = "sview";
@@ -3224,9 +3324,10 @@ async function storyView(id) {
     cancelAnimationFrame(raf);
     const m = items[i], f = m.files[0], st = m.story;
     igsSeenAdd(st.pk);
+    if (st.wa && !st.seen) { st.seen = true; api("/whatsapp/seen", { method: "POST", body: JSON.stringify({ ids: [st.wa] }) }).catch(() => {}); }   // nur IDA Chats merkt sich das, WhatsApp erfährt nichts
     d.querySelector(".sv-who b").textContent = clean(st.name || st.user);
     const mins = Math.max(1, Math.round((Date.now() - new Date(m.at)) / 60000));
-    d.querySelector(".sv-who small").textContent = `@${st.user} · ${mins < 60 ? `${mins} Min.` : `${Math.round(mins / 60)} Std.`}`;
+    d.querySelector(".sv-who small").textContent = `${st.user ? `@${st.user} · ` : st.wa ? "WhatsApp · " : ""}${mins < 60 ? `${mins} Min.` : `${Math.round(mins / 60)} Std.`}`;
     d.querySelector(".sv-cf").hidden = !st.close; d.classList.toggle("close", !!st.close);
     const cap = d.querySelector(".sv-cap"); cap.hidden = !st.caption; cap.textContent = st.caption || "";
     d.querySelector("[data-sv=mute]").hidden = f.kind !== "video";
@@ -3237,10 +3338,11 @@ async function storyView(id) {
       vid = media.querySelector("video"); vid.muted = muted;
       vid.onended = () => next();
       vid.play().catch(() => { vid.muted = muted = true; syncMute(); vid.play().catch(() => {}); });
-    } else media.innerHTML = `<img alt="" src="${got(f)}">`;
+    } else if (f.kind === "text") media.innerHTML = `<div class="sv-text">${esc(f.text || "")}</div>`;
+    else media.innerHTML = `<img alt="" src="${got(f)}">`;
     t0 = performance.now(); done = 0; paused = false;
     d.querySelector(".sv-reply").hidden = st.state !== "live";
-    const lk = d.querySelector(".sv-like"); lk.dataset.pk = st.pk; lk.classList.toggle("on", !!st.liked); lk.setAttribute("aria-pressed", !!st.liked);
+    const lk = d.querySelector(".sv-like"); lk.hidden = !!st.wa; lk.dataset.pk = st.pk; lk.classList.toggle("on", !!st.liked); lk.setAttribute("aria-pressed", !!st.liked);
     setBars(0); raf = requestAnimationFrame(tickFn);
   };
   const syncMute = () => { d.querySelector("[data-sv=mute] .ms").textContent = muted ? "volume_off" : "volume_up"; };
@@ -3259,6 +3361,7 @@ async function storyView(id) {
     d.classList.add("out"); setTimeout(() => d.remove(), 180);
     drawList();
     const hr = $(".chead .igring"), hc = cur(); if (hr && hc?.ig?.pks) hr.classList.toggle("seen", hc.ig.pks.every((pk) => IGS_SEEN.has(pk)));
+    if (given) { const all = items.every((m) => m.story.seen); for (const x of [chatOf(id), cur()]) if (x?.id === id && x.wa) x.wa.seen = all; drawList(); if (hr?.classList.contains("waring")) hr.classList.toggle("seen", all); }
   };
   let held = 0, hT = 0;
   d.addEventListener("pointerdown", (e) => { if (!e.target.closest(".sv-tap")) return; held = 0; hT = setTimeout(() => { held = 1; pause(true); }, 220); });
@@ -5408,7 +5511,7 @@ function openSett(push = true) {
   if (push && !readSett()) pushView({ sett: true }, "", `${BASE}einstellungen`);
   const el = document.createElement("div"); el.className = "info sett"; el.id = "sett";
   $(".side").append(el); document.body.classList.add("setts");
-  redrawSett(); pushState(true); loadFcm(); loadSugg(); loadUntisStatus(); loadStt(); loadStatsOverview();
+  redrawSett(); pushState(true); loadFcm(); loadSugg(); loadUntisStatus(); loadWa(); loadStt(); loadStatsOverview();
 }
 function dropSett() {
   clearTimeout(statsOvTimer);
@@ -5505,7 +5608,7 @@ const SETT_PAGES = [
   ["chats", "forum", "Chats & Startseite", ["home", "perchat", "labels", "sugg"]],
   ["msgs", "chat", "Nachrichten", ["sched", "stt", "codes"]],
   ["snap", "photo_camera", "Snapchat", ["snap"]],
-  ["konten", "hub", "Konten & Dienste", ["untis", "fcm"]],
+  ["konten", "hub", "Konten & Dienste", ["untis", "wa", "fcm"]],
   ["daten", "database", "Daten & Statistiken", ["stats", "keep", "export"]],
   ["tasten", "keyboard", "Tastenkürzel", ["keys"]],
 ];
@@ -5561,6 +5664,7 @@ function redrawSett() {
         + row("logout", "Abmelden", "Die Lehrer-Chats verschwinden aus der Liste", 'data-s="untisoff"')
         : row("login", "Mit WebUntis anmelden", "Nachrichten deiner Lehrkräfte als Chats – lesen, antworten, neu schreiben", 'data-s="untis"')}
       <p class="ihint">Pro Lehrkraft ein Chat. Schreiben antwortet auf ihre letzte Nachricht, gibt es keine, geht eine neue an sie (Betreff = Anfang des Textes). Lehrkräfte ohne Nachrichten findest du über die Suche. Die Anmeldedaten bleiben auf deinem Server.</p></div>`,
+    wa: waCard(row),
     fcm: `<div class="icard"><small>Android-App</small>
       ${row(FCM.client ? "check_circle" : "upload_file", "google-services.json", FCM.client ? `Hochgeladen – Projekt ${esc(FCM.project)}${FCM.package ? `, App ${esc(FCM.package)}` : ""}` : "Aus Firebase: App hinzufügen → Datei herunterladen", 'data-s="fcmfile" data-k="client"')}
       ${row(FCM.account ? "check_circle" : "key", "Schlüssel des Dienstkontos", FCM.account ? `Hochgeladen – Projekt ${esc(FCM.account_project)}` : "Aus Firebase: Projekteinstellungen → Dienstkonten → Neuen privaten Schlüssel generieren", 'data-s="fcmfile" data-k="account"')}
@@ -5702,6 +5806,8 @@ document.addEventListener("click", (e) => {
   if (a === "pvsecs") return sheetPick(PV_SECS.map(([v, t]) => [String(v), "timer", t, v ? `Nach ${v} Sekunden wieder unscharf` : "Bis die App in den Hintergrund geht"]), String(PV.secs), (v) => pvSet({ secs: +v }));
   if (a === "schedgo") { closeSett(); return go(t.dataset.id); }
   if (a === "untis") return untisLogin();
+  if (a === "walogin") return waLogin();
+  if (a === "waoff") return sure("Von WhatsApp abmelden?", "IDA Chats zeigt dann keine Status und kein „online“ mehr. Das Gerät verschwindet auch am Handy unter „Verknüpfte Geräte“. Deine Chats in Beeper bleiben.", "Abmelden", true).then((ok) => ok && waOff());
   if (a === "untisoff") return sure("Von WebUntis abmelden?", "Die Lehrer-Chats verschwinden aus der Liste. In WebUntis selbst bleibt alles.", "Abmelden", true).then((ok) => ok && untisOff());
   if (a === "mute") return muteMenu(c);
   if (a === "auto") return autoReadMenu(c);

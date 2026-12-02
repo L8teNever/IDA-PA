@@ -6,3 +6,4 @@ python-multipart>=0.0.20,<1
 pywebpush>=2.0,<3
 pyspellchecker>=0.8,<1
 asyncssh>=2.14,<3
+websockets>=13,<18

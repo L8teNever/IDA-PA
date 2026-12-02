@@ -1,8 +1,14 @@
 """Live: solange die App irgendwo offen ist, fragt der Dienst Beeper alle paar Sekunden nach den zuletzt aktiven Chats und sagt den
 offenen Fenstern Bescheid, wenn sich einer geändert hat (neue Aktivität oder Ungelesen-Zahl). Ohne offene App fragt er nur selten
 (ARCHIVE_POLL_S) – dann nur, um neue Nachrichten zu merken (store.py). Ist ein Handy für Benachrichtigungen angemeldet, fragt er
-alle PUSH_POLL_S Sekunden und schickt bei neuen ungelesenen Nachrichten eine Meldung (push.py)."""
+alle PUSH_POLL_S Sekunden und schickt bei neuen ungelesenen Nachrichten eine Meldung (push.py).
+
+Live-Kanal: Zusätzlich hört listen() auf Beepers WebSocket (/v1/ws). Meldet Beeper etwas (neue/geänderte Nachricht oder Chat),
+läuft der Abgleich sofort statt erst nach der nächsten Pause. Solange der Kanal steht, fragt der Dienst nur noch alle
+LIVE_BACKUP_S Sekunden als Sicherheitsnetz; reißt er ab (PC schläft, Beeper startet neu), gelten sofort wieder die kurzen
+Abstände, und listen() verbindet sich mit wachsender Pause (1 s … 30 s) neu."""
 import asyncio
+import json
 import logging
 import re
 
@@ -13,6 +19,92 @@ from .config import get_settings
 log = logging.getLogger("chats.live")
 SCHEDULE_ALL_S = 60.0   # so oft plant der Abgleich die ganze Startseite für Statistik/Sicherung ein
 PIN_RECHECK_S = 20.0    # so oft holt er angepinnte Chats ohne sonstige Änderung frisch (gelesen auf einem anderen Gerät)
+WS_EVENTS = ("chat.upserted", "chat.deleted", "message.upserted", "message.deleted")
+WS_SETTLE_S = 0.4       # nach einem Ereignis kurz sammeln: Beeper schickt oft mehrere auf einmal (z. B. zwei message.upserted je Nachricht)
+WS_RECHECK_S = 1.5      # fand der Abgleich nach einem Ereignis nichts Neues, einmal so viel später nachsehen (Beepers Liste hinkt manchmal nach)
+WS_MIN_GAP_S = 2.0      # Abgleiche wegen Meldungen höchstens so oft (ab Beginn des letzten): in einer lebhaften Gruppe sonst Dauerlast auf Beeper,
+                        # und der Proxy reiht alle Anfragen hintereinander – Simons eigene (Chat öffnen, senden) müssten warten
+WS_BACKOFF_MAX_S = 30.0
+WS_MISS_LOG_S = 600.0   # „Live-Kanal hat etwas verpasst“ höchstens so oft ins Log
+
+ws_up = False                       # Live-Kanal steht (angemeldet, Ereignisse kommen)
+_poke: asyncio.Event | None = None  # „Beeper hat etwas gemeldet“ – weckt loop()
+
+
+def poke_event() -> asyncio.Event:
+    global _poke
+    if _poke is None:
+        _poke = asyncio.Event()
+    return _poke
+
+
+def ws_url() -> str:
+    base = api.rest_base()
+    return re.sub(r"^http", "ws", base, count=1) + "/v1/ws" if base else ""
+
+
+def handle_ws(d: dict) -> str:
+    """Eine Meldung vom Live-Kanal auswerten. Gibt zurück, was zu tun ist: "subscribe", "up", "poke" oder ""."""
+    global ws_up
+    t = d.get("type")
+    if t == "ready":
+        return "subscribe"
+    if t == "subscriptions.updated":
+        ws_up = True
+        poke_event().set()   # gleich einmal abgleichen: zwischen Abriss und Neuanmeldung kann etwas passiert sein
+        return "up"
+    if t in WS_EVENTS:
+        poke_event().set()
+        return "poke"
+    if t == "error":
+        log.warning("Live-Kanal meldet Fehler: %s %s", d.get("code"), str(d.get("message"))[:200])
+    return ""
+
+
+async def listen() -> None:
+    """Beepers Live-Kanal hören, solange der Dienst läuft. Fehler und Abrisse sind normal (PC schläft) – dann neu verbinden."""
+    global ws_up
+    from websockets.asyncio.client import connect   # erst hier: ohne Live-Kanal wird es nie gebraucht
+    backoff = 1.0
+    was_up = False
+    while True:
+        s = get_settings()
+        url = ws_url()
+        if not s.live_ws or not url:
+            ws_up = False
+            await asyncio.sleep(30)
+            continue
+        try:
+            headers = {"Authorization": f"Bearer {s.beeper_mcp_token}"} if s.beeper_mcp_token else {}
+            async with connect(url, additional_headers=headers, open_timeout=10, ping_interval=25, ping_timeout=20,
+                               max_size=None, close_timeout=3) as ws:
+                async for raw in ws:
+                    try:
+                        d = json.loads(raw)
+                    except (TypeError, ValueError):
+                        continue
+                    what = handle_ws(d) if isinstance(d, dict) else ""
+                    if what == "subscribe":
+                        await ws.send(json.dumps({"type": "subscriptions.set", "chatIDs": ["*"]}))
+                    elif what == "up":
+                        backoff = 1.0
+                        if not was_up:
+                            log.info("Live-Kanal zu Beeper steht")
+                        was_up = True
+        except asyncio.CancelledError:
+            ws_up = False
+            raise
+        except Exception as e:  # noqa: BLE001 – Abriss, Beeper aus, Proxy neu gestartet …
+            if was_up:
+                log.warning("Live-Kanal zu Beeper abgerissen (%s) – solange wieder kurze Abfragen", type(e).__name__)
+            else:
+                log.debug("Live-Kanal: %s", e)
+        if ws_up:
+            poke_event().set()   # loop() soll sofort auf die kurzen Abstände zurückschalten
+        ws_up = False
+        was_up = False
+        await asyncio.sleep(backoff)
+        backoff = min(backoff * 2, WS_BACKOFF_MAX_S)
 
 
 async def remember(ids: list[str]) -> None:
@@ -191,25 +283,70 @@ async def notify(chats: list[dict]) -> None:
             log.warning("Push für %s: %s", c["id"], e)
 
 
+def pause_s(s, app_open: bool, subs: bool, live: bool) -> tuple[float, float]:
+    """(Pause bis zur nächsten Abfrage, Pause ohne Live-Kanal). App offen: oft; App zu: so oft, dass die Liste beim Öffnen frisch
+    bereitliegt (cache_poll_s), mit angemeldetem Handy für Benachrichtigungen ggf. öfter (push_poll_s); sonst nur zum Merken.
+    Steht der Live-Kanal, ist die Abfrage nur Sicherheitsnetz (live_backup_s) – Neues meldet Beeper dann selbst."""
+    fast = s.live_poll_s if app_open else min([w for w in (s.push_poll_s if subs else 0, s.cache_poll_s, s.archive_poll_s) if w > 0], default=0)
+    if fast > 0 and live and s.live_backup_s > 0:
+        return max(fast, s.live_backup_s), fast
+    return fast, fast
+
+
 async def loop() -> None:
     state: dict = {}
-    while True:
-        s = get_settings()
-        # App offen: oft; App zu: so oft, dass die Liste beim Öffnen frisch bereitliegt (cache_poll_s), mit angemeldetem Handy
-        # für Benachrichtigungen ggf. öfter (push_poll_s); sonst nur zum Merken
-        wait = s.live_poll_s if bus.count() else min([w for w in (s.push_poll_s if push.has_subs() else 0, s.cache_poll_s, s.archive_poll_s) if w > 0], default=0)
-        api.SNAP_MAX_AGE = wait * 2 + 5 if wait > 0 else 0
-        if wait > 0:
-            try:
-                await check(state)
-            except Exception as e:  # noqa: BLE001 – live darf nie sterben
-                log.warning("Live-Abgleich: %s", e)
-                wait = max(wait, 30)
-                api.SNAP_MAX_AGE = 0   # Abgleich hakt: die App baut selbst frisch (mit dem letzten Stand als Rückfall)
-        else:
-            state.pop("sig", None)
-        # App geht auf, während selten abgefragt wird: nicht die ganze Pause abwarten
-        end = asyncio.get_running_loop().time() + (wait if wait > 0 else 2)
-        open_before = bool(bus.count())
-        while asyncio.get_running_loop().time() < end and bool(bus.count()) == open_before:
-            await asyncio.sleep(min(2, max(0.05, end - asyncio.get_running_loop().time())))
+    listener = asyncio.create_task(listen()) if get_settings().live_ws else None
+    poke = poke_event()
+    recheck = False   # nach einem Ereignis ohne sichtbare Änderung einmal kurz darauf nachsehen
+    last_start = -WS_MIN_GAP_S   # Beginn des letzten Abgleichs (Uhr der Ereignisschleife)
+    try:
+        while True:
+            s = get_settings()
+            wait, _ = pause_s(s, bool(bus.count()), push.has_subs(), ws_up)
+            # Die App nimmt den gemerkten Stand, solange er jünger ist. Mit Live-Kanal darf er alt sein: Jede Änderung bei Beeper löst
+            # sofort einen Abgleich aus, ein 45 s alter Stand ist also noch aktuell. Reißt der Kanal ab, gilt ab der nächsten Runde der kurze Abstand.
+            api.SNAP_MAX_AGE = wait * 2 + 5 if wait > 0 else 0
+            poked = poke.is_set()
+            poke.clear()
+            if wait > 0:
+                if poked or recheck:
+                    api._chats_cache = None   # Beeper hat gerade etwas gemeldet: nicht die bis zu 5 s alte Liste nehmen
+                before = state.get("sig")
+                was_recheck = recheck
+                last_start = asyncio.get_running_loop().time()
+                try:
+                    await check(state)
+                    same = before is not None and state.get("sig") == before
+                    recheck = poked and same and not was_recheck
+                    if ws_up and not poked and not was_recheck and before is not None and not same:
+                        # Sicherheitsnetz fand etwas, das der Live-Kanal nicht gemeldet hat (Kanal hängt, ohne abzureißen?)
+                        if last_start - state.get("miss_at", -WS_MISS_LOG_S) >= WS_MISS_LOG_S:
+                            state["miss_at"] = last_start
+                            log.warning("Live-Kanal hat eine Änderung nicht gemeldet – erst die Abfrage hat sie gefunden")
+                except Exception as e:  # noqa: BLE001 – live darf nie sterben
+                    log.warning("Live-Abgleich: %s", e)
+                    wait = max(wait, 30)
+                    recheck = False
+                    api.SNAP_MAX_AGE = 0   # Abgleich hakt: die App baut selbst frisch (mit dem letzten Stand als Rückfall)
+            else:
+                state.pop("sig", None)
+                recheck = False
+            if recheck:
+                wait = max(WS_RECHECK_S, last_start + WS_MIN_GAP_S - asyncio.get_running_loop().time())
+            # Warten, bis die Pause um ist, Beeper etwas meldet oder die App auf-/zugeht (dann gelten andere Abstände)
+            loop_ = asyncio.get_running_loop()
+            end = loop_.time() + (wait if wait > 0 else 2)
+            open_before = bool(bus.count())
+            while loop_.time() < end and bool(bus.count()) == open_before:
+                try:
+                    await asyncio.wait_for(poke.wait(), timeout=min(2, max(0.05, end - loop_.time())))
+                except asyncio.TimeoutError:
+                    continue
+                if wait > 0:
+                    # weitere Meldungen derselben Nachricht mitnehmen; höchstens alle WS_MIN_GAP_S ein Abgleich, Meldungen dazwischen fasst der nächste zusammen
+                    await asyncio.sleep(max(WS_SETTLE_S, last_start + WS_MIN_GAP_S - loop_.time()))
+                    break
+                poke.clear()   # gerade gar keine Abfrage nötig (alles aus): Meldung verwerfen
+    finally:
+        if listener:
+            listener.cancel()

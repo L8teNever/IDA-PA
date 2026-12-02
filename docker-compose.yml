@@ -161,6 +161,8 @@ services:
       MAIL_URL: ${CHATS_MAIL_URL:-http://mail:8000}            # Codes aus Mails (Einstellungen → Bestätigungscodes); leer = aus
       WHISPER_URL: ${WHISPER_URL:-http://whisper:8000}         # lokale Umwandlung von Sprachnachrichten (Dienst whisper); leer = nur Beeper
       IGSTORIES_URL: ${IGSTORIES_URL:-http://igstories:8000}   # Instagram-Storys im Chat (Dienst igstories, Chat-Info → Instagram-Storys); leer = aus
+      WHATSAPP_URL: ${WHATSAPP_URL:-http://whatsapp:8000}      # WhatsApp-Status (Ring ums Profilbild) und „online“ (Dienst whatsapp, Einstellungen → WhatsApp); leer = aus
+      WHATSAPP_TOKEN: ${WHATSAPP_TOKEN:-}
       IDA_URL: ${CHATS_IDA_URL:-http://app:8000}   # Tippfehler per Claude Haiku (Einstellungen → Tippfehler in IDA); leer = nur das lokale T5-Modell
     volumes:
       - chats-data:/data       # chats.db: gemerkte Nachrichten (Gelöschtes bleibt lesbar), umgewandelte Sprachnachrichten (Text bleibt gesichert), Einstellungen, Geplantes
@@ -216,6 +218,23 @@ services:
     volumes:
       - igstories-data:/data   # session.json (Sitzung + Gerät), igstories.db, media/
     mem_limit: ${IGSTORIES_MEM:-512m}
+    labels:
+      com.centurylinklabs.watchtower.enable: "true"
+
+  # IDA WhatsApp (Rust) – hängt sich wie WhatsApp Web als verknüpftes Gerät an dein WhatsApp und liefert IDA Chats die Status deiner
+  # Kontakte (Ring ums Profilbild) und ihren Online-Status. Anmeldung einmal per QR-Code in IDA Chats → Einstellungen → WhatsApp; die Sitzung
+  # liegt im Volume whatsapp-data und übersteht Updates und Neustarts. Liest nur mit (kein „Gesehen“), gilt dabei dauerhaft als online.
+  # Kein Port nach außen: nur chats fragt hier (Bearer WHATSAPP_TOKEN). Siehe docs/WHATSAPP.md
+  whatsapp:
+    image: ${WHATSAPP_IMAGE:-ghcr.io/l8tenever/ida-whatsapp:latest}
+    pull_policy: always
+    restart: unless-stopped
+    stop_grace_period: 20s     # Zeit zum sauberen Trennen, damit die Sitzung vollständig gespeichert ist
+    environment:
+      WA_TOKEN: ${WHATSAPP_TOKEN:-}
+    volumes:
+      - whatsapp-data:/data    # whatsapp.db (Sitzung/Schlüssel – nicht löschen, sonst neu scannen), status.json, media/
+    mem_limit: ${WHATSAPP_MEM:-512m}
     labels:
       com.centurylinklabs.watchtower.enable: "true"
 
@@ -609,6 +628,7 @@ volumes:
   korrektur-data:
   whisper-data:
   igstories-data:
+  whatsapp-data:
   piper-data:
   docs-data:
   launcher-data:

@@ -1,5 +1,5 @@
 # Tests (IDA: SQLite + PostgreSQL, Kalender/Wiki: SQLite, Code), dann Images bauen und nach GHCR pushen
-# (ghcr.io/<owner>/<repo>:latest, ida-kalender:latest, ida-wiki:latest, ida-code:latest, ida-dashboard:latest, ida-tasks:latest, ida-html:latest, ida-docs:latest, ida-launcher:latest, ida-google-stack:latest, ida-mail:latest, ida-chats:latest, ida-korrektur:latest, ida-whisper:latest, ida-igstories:latest, ida-piper:latest, ida-health:latest, ida-info:latest).
+# (ghcr.io/<owner>/<repo>:latest, ida-kalender:latest, ida-wiki:latest, ida-code:latest, ida-dashboard:latest, ida-tasks:latest, ida-html:latest, ida-docs:latest, ida-launcher:latest, ida-google-stack:latest, ida-mail:latest, ida-chats:latest, ida-korrektur:latest, ida-whisper:latest, ida-igstories:latest, ida-piper:latest, ida-health:latest, ida-info:latest, ida-whatsapp:latest).
 name: Test & Docker-Image
 
 on:
@@ -287,8 +287,22 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
+  whatsapp-test:
+    # IDA WhatsApp (Rust): Clippy ohne Warnungen
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: whatsapp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "whatsapp" }
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
   image:
-    needs: [test, kalender-test, kalender-frontend-test, wiki-test, code-test, dashboard-test, tasks-test, docs-test, google-test, launcher-test, mail-test, chats-test, korrektur-test, whisper-test, igstories-test, piper-test, health-test, info-test]
+    needs: [test, kalender-test, kalender-frontend-test, wiki-test, code-test, dashboard-test, tasks-test, docs-test, google-test, launcher-test, mail-test, chats-test, korrektur-test, whisper-test, igstories-test, piper-test, health-test, info-test, whatsapp-test]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     strategy:
@@ -313,6 +327,7 @@ jobs:
           - { name: piper, dockerfile: piper/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-piper" }
           - { name: health, dockerfile: health/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-health" }
           - { name: info, dockerfile: info/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-info" }
+          - { name: whatsapp, dockerfile: whatsapp/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-whatsapp" }
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3

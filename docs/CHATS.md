@@ -11,6 +11,16 @@ Browser (chats.example.com, Cloudflare Access) ──> chats :8000 ──MCP─�
   dieselbe wie beim Beeper-Anbieter in IDA).
 * **Live, aber sparsam:** Nur solange die App irgendwo offen (und sichtbar) ist, fragt der Dienst alle `LIVE_POLL_S` Sekunden (Standard 5)
   die erste Seite der Chatliste ab und meldet geänderte per Server-Sent Events (`/api/v1/stream`).
+* **Live-Kanal zu Beeper (seit 02.12.2026):** Hauptweg ist Beepers WebSocket `/v1/ws` (`live.listen()`): Nach `ready` meldet sich der Dienst mit
+  `{"type":"subscriptions.set","chatIDs":["*"]}` an; jedes `chat.upserted`/`chat.deleted`/`message.upserted`/`message.deleted` weckt den Abgleich sofort
+  (0,4 s sammeln, Chatliste ohne 5-s-Zwischenspeicher; findet er nichts Neues, 1,5 s später einmal nachsehen – Beepers Liste hinkt manchmal nach).
+  Neue Nachrichten und Benachrichtigungen kommen so in unter einer Sekunde. Solange der Kanal steht, ist die Abfrage nur Sicherheitsnetz alle
+  `LIVE_BACKUP_S` Sekunden (Standard 45); reißt er ab (PC schläft, Beeper/Proxy neu gestartet), gelten sofort wieder `LIVE_POLL_S`/`PUSH_POLL_S`, und er
+  verbindet sich mit wachsender Pause (1 s … 30 s) neu. `LIVE_WS=false` schaltet den Kanal ab. Bei einer neuen Nachricht schickt Beeper nur
+  `message.upserted` (meist zweimal), kein `chat.upserted`. Tippen und Online-Status gibt es über den Kanal nicht (auch nicht in Beepers Datenbank).
+  **Proxy:** Der Weg läuft über den Proxy vor Beeper Desktop (`proxy.py`, siehe Sprachnachrichten/413). Der reichte bis 02.12.2026 nur HTTP durch –
+  Cloudflare meldete 101, danach kam aiohttps `400 Invalid method`. Seitdem hat er die Route `ws_proxy` für `GET /v1/ws` (vor dem Catch-All, gleiche
+  Token-Prüfung, ohne `beeper_lock`, `heartbeat=30` wegen Cloudflares Leerlauf-Trennung); Sicherung `proxy.py.bak-20261202`.
 * **Beeper-Sammelchats:** Hat Beeper Chats selbst zusammengeführt (z. B. WhatsApp + Instagram einer Person), zeigt die App die Chats dahinter
   einzeln und führt sie einmalig als eigene Gruppe zusammen (Name aus Beeper; steckt einer schon in einer Gruppe, kommen die anderen dazu).
   Danach ist es eine normale Gruppe der App – auflösen, umbenennen, Chats herausnehmen; derselbe Sammelchat wird nie wieder übernommen
@@ -522,6 +532,11 @@ Chat-Info eines Instagram-Chats → **Instagram-Storys**: Neue Storys der Person
 Darüber steht „📖 Story von …“, bei Enge Freunden in Grün. Gelöschte und abgelaufene Storys bleiben mit Hinweis stehen. Der Modus ist pro
 Person einstellbar, auch für jeden Instagram-Chat in einer Zusammenführung: Aus (Standard), Still, Als neu oder Neu mit Push.
 Den Kontakt zu Instagram hält der Dienst `igstories` (`IGSTORIES_URL`), Details in [IGSTORIES.md](IGSTORIES.md).
+
+## WhatsApp-Status und „online“
+
+Hat ein WhatsApp-Kontakt einen Status, liegt ein durchgehender grüner Ring um sein Profilbild, in der Liste und oben im Chat. Hast du ihn gesehen, wird der Ring grau. Antippen öffnet den Status. Neben dem Namen steht „online“, im Chat-Kopf sonst „zuletzt online …“.
+Das liefert der Dienst `whatsapp` (`WHATSAPP_URL`, `WHATSAPP_TOKEN`), angemeldet per QR-Code unter Einstellungen → Konten & Dienste → WhatsApp. Details in [WHATSAPP.md](WHATSAPP.md).
 
 ## Ältere Nachrichten
 

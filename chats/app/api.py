@@ -465,8 +465,9 @@ async def build_list(q: str = "", unread: bool = False, inbox: str = "primary", 
     await fill_kinds(items)
     apply_read_hold(items)
     apply_ro(items)
-    from . import igstories
+    from . import igstories, whatsapp
     igstories.apply_list(items)
+    whatsapp.apply_list(items)
     if unread:
         items = [c for c in items if c["unread"]]
     try:   # „Chat löschen“ (keep.py): ausgeblendet, bis eine neue Nachricht kommt; die Suche findet ihn aber (neu anschreiben)
@@ -2560,8 +2561,9 @@ async def pinned() -> list[dict]:
     out = await fill_kinds(await fill_nets((loc + [x for x in b_pins if x["id"] not in seen])[:PIN_MAX]))
     apply_read_hold(out)
     apply_ro(out)
-    from . import igstories
+    from . import igstories, whatsapp
     igstories.apply_list(out)
+    whatsapp.apply_list(out)
     _pins = (time.monotonic(), out)
     return out
 

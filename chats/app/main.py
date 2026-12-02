@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import api, communities, compact, export, ida, igstories, keep, live, mailcodes, org, push, schedule, smartcopy, stats, stt, untis
+from . import api, communities, compact, export, ida, igstories, keep, live, mailcodes, org, push, schedule, smartcopy, stats, stt, untis, whatsapp
 from .config import get_settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -47,10 +47,13 @@ async def lifespan(app: FastAPI):
     mail_task = asyncio.create_task(mailcodes.loop())   # Codes aus Mails (nur wenn eingeschaltet und die App offen ist)
     stats_task = asyncio.create_task(stats.startup_loop()) if get_settings().archive_poll_s > 0 else None
     ig_task = asyncio.create_task(igstories.loop()) if get_settings().igstories_url else None   # Instagram-Storys im Chat
+    wa_task = asyncio.create_task(whatsapp.loop()) if get_settings().whatsapp_url else None   # WhatsApp-Status und „online“
     compact_task = asyncio.create_task(compact.loop())   # gleiche Dateien nur einmal, nachts die Datenbank verkleinern
     log.info("Chats bereit")
     yield
     compact_task.cancel()
+    if wa_task:
+        wa_task.cancel()
     task.cancel()
     ida_task.cancel()
     untis_task.cancel()
@@ -88,6 +91,7 @@ def create_app() -> FastAPI:
     app.include_router(untis.router)   # vor api: /chats/untis:…/… sind WebUntis-Nachrichten
     app.include_router(keep.router)   # vor api: /chats/kept:…/… sind gesicherte Chats
     app.include_router(igstories.router)
+    app.include_router(whatsapp.router)
     app.include_router(communities.router)
     app.include_router(api.router)
     app.include_router(stats.router)

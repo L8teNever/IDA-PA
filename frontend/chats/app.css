@@ -1877,3 +1877,18 @@ body.light ::-webkit-scrollbar-thumb:hover { background-color: rgba(0,0,0,.35); 
 .comm-row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .comm-row.unread .comm-t b { font-weight: 700; }
 .comm-row .cnt { margin-left: 8px; }
+
+/* WhatsApp (whatsapp.py): Status als durchgehender Ring ums Profilbild (innen hohl, das Bild bleibt sichtbar), „online“ neben dem Namen */
+.igring.waring { background: #25d366; }
+.igring.waring.seen { background: color-mix(in srgb, var(--on-surface) 45%, transparent); }
+.rtn { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px; }
+.rtn .rtitle { flex: 0 1 auto; min-width: 0; }
+.waon { flex: none; font-size: 12px; font-weight: 500; color: #1fa855; white-space: nowrap; }
+.waon.ls { color: var(--muted); font-weight: 400; }
+.chead .t .tn { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.chead .t .tn b { flex: 0 1 auto; min-width: 0; }
+.chead .t .tn .wat { flex: none; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sv-text { position: absolute; inset: 0; display: grid; place-items: center; padding: 40px 28px; box-sizing: border-box; background: #128c7e; color: #fff;
+  font-size: clamp(20px, 5vw, 28px); line-height: 1.35; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }
+.waqr { display: grid; place-items: center; padding: 12px 0 4px; }
+.waqr img { width: 240px; height: 240px; background: #fff; border-radius: 12px; padding: 8px; }

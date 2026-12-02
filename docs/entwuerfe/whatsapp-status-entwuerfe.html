@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IDA Chats – Entwürfe: WhatsApp-Status &amp; Online-Anzeige</title>
+<style>
+  :root {
+    --accent: #7ee2b8; --accent-rgb: 126,226,184; --on-accent: #003824;
+    --container: #0f2e22; --on-container: #b8f3d6;
+    --surface: #121316; --surface-high: #1d1f23; --surface-highest: #282a2f;
+    --on-surface: #e3e2e6; --muted: #9a9ca3; --line: rgba(255,255,255,.06);
+    --seen: #4a4d55; --online: #5ee08f;
+    --spring: cubic-bezier(.34,1.56,.64,1);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #000; color: var(--on-surface);
+    font-family: "Google Sans Flex","Google Sans",Roboto,system-ui,sans-serif; }
+  header.top { padding: 32px 24px 8px; max-width: 1400px; margin: 0 auto; }
+  header.top h1 { margin: 0 0 6px; font-weight: 500; font-size: 26px; }
+  header.top p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.5; max-width: 820px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+  .legend span { font-size: 12px; background: var(--surface-high); color: var(--muted); padding: 4px 10px; border-radius: 10px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(400px, 1fr)); gap: 20px; padding: 20px 24px 60px; max-width: 1400px; margin: 0 auto; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 28px; overflow: hidden; display: flex; flex-direction: column; }
+  .card h2 { margin: 0; padding: 18px 20px 2px; font-size: 17px; font-weight: 500; display: flex; gap: 10px; align-items: baseline; }
+  .card h2 .n { color: var(--on-accent); background: var(--accent); border-radius: 10px; font-size: 13px; font-weight: 600; padding: 1px 8px; }
+  .card .d { padding: 0 20px 12px; color: var(--muted); font-size: 13px; line-height: 1.45; }
+  .lbl { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); padding: 10px 20px 4px; }
+  .list { padding: 0 8px; }
+  .row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 20px; }
+  .row:hover { background: var(--surface-high); }
+  .rmain { flex: 1; min-width: 0; }
+  .rtop { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+  .rtitle { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row.unread .rtitle { font-weight: 600; }
+  .rtime { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .rsub { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; }
+  .rsub .txt { overflow: hidden; text-overflow: ellipsis; }
+  .cnt { min-width: 22px; height: 22px; padding: 0 7px; border-radius: 11px; background: var(--accent); color: var(--on-accent); font-size: 12px; font-weight: 600; display: grid; place-items: center; margin-left: auto; flex: none; }
+  .heads { border-top: 1px solid var(--line); margin-top: 8px; padding-bottom: 10px; }
+  .chead { display: flex; align-items: center; gap: 10px; padding: 10px 16px; }
+  .chead + .chead { border-top: 1px solid var(--line); }
+  .chead .t { flex: 1; min-width: 0; }
+  .chead .t b { display: block; font-weight: 500; font-size: 16px; }
+  .chead .t small { color: var(--muted); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+  .chead .ic { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: var(--muted); }
+
+  /* ---------- Avatar-Grundbau ---------- */
+  .avw { position: relative; width: 44px; height: 44px; flex: none; }
+  .chead .avw { width: 40px; height: 40px; }
+  .av { position: absolute; inset: 0; border-radius: 50%; display: grid; place-items: center; font-weight: 600; font-size: 17px; overflow: hidden; }
+  .chead .av { font-size: 15px; }
+  .ring { position: absolute; inset: -4px; width: calc(100% + 8px); height: calc(100% + 8px); pointer-events: none; overflow: visible; }
+  .dot { position: absolute; right: -1px; bottom: -1px; width: 13px; height: 13px; border-radius: 50%; background: var(--online); border: 2.5px solid var(--surface); }
+  .badge { position: absolute; top: -5px; right: -6px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: 700; display: grid; place-items: center; border: 2px solid var(--surface); }
+  .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; padding: 2px 8px; border-radius: 10px; background: var(--surface-high); color: var(--muted); }
+  .pill.on { background: rgba(94,224,143,.14); color: var(--online); }
+  .pill.st { background: var(--container); color: var(--on-container); }
+  .pd { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; flex: none; }
+  .pulse { animation: pulse 1.8s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(94,224,143,.55); } 60% { box-shadow: 0 0 0 6px rgba(94,224,143,0); } }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes breathe { 0%,100% { opacity: .55; transform: scale(1); } 50% { opacity: 1; transform: scale(1.06); } }
+  .on-txt { color: var(--online); }
+
+  /* V3: gestrichelter, langsam drehender Ring */
+  .v3 .ring.new { animation: spin 14s linear infinite; }
+  /* V5: Leuchten */
+  .v5 .glow { position: absolute; inset: -6px; border-radius: 50%; background: radial-gradient(circle, rgba(var(--accent-rgb),.55) 45%, rgba(var(--accent-rgb),0) 72%); animation: breathe 2.6s ease-in-out infinite; }
+  .v5 .glow.seen { background: radial-gradient(circle, rgba(255,255,255,.14) 45%, rgba(255,255,255,0) 72%); animation: none; }
+  /* V8: Status-Leiste oben */
+  .stories { display: flex; gap: 14px; padding: 6px 20px 12px; overflow-x: auto; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+  .story { display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); width: 58px; }
+  .story .avw { width: 52px; height: 52px; }
+  .story .av { font-size: 19px; }
+  .story.add .av { background: var(--surface-high); color: var(--accent); font-size: 26px; font-weight: 400; }
+  /* V10: Squircle */
+  .v10 .av { border-radius: 30%; }
+  .v10 .sq { position: absolute; inset: -4px; border-radius: 34%; border: 2.5px solid var(--accent); }
+  .v10 .sq.seen { border-color: var(--seen); }
+  .v10 .tab { position: absolute; left: 50%; bottom: -6px; transform: translateX(-50%); height: 6px; width: 18px; border-radius: 3px; background: var(--online); border: 2px solid var(--surface); box-sizing: content-box; }
+  /* V7: Fortschrittsring */
+  .v7 .ring circle.track { stroke: var(--seen); }
+  /* V6: Doppelring */
+  .v6 .inner { position: absolute; inset: -2px; border-radius: 50%; border: 2px solid var(--online); }
+  /* V4 */
+  .v4 .sticon { position: absolute; top: -4px; right: -4px; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); border: 2px solid var(--surface); display: grid; place-items: center; }
+  .v4 .sticon.seen { background: var(--surface-highest); }
+  .v4 .sticon svg { width: 10px; height: 10px; }
+  /* V9 */
+  .v9 .sdot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); display: inline-block; }
+  .seenbar { height: 3px; border-radius: 2px; background: var(--accent); width: 26px; display: inline-block; }
+
+  footer { text-align: center; color: var(--muted); font-size: 12px; padding: 0 24px 40px; }
+  @media (max-width: 460px) { .grid { grid-template-columns: 1fr; padding: 16px 10px 40px; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>WhatsApp-Status &amp; Online-Anzeige in IDA Chats – 10 Entwürfe</h1>
+  <p>Jede Karte zeigt die Chatliste mit drei Beispielen und darunter den Chat-Kopf, einmal mit „online“ und einmal mit „zuletzt online“. Farben, Schrift und Größen sind die von IDA Chats (Schwarz, Mint als Akzent). Fahr mit der Maus über die Zeilen, und die Animationen laufen live.</p>
+  <div class="legend">
+    <span>Lena: 3 neue Status · gerade online</span>
+    <span>Jonas: Status schon angesehen · zuletzt heute 10:42</span>
+    <span>Mama: kein Status · zuletzt gestern 22:15</span>
+  </div>
+</header>
+
+<main class="grid" id="grid"></main>
+<footer>Entwurf, nur zur Ansicht – noch nichts davon ist eingebaut.</footer>
+
+<script>
+const P = [
+  { name: "Lena Maier", ini: "L", bg: "#3b2f5c", fg: "#d9c9ff", st: "new", n: 3, seenN: 0, on: true,  last: "online", lastShort: "online", rel: "jetzt", msg: "Kommst du heute noch vorbei? 😄", time: "11:08", unread: 2 },
+  { name: "Jonas K.",   ini: "J", bg: "#2c4155", fg: "#c4e3ff", st: "seen", n: 2, seenN: 2, on: false, last: "zuletzt online heute um 10:42", lastShort: "10:42", rel: "vor 32 Min.", msg: "Alles klar, bis morgen", time: "10:40", unread: 0 },
+  { name: "Mama",       ini: "M", bg: "#4d3a2a", fg: "#ffd9b8", st: "none", n: 0, seenN: 0, on: false, last: "zuletzt online gestern um 22:15", lastShort: "gestern", rel: "gestern", msg: "Denk an Sonntag!", time: "gestern", unread: 0 },
+];
+
+/* SVG-Ring: n Segmente, die ersten 'seen' grau, Rest Mint (bzw. Verlauf) */
+function ring(p, o = {}) {
+  if (p.st === "none") return "";
+  const r = 25, c = 2 * Math.PI * r, n = Math.max(1, p.n), gap = n > 1 ? (o.gap ?? 4) : 0;
+  const seg = c / n - gap, w = o.w ?? 2.6;
+  let s = "";
+  for (let i = 0; i < n; i++) {
+    const seen = p.st === "seen" || i < p.seenN;
+    const col = seen ? "var(--seen)" : (o.grad ? "url(#g" + o.grad + ")" : "var(--accent)");
+    s += `<circle cx="26" cy="26" r="${r}" fill="none" stroke="${col}" stroke-width="${w}" stroke-linecap="round"
+      stroke-dasharray="${o.dash ? "3 4" : seg + " " + (c - seg)}" stroke-dashoffset="${-i * (c / n)}" ${o.dash && n > 1 ? "" : ""}/>`;
+    if (o.dash) break;
+  }
+  const defs = o.grad ? `<defs><linearGradient id="g${o.grad}" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#b8f3d6"/><stop offset=".5" stop-color="#7ee2b8"/><stop offset="1" stop-color="#3fb6c9"/></linearGradient></defs>` : "";
+  return `<svg class="ring ${p.st}" viewBox="0 0 52 52" style="transform:rotate(-90deg)${o.dash && p.st === 'new' ? '' : ''}">${defs}${s}</svg>`;
+}
+const av = (p, inner = "", outer = "") =>
+  `<div class="avw">${outer}<div class="av" style="background:${p.bg};color:${p.fg}">${p.ini}</div>${inner}</div>`;
+const row = (p, a, sub) => `
+  <div class="row ${p.unread ? "unread" : ""}">${a}
+    <div class="rmain">
+      <div class="rtop"><span class="rtitle">${p.name}</span><span class="rtime">${p.time}</span></div>
+      <div class="rsub">${sub ?? `<span class="txt">${p.msg}</span>`}${p.unread ? `<span class="cnt">${p.unread}</span>` : ""}</div>
+    </div></div>`;
+const head = (p, a, small) => `
+  <div class="chead">${a}<div class="t"><b>${p.name}</b><small>${small}</small></div>
+    <span class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></span></div>`;
+const dot = (p, pulse) => p.on ? `<i class="dot ${pulse ? "pulse" : ""}"></i>` : "";
+const lastTxt = p => p.on ? `<span class="on-txt">online</span>` : p.last;
+const statIcon = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><circle cx="12" cy="12" r="8" stroke-dasharray="4 3"/><circle cx="12" cy="12" r="2.5" fill="currentColor" stroke="none"/></svg>`;
+
+const V = [
+  { t: "WhatsApp-Klassiker",
+    d: "Ring ums Profilbild, ein Segment pro Status. Mint heißt neu, grau heißt angesehen. Im Kopf steht schlicht „online“ bzw. „zuletzt online …“, wie bei WhatsApp selbst.",
+    a: p => av(p, "", ring(p)),
+    h: p => lastTxt(p) },
+  { t: "Mint-Verlauf + grüner Punkt",
+    d: "Status-Ring mit Farbverlauf (wie Instagram, aber in Mint). Wer online ist, bekommt unten rechts einen grünen Punkt, der leicht pulsiert.",
+    a: (p, i) => av(p, dot(p, true), ring(p, { grad: "v2" + i, w: 3, gap: 5 })),
+    h: p => p.on ? `<span class="pd pulse" style="color:var(--online)"></span><span class="on-txt">online</span>` : p.last },
+  { t: "Gestrichelt & drehend",
+    d: "Neue Status als gestrichelter Ring, der sich langsam dreht. Angesehene sind ein ruhiger, grauer Strichring. Online steht als kleine Pille im Kopf.",
+    a: p => av(p, dot(p), ring(p, { dash: true, w: 2.4 })),
+    h: p => p.on ? `<span class="pill on"><span class="pd"></span>Online</span>` : `<span class="pill">${p.last}</span>` },
+  { t: "Nur Abzeichen",
+    d: "Kein Ring. Ein kleines Status-Symbol oben rechts am Bild (Mint = neu, grau = gesehen) und der grüne Online-Punkt unten rechts. Die Liste bleibt sehr ruhig.",
+    a: p => av(p, (p.st !== "none" ? `<span class="sticon ${p.st}" style="color:${p.st === "new" ? "var(--on-accent)" : "var(--muted)"}">${statIcon}</span>` : "") + dot(p)),
+    h: p => p.on ? `<span class="on-txt">● online</span>` : p.last },
+  { t: "Leuchten",
+    d: "Statt eines Rings leuchtet das Profilbild sanft in Mint und „atmet“. Schon gesehene Status leuchten nur noch schwach weiß. Zuletzt online steht als relative Zeit da.",
+    a: p => av(p, dot(p), p.st !== "none" ? `<span class="glow ${p.st}"></span>` : ""),
+    h: p => p.on ? `<span class="on-txt">online</span>` : `zuletzt online ${p.rel}` },
+  { t: "Doppelring",
+    d: "Außen der Status-Ring, innen ein dünner grüner Ring, wenn die Person online ist. Beides sieht man auf einen Blick, ohne zusätzlichen Punkt.",
+    a: p => av(p, "", ring(p, { w: 2.4 }) + (p.on ? `<span class="inner"></span>` : "")),
+    h: p => p.on ? `<span class="pill on">online</span>` : `<span class="pill">${p.last.replace("zuletzt online ", "zuletzt ")}</span>` },
+  { t: "Fortschritt + Zahl",
+    d: "Der Ring zeigt, wie viele Status es gibt und wie viele schon angesehen sind. Eine kleine Zahl oben rechts sagt, wie viele neu sind.",
+    a: p => av(p, (p.st === "new" ? `<b class="badge">${p.n - p.seenN}</b>` : "") + dot(p), ring({ ...p, seenN: p.st === "new" ? 1 : p.seenN, n: p.st === "new" ? 4 : p.n }, { w: 3, gap: 3 })),
+    h: p => p.on ? `<span class="on-txt">online</span> · 3 neue Status` : p.last },
+  { t: "Status-Leiste oben",
+    d: "Wie bei WhatsApp oder Instagram: eine Leiste mit allen Status über der Chatliste. In der Liste selbst nur ein dünner Ring, im Kopf ein Hinweis „Status ansehen“.",
+    top: () => `<div class="stories">${[
+        { name: "Mein Status", ini: "+", bg: "", fg: "", st: "none", add: true },
+        { ...P[0] }, { ...P[1] },
+        { name: "Tim", ini: "T", bg: "#25423a", fg: "#bff0dc", st: "new", n: 1, seenN: 0 },
+        { name: "Sarah", ini: "S", bg: "#4a2f3c", fg: "#ffcfe2", st: "new", n: 2, seenN: 1 },
+      ].map(s => `<div class="story ${s.add ? "add" : ""}">${s.add ? av({ ...s, bg: "", fg: "" }) : av(s, "", ring(s, { w: 2.6, gap: 4 }))}<span>${s.name.split(" ")[0]}</span></div>`).join("")}</div>`,
+    a: p => av(p, dot(p), ring(p, { w: 1.8, gap: 3 })),
+    h: p => (p.on ? `<span class="on-txt">online</span>` : p.last) + (p.st === "new" ? ` · <span style="color:var(--accent)">Status ansehen</span>` : "") },
+  { t: "Nur Text, kein Schmuck",
+    d: "Das Profilbild bleibt unverändert. Status und Online stehen klein in der zweiten Zeile, statt der letzten Nachricht, solange etwas Neues da ist.",
+    a: p => av(p),
+    sub: p => p.st === "new" ? `<span class="sdot"></span><span style="color:var(--accent)">${p.n} neue Status</span>${p.on ? ` · <span class="on-txt">online</span>` : ""}`
+                             : p.on ? `<span class="on-txt">online</span>` : `<span class="txt">${p.msg}</span>`,
+    h: p => p.on ? `<span class="on-txt">online</span>` : p.last },
+  { t: "Abgerundetes Quadrat",
+    d: "Profilbilder als „Squircle“ statt Kreis, mit Rahmen für Status. Online zeigt ein kleiner grüner Balken unter dem Bild. Im Kopf steht, seit wann jemand online ist.",
+    a: p => av(p, p.on ? `<span class="tab"></span>` : "", p.st !== "none" ? `<span class="sq ${p.st}"></span>` : ""),
+    h: p => p.on ? `<span class="on-txt">online seit 4 Min.</span>` : p.last },
+];
+
+document.getElementById("grid").innerHTML = V.map((v, i) => `
+  <section class="card v${i + 1}">
+    <h2><span class="n">${i + 1}</span>${v.t}</h2>
+    <div class="d">${v.d}</div>
+    ${v.top ? v.top() : ""}
+    <div class="lbl">Chatliste</div>
+    <div class="list">${P.map((p, k) => row(p, v.a(p, i + "" + k), v.sub ? v.sub(p) : undefined)).join("")}</div>
+    <div class="heads">
+      <div class="lbl">Chat-Kopf</div>
+      ${head(P[0], v.a(P[0], i + "h0"), v.h(P[0]))}
+      ${head(P[1], v.a(P[1], i + "h1"), v.h(P[1]))}
+    </div>
+  </section>`).join("");
+</script>
+</body>
+</html>
