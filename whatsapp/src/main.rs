@@ -209,10 +209,10 @@ impl App {
         let Ok(rd) = std::fs::read_dir(self.data.join("presence")) else { return };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if let Some(day) = name.strip_prefix('d').and_then(|n| n.strip_suffix(".jsonl")).and_then(|n| n.parse::<i64>().ok()) {
-                if day < cut {
-                    let _ = std::fs::remove_file(e.path());
-                }
+            if let Some(day) = name.strip_prefix('d').and_then(|n| n.strip_suffix(".jsonl")).and_then(|n| n.parse::<i64>().ok())
+                && day < cut
+            {
+                let _ = std::fs::remove_file(e.path());
             }
         }
     }
