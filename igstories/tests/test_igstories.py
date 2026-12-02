@@ -365,3 +365,14 @@ def test_caa_reason_shows_instagram_text_without_tokens():
     msg = eng.Engine._final_login_error(err)
     assert msg.startswith("Instagram sagt: „Check your notifications") and "Das war ich" in msg
     assert eng.Engine._caa_reason(RuntimeError("x")) == ""
+
+
+def test_caa_reason_ignores_bloks_parameter_values():
+    """Bloks-Antwort ohne Meldung (nur Rückfall auf den alten Login): keine Parameterwerte als „Instagram sagt“ anzeigen."""
+    err = RuntimeError("needs_upgrade")
+    err.caa_initial_outcome = {"logged_in": False, "reason": "CAA login did not return a session", "result": {
+        "layout": {"bloks_payload": {"tree": '(bk.action.core.TakeLast, "null null", "Deploy: Not in Experiment", "false null null", '
+                                            '"CAA_LOGIN_FALLBACK:legacy", "CAA_REG_DATA_PREFILL:first_name", "CAA_REG_DATA_PREFILL:last_name")'}}}}
+    assert eng.Engine._caa_reason(err) == ""
+    msg = eng.Engine._final_login_error(err)
+    assert msg.startswith("Instagram hat den Login abgelehnt, ohne einen Grund zu nennen") and "Deploy" not in msg and "null" not in msg

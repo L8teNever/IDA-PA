@@ -30,6 +30,11 @@ log = logging.getLogger("igstories")
 REELS_BATCH = 20
 
 
+# Nur Sätze, die nach einer Meldung an den Nutzer klingen – Bloks-Antworten sind voller Parameterwerte („Deploy: Not in Experiment“, „null null“)
+MSG_WORDS = re.compile(r"sorry|wrong|try again|password|passwort|incorrect|falsch|account|konto|confirm|bestätig|suspicious|verdächtig|"
+                       r"eligible|too many|zu viele|error|fehler|invalid|ungültig|find|gefunden|check|prüf|block|gesperrt|wait|warte|"
+                       r"later|später|security|sicherheit|verif|approve|login|anmeld|notification|benachrichtig", re.I)
+
 class Engine:
     def __init__(self) -> None:
         self.cl = None
@@ -265,7 +270,7 @@ class Engine:
                         markers.append(m)
                 for q in re.findall(r'"((?:[^"\\]|\\.){6,240})"', v) or [v]:
                     q = q.replace('\\"', '"').replace("\\n", " ").strip()
-                    if (len(q) <= 240 and " " in q and re.search(r"[A-Za-zÄÖÜäöü]{3,}\s+[A-Za-zÄÖÜäöü]{2,}", q)
+                    if (len(q) <= 240 and " " in q and re.search(r"[A-Za-zÄÖÜäöü]{3,}\s+[A-Za-zÄÖÜäöü]{2,}", q) and MSG_WORDS.search(q)
                             and not re.search(r"[A-Za-z0-9+/_=\-]{28,}", q) and not re.search(r"[{}()\[\];<>]|\bbk\.|https?:", q)
                             and q not in texts):
                         texts.append(q)
@@ -283,7 +288,7 @@ class Engine:
             if outcome.get("reason") and outcome["reason"] != "CAA login did not return a session":
                 walk(str(outcome["reason"]) + " ")
         walk(getattr(e, "caa_actions", None) or [])
-        parts = texts[:3] + [m for m in markers if not m.startswith("CAA_LOGIN_FALLBACK")][:2]
+        parts = texts[:3] + [m for m in markers if not m.startswith(("CAA_LOGIN_FALLBACK", "CAA_REG_DATA_PREFILL"))][:2]
         return " · ".join(parts)[:300]
 
     @classmethod
@@ -294,7 +299,8 @@ class Engine:
         if reason:
             log.warning("Instagram-Login abgelehnt, Antwort von Instagram: %s", reason)
         if isinstance(e, getattr(ex, "ClientNeedsUpgradeError", ())) or getattr(e, "caa_initial_outcome", None) is not None:
-            return ((f"Instagram sagt: „{reason}“. " if reason else "Instagram lehnt den Passwort-Login ab. ")
+            return ((f"Instagram sagt: „{reason}“. " if reason
+                     else "Instagram hat den Login abgelehnt, ohne einen Grund zu nennen (neuer Login: keine Sitzung, alter Login: „App veraltet“). ")
                     + "Meist hilft: in der Instagram-App am Handy „Das war ich“ bestätigen (Benachrichtigung oder Einstellungen → "
                     "Sicherheit → Login-Aktivität), Passwort prüfen und mit dem Benutzernamen statt der E-Mail anmelden. "
                     "Danach einmal neu anmelden – die Sitzung wird gemerkt und hält Monate.")[:600]
