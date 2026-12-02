@@ -33,6 +33,7 @@ FIND_MAX = 5           # höchstens so viele Suchen pro Abgleich
 _state: dict = {"map": {}, "jids": [], "map_at": 0.0, "statuses": [], "presence": {}, "watch": "", "info": {}}
 # Chats außerhalb der neuesten 200, die erst über einen Status gefunden wurden ({Chat-ID: [Kennungen]}), und erfolglose Suchen
 _extra: dict[str, list[str]] = {}
+_extra_info: dict[str, dict] = {}   # Name und Netzwerk dieser Chats (für die Liste „Status“, die sie auch zeigt, wenn sie nicht geladen sind)
 _miss: dict[str, float] = {}
 
 
@@ -111,6 +112,7 @@ async def find_chat(num: str) -> tuple[str, list[str]] | None:
             continue
         ids, _ = ids_of(r.json())
         if num in ids:
+            _extra_info[c["id"]] = {"title": c.get("title") or "", "network": c.get("network") or ""}
             return c["id"], ids
     return None
 
@@ -234,6 +236,8 @@ async def chat_info(chat_id: str):
         try:
             r = await api.rest_get(f"/v1/chats/{quote(chat_id, safe='')}")
             ids = ids_of(r.json())[0] if r.status_code == 200 else []
+            if ids:
+                _extra_info[chat_id] = {"title": str(r.json().get("title") or ""), "network": "whatsapp"}
         except HTTPException:
             ids = []
         if ids:
@@ -252,6 +256,24 @@ async def chat_info(chat_id: str):
     items = [{"id": s["id"], "at": s["at"], "kind": s["kind"], "text": s.get("text") or "", "name": s.get("name") or "",
               "url": _media_url(s["file"]) if s.get("file") else "", "seen": s["id"] in seen} for s in _statuses_for(ids)]
     return {"items": items, "presence": _presence_for(ids)}
+
+
+@router.get("/whatsapp/chats")
+async def status_chats():
+    """Liste „Status“: alle Chats, deren Person gerade einen WhatsApp-Status hat (auch ältere außerhalb der neuesten 200),
+    mit Anzahl, „alles gesehen?“ und Zeit des neuesten Status. Läuft der Status ab, fällt der Chat von selbst raus."""
+    if not enabled() or not _state["map"] or not _state["statuses"]:
+        return {"items": []}
+    seen = _seen_ids()
+    out = []
+    for cid, ids in _state["map"].items():
+        st = _statuses_for(ids)
+        if not st:
+            continue
+        out.append({"id": cid, "n": len(st), "seen": all(s["id"] in seen for s in st), "at": max(float(s.get("at") or 0) for s in st),
+                    **_extra_info.get(cid, {})})
+    out.sort(key=lambda x: (x["seen"], -x["at"]))
+    return {"items": out}
 
 
 class SeenIn(BaseModel):

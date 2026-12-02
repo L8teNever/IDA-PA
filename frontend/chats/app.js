@@ -127,6 +127,7 @@ function back() {
   if (history.state?.fromList) history.back();   // davor liegt die Übersicht
   else go(null, false);
 }
+const WA_CHATS = new Map();   // Liste „Status“ (waChats weiter unten) – früh, weil drawList sie braucht
 S.f = readFilter();   // per Link oder Neuladen mit Filter geöffnet
 window.addEventListener("popstate", () => {
   if ($("#attpanel") && !readAtt()) closeAtt(true);           // Zurück-Taste schließt das Plus-Menü
@@ -851,6 +852,7 @@ const snapNew = (c) => (c?.merged ? c.merged.filter(snapNet) : snapNet(c) ? [c] 
 function shown(c) {
   if (S.q || S.f === "archive") return true;
   if (S.f === "snap") return isSnapChat(c);
+  if (S.f === "wast") return [c, ...(c.merged || [])].some((m) => waSt(m)?.n || WA_CHATS.get(m.id)?.n);
   const l = labelOf(); if (l) return inLabel(l, c);
   const v = visOf(c);
   if (S.f === "hidden") return !!v;
@@ -1653,7 +1655,7 @@ function drawList() {
   const all0 = collapse(showPins ? raw.filter((c) => !pinIds.has(c.id)) : raw).filter((c) => !pinGrp.has(c.id));
   const all = S.q || S.f === "hidden" ? all0 : commCollapse(all0);   // Suche und „Ausgeblendet“ zeigen die Gruppen einzeln
   const qr = S.q ? qRanker(S.q) : null;
-  const rest = (S.f === "unread" && !S.q ? all.filter(left) : all.filter(shown)).sort((a, b) => qr ? qr(a) - qr(b) || (b.at || "").localeCompare(a.at || "") : (S.f === "snap" && snapNew(b) - snapNew(a)) || (b.at || "").localeCompare(a.at || ""));
+  const rest = (S.f === "unread" && !S.q ? all.filter(left) : all.filter(shown)).sort((a, b) => qr ? qr(a) - qr(b) || (b.at || "").localeCompare(a.at || "") : (S.f === "snap" && snapNew(b) - snapNew(a)) || (S.f === "wast" && waOrd(a) - waOrd(b)) || (b.at || "").localeCompare(a.at || ""));
   // Listen und „Ausgeblendet“: Chats, die (noch) nicht geladen sind, kommen aus dem Gemerkten dazu
   const lb = labelOf();
   if (!S.q && (lb || S.f === "hidden")) {
@@ -1665,6 +1667,14 @@ function drawList() {
     const have = new Set(rest.flatMap((c) => [c.id, ...(c.merged || []).map((m) => m.id)]));
     for (const x of DIR.values()) if (snapNet(x) && !have.has(x.id)) { const c = rowChat(grpOf(x.id)?.id || x.id); if (c && !have.has(c.id)) { have.add(c.id); rest.push(c); } }
   }
+  if (!S.q && S.f === "wast") {   // Status-Chats, die (noch) nicht geladen sind (ältere Chats), kommen aus der Liste des Dienstes dazu
+    const have = new Set(rest.flatMap((c) => [c.id, ...(c.merged || []).map((m) => m.id)]));
+    for (const x of WA_CHATS.values()) if (!have.has(x.id)) {
+      const c = rowChat(grpOf(x.id)?.id || x.id) || withName({ id: x.id, title: x.title || "WhatsApp-Kontakt", network: x.network || "whatsapp", type: "single", unread: 0 });
+      if (c && !have.has(c.id)) { have.add(c.id); rest.push(c); }
+    }
+    rest.sort((a, b) => waOrd(a) - waOrd(b));
+  }
   // Zähler (Titel, App-Symbol): ausgeblendete Chats zählen nicht mit
   const n = [...pinned, ...collapse([...S.chats, ...extraRows()].filter((c) => !pinIds.has(c.id))).filter((c) => visOf(c) !== "hidden")].reduce((a, c) => a + left(c), 0);
   document.title = n ? `(${n}) Chats` : "Chats";
@@ -1672,7 +1682,7 @@ function drawList() {
   if (navigator.setAppBadge) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
   if (!rest.length && !pinned.length && !S.next) {
     const [ic, t] = S.q ? ["search_off", S.busyQ ? "Suche …" : "Nichts gefunden."] : lb ? ["label", `Noch niemand in „${esc(lb.name)}“. Chat lange drücken → Listen.`]
-      : S.f === "hidden" ? ["visibility", "Nichts ausgeblendet."] : S.f === "unread" ? ["done_all", "Alles gelesen."] : S.f === "snap" ? ["photo_camera", "Keine Snapchat-Chats."] : ["forum", "Keine Chats."];
+      : S.f === "hidden" ? ["visibility", "Nichts ausgeblendet."] : S.f === "unread" ? ["done_all", "Alles gelesen."] : S.f === "snap" ? ["photo_camera", "Keine Snapchat-Chats."] : S.f === "wast" ? ["motion_photos_on", WA.state && WA.state !== "verbunden" ? "WhatsApp ist nicht verbunden (Einstellungen → Konten & Dienste)." : "Gerade hat niemand einen Status."] : ["forum", "Keine Chats."];
     $("#list").innerHTML = `<div class="empty"><span class="ms">${ic}</span>${t}</div>`; return;
   }
   const row = (c, pin) => `<div class="row ${left(c) ? "unread" : ""} ${c.id === S.id ? "sel" : ""}" data-id="${esc(c.id)}">
@@ -1713,7 +1723,7 @@ $("#list").addEventListener("click", (e) => {
   go(r.dataset.id);
 });
 // Filter (Alle / Ungelesen / Ausgeblendet / Archiv / eigene Listen) hinter dem Filter-Knopf links in der Leiste unten; das Menü klappt nach oben auf
-const FILTERS = [["all", "forum", "Alle"], ["unread", "mark_chat_unread", "Ungelesen"], ["snap", "photo_camera", "Snapchat"], ["hidden", "visibility_off", "Ausgeblendet"], ["archive", "archive", "Archiv"]];
+const FILTERS = [["all", "forum", "Alle"], ["unread", "mark_chat_unread", "Ungelesen"], ["snap", "photo_camera", "Snapchat"], ["wast", "motion_photos_on", "Status"], ["hidden", "visibility_off", "Ausgeblendet"], ["archive", "archive", "Archiv"]];
 const filters = () => [...FILTERS, ...ORG.labels.map((l) => [`l:${l.id}`, "label", l.name])];
 function fbtnState() { const b = $("#fbtn"), f = filters().find((x) => x[0] === S.f); b.classList.toggle("on", S.f !== "all"); b.setAttribute("aria-label", `Filter: ${f ? f[2] : "Alle"}`); }
 function setFilter(f, push = true) {
@@ -1722,9 +1732,10 @@ function setFilter(f, push = true) {
   // Listen und „Ausgeblendet“ brauchen dieselbe Liste wie „Alle“ – dann nicht neu laden, nur anders filtern
   // „Ungelesen“ ebenso: die Zahlen stehen schon in der geladenen Liste, also sofort filtern; im Hintergrund holt der Dienst ungelesene Chats
   // dazu, die weiter unten (nicht geladen) liegen, und mischt sie ein – die volle Liste bleibt dabei erhalten (S.full)
-  const same = (x) => x === "all" || x === "hidden" || x === "snap" || x.startsWith("l:") || (x === "unread" && S.full);
+  const same = (x) => x === "all" || x === "hidden" || x === "snap" || x === "wast" || x.startsWith("l:") || (x === "unread" && S.full);
   const reuse = same(f) && same(S.f) && S.chats.length;
   S.f = f; fbtnState();
+  if (f === "wast") waChats();
   if (reuse) { drawList(); listIn(); $("#list").scrollTop = 0; if (f === "unread") loadChats({ quiet: true, merge: true }); }
   else { S.chats = []; loadChats(); }
 }
@@ -3218,6 +3229,20 @@ function waRing(c, av, attr = 'data-a="wasview"') {
   const w = waSt(c); if (!w?.n) return av;
   return `<span class="igring waring ${w.seen ? "seen" : ""}" ${attr} role="button" aria-label="Status ansehen" title="Status ansehen">${av}</span>`;
 }
+// Liste „Status“ (Filter): alle Chats mit aktuellem WhatsApp-Status, auch ältere, die nicht geladen sind. Kommt von /whatsapp/chats;
+// ist der Status abgelaufen (24 Std.), fehlt der Chat dort und fällt aus der Liste. Neue (ungesehene) oben, dann der neueste Status.
+async function waChats() {
+  let d; try { d = await api("/whatsapp/chats"); } catch { return; }
+  WA_CHATS.clear(); for (const x of d.items || []) WA_CHATS.set(x.id, x);
+  if (S.f === "wast") drawList();
+}
+setInterval(() => { if (S.f === "wast" && !document.hidden) waChats(); }, 60000);
+if (S.f === "wast") waChats();   // per Link oder Neuladen direkt in „Status“ geöffnet
+function waOrd(c) {   // kleiner = weiter oben
+  const xs = [c, ...(c.merged || [])].map((m) => WA_CHATS.get(m.id) || (waSt(m)?.n ? { seen: waSt(m).seen, at: 0 } : null)).filter(Boolean);
+  if (!xs.length) return 9e12;
+  return (xs.every((x) => x.seen) ? 4e12 : 0) - Math.max(...xs.map((x) => x.at || 0));
+}
 // Ring im Kopf des offenen Chats nachziehen, wenn neue Status-Daten da sind
 function waHeadRing() {
   const c = cur(), box = $(".chead .cinfo"), old = box?.firstElementChild; if (!c || !old || c.ig?.pks?.length) return;
@@ -3354,7 +3379,7 @@ async function storyView(id, given = null, start = null) {
     cancelAnimationFrame(raf);
     const m = items[i], f = m.files[0], st = m.story;
     igsSeenAdd(st.pk);
-    if (st.wa && !st.seen) { st.seen = true; api("/whatsapp/seen", { method: "POST", body: JSON.stringify({ ids: [st.wa] }) }).catch(() => {}); }   // nur IDA Chats merkt sich das, WhatsApp erfährt nichts
+    if (st.wa && !st.seen) { st.seen = true; api("/whatsapp/seen", { method: "POST", body: JSON.stringify({ ids: [st.wa] }) }).then(() => { if (S.f === "wast") waChats(); }).catch(() => {}); }   // nur IDA Chats merkt sich das, WhatsApp erfährt nichts
     d.querySelector(".sv-who b").textContent = clean(st.name || st.user);
     const mins = Math.max(1, Math.round((Date.now() - new Date(m.at)) / 60000));
     d.querySelector(".sv-who small").textContent = `${st.user ? `@${st.user} · ` : st.wa ? "WhatsApp · " : ""}${mins < 60 ? `${mins} Min.` : `${Math.round(mins / 60)} Std.`}`;

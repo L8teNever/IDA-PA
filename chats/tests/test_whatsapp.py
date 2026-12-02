@@ -154,3 +154,18 @@ def test_off_without_url(client, monkeypatch):
     assert client.get(f"{API}/whatsapp/status").json()["state"] == "aus"
     assert client.get(f"{API}/chats/1/whatsapp").json() == {"items": [], "presence": None}
     assert whatsapp.apply_list([{"id": "1"}]) == [{"id": "1"}]
+
+
+def test_status_list(client, wa):
+    """Liste „Status“: nur Chats mit aktuellem Status, neue (ungesehene) oben; gesehen rutscht nach unten."""
+    asyncio.run(whatsapp.sync())
+    d = client.get(f"{API}/whatsapp/chats").json()["items"]
+    ids = [x["id"] for x in d]
+    assert "48256" in ids and "7" not in ids
+    x = next(i for i in d if i["id"] == "48256")
+    assert x["n"] == 1 and x["seen"] is False and x["at"] > 0
+    client.post(f"{API}/whatsapp/seen", json={"ids": ["3EB0AA"]})
+    x = next(i for i in client.get(f"{API}/whatsapp/chats").json()["items"] if i["id"] == "48256")
+    assert x["seen"] is True
+    whatsapp._state["statuses"] = []          # Status abgelaufen → Chat fällt raus
+    assert client.get(f"{API}/whatsapp/chats").json()["items"] == []
