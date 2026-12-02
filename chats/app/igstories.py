@@ -1,12 +1,10 @@
-"""Instagram-Storys im Chat (docs/IGSTORIES.md): Für einzelne Instagram-Chats eingeschaltet, erscheint jede neue Story der Person
-als Nachricht von ihr im Chat (nur hier in IDA Chats – Beeper und Instagram bleiben unberührt), mit „📖 Story von …“, grün bei
-„Enge Freunde“. Wird sie gelöscht oder läuft sie ab, bleibt sie sichtbar und sagt das.
+"""Instagram-Storys (docs/IGSTORIES.md): die Instagram-Liste in IDA Chats – wie der Status bei WhatsApp. Wer gerade eine Story hat,
+steht dort (und hat einen Ring ums Profilbild), die Storys landen aber NICHT im Chat. Im Betrachter: liken, antworten (echte
+Story-Antwort) und Speichern – das legt die Story in den Chat mit der Person, nur hier in IDA Chats (ig_saved).
 
-Den Kontakt zu Instagram hält der Dienst „igstories“ (IGSTORIES_URL): er bekommt die Liste der beobachteten Benutzernamen und
-liefert neue/geänderte Storys samt Bild/Video. Hier werden sie gesichert (chats.db, Dateien als igstory:<pk>.jpg/.mp4), in den
-Verlauf gemischt und – je Person einstellbar – still, als neu (ungelesen) oder neu mit Push gemeldet.
-
-Pro Chat (bei zusammengeführten Chats pro Instagram-Chat darin) gilt ein Modus: off (Standard) | still | neu | push."""
+Den Kontakt zu Instagram hält der Dienst „igstories“ (IGSTORIES_URL): er merkt sich die Story-Leiste, holt die Storys einer Person
+beim Antippen und liefert sie samt Bild/Video. Hier werden sie gesichert (chats.db, Dateien als igstory:<pk>.jpg/.mp4).
+Früher gab es einen Story-Modus pro Chat (ig_watch) – den gibt es nicht mehr, die Tabelle bleibt nur liegen."""
 import asyncio
 import json
 import logging
@@ -17,13 +15,12 @@ import httpx
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from . import api, bus, push, store
+from . import api, bus, store
 from .config import get_settings
 
 log = logging.getLogger("ida.chats.igstories")
 router = APIRouter(prefix="/api/v1")
 
-MODES = ("off", "still", "neu", "push")
 SYNC_S = 60.0   # so oft fragt IDA Chats den Dienst nach Neuem (der Dienst selbst fragt Instagram viel seltener)
 PREFIX = "igs:"
 _watch_sent: str | None = None
@@ -38,6 +35,8 @@ def _db():
     d.execute("CREATE TABLE IF NOT EXISTS ig_seen (chat TEXT PRIMARY KEY, ts REAL NOT NULL)")
     d.execute("CREATE TABLE IF NOT EXISTS ig_meta (k TEXT PRIMARY KEY, v TEXT)")
     d.execute("CREATE TABLE IF NOT EXISTS ig_likes (pk TEXT PRIMARY KEY, ts REAL NOT NULL)")   # von dir gelikte Storys
+    # gespeicherte Storys (Knopf im Story-Betrachter): erscheinen im Chat mit der Person, nur hier in IDA Chats
+    d.execute("CREATE TABLE IF NOT EXISTS ig_saved (pk TEXT PRIMARY KEY, chat TEXT NOT NULL, ts REAL NOT NULL)")
     return d
 
 
@@ -49,45 +48,11 @@ def enabled() -> bool:
     return bool(get_settings().igstories_url)
 
 
-# ---------------- Einstellungen pro Chat ----------------
-def watches() -> dict[str, dict]:
-    """{chat: {username, mode, since}} – nur eingeschaltete."""
-    with store._lock:
-        rows = _db().execute("SELECT chat, username, mode, since FROM ig_watch WHERE mode != 'off'").fetchall()
-    return {c: {"username": u, "mode": m, "since": float(s or 0)} for c, u, m, s in rows}
-
-
-def set_watch(chat: str, username: str, mode: str) -> None:
-    now = time.time()
-    with store._lock:
-        d = _db()
-        if mode == "off":
-            d.execute("DELETE FROM ig_watch WHERE chat=?", (chat,))
-        else:
-            d.execute("INSERT INTO ig_watch (chat, username, mode, since) VALUES (?,?,?,?) ON CONFLICT (chat) DO UPDATE SET"
-                      " username=excluded.username, mode=excluded.mode", (chat, username.lower(), mode, now))
-            # Was schon vor dem Einschalten lief, zählt nicht als neu
-            d.execute("INSERT OR IGNORE INTO ig_seen (chat, ts) VALUES (?, ?)", (chat, now))
-        d.commit()
-
-
-def _mode_list_id(chat: str) -> str:
+def _list_id(chat: str) -> str:
     return store.group_of(chat) or chat
 
 
-# ---------------- Storys im Verlauf ----------------
-def _rows(username: str, lo: str = "", hi: str = "") -> list[tuple]:
-    q, args = "SELECT pk, at, got, state, data FROM ig_stories WHERE username=?", [username]
-    if lo:
-        q += " AND at >= ?"
-        args.append(lo)
-    if hi:
-        q += " AND at <= ?"
-        args.append(hi)
-    with store._lock:
-        return _db().execute(q + " ORDER BY at", args).fetchall()
-
-
+# ---------------- Gespeicherte Storys im Verlauf ----------------
 def _liked(pk: str) -> bool:
     with store._lock:
         return bool(_db().execute("SELECT 1 FROM ig_likes WHERE pk=?", (pk,)).fetchone())
@@ -112,18 +77,39 @@ def as_message(row: tuple, sender_id: str, seen_ts: float) -> dict:
                       "caption": (s.get("caption") or "")[:500], "expires": _iso(float(s.get("expires_at") or 0)) if s.get("expires_at") else ""}}
 
 
-def _seen(chats: list[str]) -> dict[str, float]:
-    if not chats:
+def _mark_saved(m: dict, sv: dict[str, str]) -> dict:
+    if m["story"]["pk"] in sv:
+        m["story"]["saved"] = True
+    return m
+
+
+def _saved_rows(chat: str, lo: str = "", hi: str = "") -> list[tuple]:
+    q = "SELECT s.pk, s.at, s.got, s.state, s.data FROM ig_saved v JOIN ig_stories s ON s.pk = v.pk WHERE v.chat=?"
+    args = [chat]
+    if lo:
+        q += " AND s.at >= ?"
+        args.append(lo)
+    if hi:
+        q += " AND s.at <= ?"
+        args.append(hi)
+    with store._lock:
+        return _db().execute(q + " ORDER BY s.at", args).fetchall()
+
+
+def saved_pks(pks: list[str]) -> dict[str, str]:
+    if not pks:
         return {}
     with store._lock:
-        return {c: float(t) for c, t in _db().execute(f"SELECT chat, ts FROM ig_seen WHERE chat IN ({','.join('?' * len(chats))})", chats)}
+        return dict(_db().execute(f"SELECT pk, chat FROM ig_saved WHERE pk IN ({','.join('?' * len(pks))})", pks).fetchall())
 
 
 def inject(chat_id: str, page: dict, first: bool) -> dict:
-    """Storys der Person in eine Seite des Verlaufs mischen (Kopie – gemerkte Seiten bleiben unverändert).
-    Nur was zeitlich in diese Seite gehört: neueste Seite = ab ihrer ältesten Nachricht, letzte Seite = alles davor auch."""
-    w = watches().get(chat_id)
-    if not w:
+    """Gespeicherte Storys (Instagram-Liste → Speichern) in eine Seite des Verlaufs mischen (Kopie – gemerkte Seiten bleiben
+    unverändert). Nur was zeitlich in diese Seite gehört: neueste Seite = ab ihrer ältesten Nachricht, letzte Seite = alles davor auch."""
+    try:
+        if not _saved_rows(chat_id):
+            return page
+    except Exception:  # noqa: BLE001 – der Verlauf darf daran nie scheitern
         return page
     items = page.get("items") or []
     ats = [m.get("at") or "" for m in items if m.get("at")]
@@ -131,38 +117,17 @@ def inject(chat_id: str, page: dict, first: bool) -> dict:
     hi = "" if first else (max(ats) if ats else "")
     if page.get("more") and not ats:
         return page
-    rows = _rows(w["username"], lo, hi)
+    rows = _saved_rows(chat_id, lo, hi)
     if not rows:
         return page
     sender = next((m.get("sender_id") for m in items if not m.get("mine") and m.get("sender_id")), "")
-    seen = _seen([chat_id]).get(chat_id, w["since"])
     have = {m.get("id") for m in items}
-    extra = [as_message(r, sender, seen) for r in rows if f"{PREFIX}{r[0]}" not in have]
+    extra = [as_message(r, sender, 1e18) for r in rows if f"{PREFIX}{r[0]}" not in have]
+    for m in extra:
+        m["story"]["saved"] = True
     if not extra:
         return page
     return {**page, "items": sorted([*items, *extra], key=lambda m: m.get("at") or "")}
-
-
-# ---------------- Chatliste: neue Storys als ungelesen (Modus neu/push) ----------------
-def unread_map() -> dict[str, tuple[int, str]]:
-    """{Listen-ID (Gruppe oder Chat): (Anzahl neuer Storys, Zeit der neuesten)} – nur Modus neu/push."""
-    ws = {c: w for c, w in watches().items() if w["mode"] in ("neu", "push")}
-    if not ws:
-        return {}
-    seen = _seen(list(ws))
-    counts: dict[str, tuple[int, str]] = {}
-    with store._lock:   # store._lock ist nicht wiedereintrittsfähig: group_of erst danach
-        d = _db()
-        for chat, w in ws.items():
-            r = d.execute("SELECT COUNT(*), MAX(at) FROM ig_stories WHERE username=? AND got > ?", (w["username"], seen.get(chat, w["since"]))).fetchone()
-            if r and r[0]:
-                counts[chat] = (int(r[0]), r[1] or "")
-    out: dict[str, tuple[int, str]] = {}
-    for chat, (n, at) in counts.items():
-        lid = _mode_list_id(chat)
-        n0, a0 = out.get(lid, (0, ""))
-        out[lid] = (n0 + n, max(a0, at))
-    return out
 
 
 def _live(username: str) -> list[tuple]:
@@ -173,55 +138,6 @@ def _live(username: str) -> list[tuple]:
     return [r for r in rows if float(json.loads(r[4]).get("expires_at") or 0) > now]
 
 
-def ring_map() -> dict[str, dict]:
-    """{Listen-ID: {pks, close}} – wer gerade Storys online hat (jeder Modus außer aus): Ring ums Profilbild in der Chatliste."""
-    out: dict[str, dict] = {}
-    for chat, w in watches().items():
-        rows = _live(w["username"])
-        if not rows:
-            continue
-        r = out.setdefault(_mode_list_id(chat), {"pks": [], "close": False})
-        r["pks"] += [x[0] for x in rows]
-        r["close"] = r["close"] or any(json.loads(x[4]).get("close") for x in rows)
-    return out
-
-
-def apply_list(items: list[dict]) -> list[dict]:
-    try:
-        um, rings = unread_map(), ring_map()
-    except Exception as e:  # noqa: BLE001 – die Liste darf daran nie scheitern
-        log.warning("Story-Zähler: %s", e)
-        return items
-    if not um and not rings:
-        return items
-    for c in items:
-        ring = rings.get(str(c.get("id") or ""))
-        if ring:
-            c["ig"] = ring
-        hit = um.get(str(c.get("id") or ""))
-        if not hit:
-            continue
-        n, at = hit
-        c["unread"] = int(c.get("unread") or 0) + n
-        c["stories"] = n
-        if at > (c.get("at") or ""):
-            c["at"] = at
-            c["last"] = {"text": "📖 Story", "mine": False, "sender": "", "at": at, "kind": "Story"}
-    return items
-
-
-def mark_seen(chats: list[str]) -> bool:
-    ws = watches()
-    ids = [c for c in chats if c in ws]
-    if not ids:
-        return False
-    now = time.time()
-    with store._lock:
-        d = _db()
-        d.executemany("INSERT OR REPLACE INTO ig_seen (chat, ts) VALUES (?, ?)", [(c, now) for c in ids])
-        d.commit()
-    return True
-
 
 # ---------------- Abgleich mit dem Dienst igstories ----------------
 async def _client() -> httpx.AsyncClient:
@@ -229,15 +145,14 @@ async def _client() -> httpx.AsyncClient:
 
 
 async def push_watch(force: bool = False) -> None:
+    """Dem Dienst sagen: Story-Leiste merken, niemanden einzeln beobachten (Storys holt er erst beim Antippen)."""
     global _watch_sent
-    users = sorted({w["username"] for w in watches().values()})
-    sig = json.dumps(users)
-    if sig == _watch_sent and not force:
+    if _watch_sent == "tray" and not force:
         return
     async with await _client() as c:
-        r = await c.put("/api/v1/watch", json={"users": users})
+        r = await c.put("/api/v1/watch", json={"users": [], "tray": True})
         r.raise_for_status()
-    _watch_sent = sig
+    _watch_sent = "tray"
 
 
 def _meta(k: str, default: str = "") -> str:
@@ -253,8 +168,20 @@ def _set_meta(k: str, v: str) -> None:
         d.commit()
 
 
+_sync_lock: asyncio.Lock | None = None
+
+
 async def sync() -> list[dict]:
-    """Neue/geänderte Storys holen, Dateien sichern. Gibt die neu angekommenen zurück."""
+    """Neue/geänderte Storys holen, Dateien sichern. Gibt die neu angekommenen zurück. Nie zweimal gleichzeitig
+    (Abgleich alle 60 s und Antippen in der Instagram-Liste)."""
+    global _sync_lock
+    if _sync_lock is None:
+        _sync_lock = asyncio.Lock()
+    async with _sync_lock:
+        return await _sync()
+
+
+async def _sync() -> list[dict]:
     since = int(_meta("seq", "0") or 0)
     fresh: list[dict] = []
     async with await _client() as c:
@@ -296,35 +223,14 @@ async def sync() -> list[dict]:
 
 
 async def announce(stories: list[dict]) -> None:
-    """Neue Storys melden: je nach Modus still (nur Verlauf neu laden), neu (ungelesen) oder neu mit Push."""
+    """Neue/geänderte Storys: Instagram-Liste neu laden; gespeicherte, deren Zustand sich ändert (gelöscht/abgelaufen), im Chat nachziehen.
+    Keine Benachrichtigung und nichts ungelesen – Storys landen nicht von selbst im Chat."""
     if not stories:
         return
-    ws = watches()
-    by_user: dict[str, list[dict]] = {}
-    for s in stories:
-        by_user.setdefault(str(s.get("username") or "").lower(), []).append(s)
-    um = unread_map()
-    m = push.mutes()
-    api.list_dirty()
-    api._pins = api._chats_cache = None
-    for chat, w in ws.items():
-        got = by_user.get(w["username"])
-        if not got:
-            continue
-        lid = _mode_list_id(chat)
-        new = [s for s in got if not s.get("_changed")]
-        n, at = um.get(lid, (0, max(s["at"] for s in got)))
-        name = got[-1].get("full_name") or w["username"]
-        bus.publish({"type": "chat", "id": lid, "title": name, "new": bool(new) and w["mode"] != "still", "unread": n, "at": at, "story": True, "msgs": True})
-        if new and w["mode"] == "push" and not push.muted(chat, m):
-            close = any(s.get("close") for s in new)
-            body = ("💚 Neue Story (Enge Freunde)" if close else "📖 Neue Story") if len(new) == 1 else f"📖 {len(new)} neue Storys"
-            push.new_note(lid)
-            try:
-                await push.send({"chat": lid, "from": chat, "title": name[:80], "body": body, "unread": n or len(new), "at": new[-1]["at"],
-                                 "av": (store.metas().get(lid, {}).get("avatar") if lid != chat else "") or chat})
-            except Exception as e:  # noqa: BLE001
-                log.warning("Push für Story %s: %s", chat, e)
+    bus.publish({"type": "igtray"})
+    changed = [str(s.get("pk")) for s in stories if s.get("_changed")]
+    for chat in sorted(set(saved_pks(changed).values())):
+        bus.publish({"type": "chat", "id": _list_id(chat), "msgs": True})
 
 
 async def loop() -> None:
@@ -332,8 +238,7 @@ async def loop() -> None:
         try:
             if enabled():
                 await push_watch()
-                if watches():
-                    await announce(await sync())
+                await announce(await sync())
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 – der Abgleich darf nie sterben
@@ -346,16 +251,17 @@ def is_story_id(mid: str | None) -> bool:
     return bool(mid) and str(mid).startswith(PREFIX)
 
 
-def _live_story(chat: str, pk: str, why: str) -> dict:
-    """Story prüfen: gehört zur Person dieses Chats und ist noch online. Gibt ihre Daten zurück."""
+def _live_story(chat: str | None, pk: str, why: str) -> dict:
+    """Story prüfen: gehört zur Person dieses Chats (chat=None: aus der Instagram-Liste, ohne Chat) und ist noch online."""
     if not pk.isdigit():
         raise HTTPException(400, "Ungültige Story")
     if not enabled():
         raise HTTPException(409, "Instagram-Storys sind nicht eingerichtet")
-    w = watches().get(chat)
     with store._lock:
         row = _db().execute("SELECT username, state, data FROM ig_stories WHERE pk=?", (pk,)).fetchone()
-    if not row or not w or row[0] != w["username"]:
+    if not row:
+        raise HTTPException(404, "Story unbekannt")
+    if chat is not None and saved_pks([pk]).get(pk) != chat:
         raise HTTPException(404, "Story gehört nicht zu diesem Chat")
     s = json.loads(row[2])
     if row[1] != "live" or float(s.get("expires_at") or 0) <= time.time():
@@ -381,7 +287,7 @@ async def _service_post(path: str, body: dict, what: str) -> dict:
     return r.json()
 
 
-async def like(chat: str, pk: str, on: bool) -> bool:
+async def like(chat: str | None, pk: str, on: bool) -> bool:
     """Story liken oder das Like zurücknehmen – kommt bei Instagram als echtes Story-Herz an."""
     s = _live_story(chat, pk, "liken geht nicht mehr")
     await _service_post("/api/v1/like", {"pk": pk, "user_pk": str(s["user_pk"]), "on": on}, "Story-Like")
@@ -395,7 +301,7 @@ async def like(chat: str, pk: str, on: bool) -> bool:
     return on
 
 
-async def reply(chat: str, mid: str, text: str) -> None:
+async def reply(chat: str | None, mid: str, text: str) -> None:
     """Antwort auf eine Story im Chat mit der Person: geht über den Dienst als echte Story-Antwort an Instagram
     (dort steht sie mit der Story darüber). Beeper bekommt sie dann wie jede Instagram-Nachricht über die Brücke."""
     pk = mid[len(PREFIX):]
@@ -404,13 +310,7 @@ async def reply(chat: str, mid: str, text: str) -> None:
                                           "kind": "video" if s.get("kind") == "video" else "image"}, "Story-Antwort")
 
 
-# ---------------- Schnittstelle für die Chat-Info ----------------
-def _ig_user(info: dict) -> str:
-    if "instagram" not in (info.get("network") or "").lower() or (info.get("type") or "single") == "group":
-        return ""
-    return next((p["username"] for p in info.get("people") or [] if not p.get("self") and p.get("username")), "")
-
-
+# ---------------- Schnittstelle (gespeicherte Storys im Chat, Einstellungen → Instagram) ----------------
 async def _status() -> dict:
     if not enabled():
         return {"status": "aus", "error": "IGSTORIES_URL fehlt", "configured": False}
@@ -423,19 +323,6 @@ async def _status() -> dict:
         return {"status": "nicht erreichbar", "error": str(e)[:200], "configured": False}
 
 
-@router.get("/chats/{chat_id}/igstories/live")
-async def live(chat_id: str):
-    """Laufende Storys für den Story-Betrachter (Ring in der Chatliste antippen), älteste zuerst."""
-    api.check_ids(chat_id)
-    ws = watches()
-    items = []
-    for c in api.group_members(chat_id) or [chat_id]:
-        w = ws.get(c)
-        if w:
-            items += [{**as_message(r, "", 0), "chat": c} for r in _live(w["username"])]
-    return {"items": sorted(items, key=lambda m: m["at"])}
-
-
 class LikeIn(BaseModel):
     chat: str = Field("", max_length=300)   # Unter-Chat bei zusammengeführten Chats
     on: bool = True
@@ -443,54 +330,14 @@ class LikeIn(BaseModel):
 
 @router.post("/chats/{chat_id}/igstories/{pk}/like")
 async def put_like(chat_id: str, pk: str, body: LikeIn):
+    """Gespeicherte Story im Chat liken (solange sie online ist)."""
     api.check_ids(chat_id)
     sub = body.chat or chat_id
     if sub != chat_id and sub not in api.group_members(chat_id):
         raise HTTPException(400, "Chat gehört nicht dazu")
     liked = await like(sub, pk, body.on)
-    bus.publish({"type": "chat", "id": _mode_list_id(sub), "msgs": True})
+    bus.publish({"type": "chat", "id": _list_id(sub), "msgs": True})
     return {"ok": True, "liked": liked}
-
-
-@router.get("/chats/{chat_id}/igstories")
-async def get_chat(chat_id: str):
-    """Instagram-Chats hinter diesem Chat (bei Zusammenführungen mehrere) mit ihrem Story-Modus."""
-    api.check_ids(chat_id)
-    ids = [c for c in (api.group_members(chat_id) or [chat_id]) if c != "ida" and not c.startswith(("untis:", "kept:"))]
-    infos = await asyncio.gather(*(api.about_one(c) for c in ids), return_exceptions=True)
-    ws = {**watches()}
-    items = []
-    for c, info in zip(ids, infos):
-        if not isinstance(info, dict) or not (user := _ig_user(info)):
-            continue
-        items.append({"chat": c, "title": info.get("title") or user, "username": user, "mode": (ws.get(c) or {}).get("mode", "off")})
-    return {"items": items, "status": await _status() if items else None}
-
-
-class ModeIn(BaseModel):
-    chat: str = Field("", max_length=300)
-    mode: str = Field(pattern=r"^(off|still|neu|push)$")
-
-
-@router.put("/chats/{chat_id}/igstories")
-async def put_chat(chat_id: str, body: ModeIn):
-    api.check_ids(chat_id)
-    sub = body.chat or chat_id
-    if sub not in (api.group_members(chat_id) or [chat_id]):
-        raise HTTPException(400, "Chat gehört nicht dazu")
-    info = await api.about_one(sub)
-    user = _ig_user(info)
-    if not user:
-        raise HTTPException(400, "Kein Instagram-Einzelchat")
-    set_watch(sub, user, body.mode)
-    if enabled():
-        try:
-            await push_watch()
-        except httpx.HTTPError as e:
-            log.info("Beobachtungsliste: %s", e)
-    api.list_dirty()
-    bus.publish({"type": "chat", "id": _mode_list_id(sub), "msgs": True})
-    return {"ok": True, "chat": sub, "username": user, "mode": body.mode}
 
 
 class CodeIn(BaseModel):
@@ -558,3 +405,195 @@ async def put_vpn(body: VpnIn):
 @router.delete("/igstories/vpn")
 async def del_vpn():
     return await _forward("DELETE", "/api/v1/vpn")
+
+
+# ---------------- Instagram-Liste: alle, die gerade Storys haben (wie der Status-Bereich bei WhatsApp) ----------------
+# Die Storys landen dabei NICHT im Chat. Ganz vorne stehen die Personen mit Modus „Neu mit Push“. Speichern legt eine Story in den
+# Chat mit der Person (nur hier in IDA Chats, ig_saved).
+USER_RE = r"^[a-z0-9._]{1,40}$"
+_ig_index: tuple[float, dict[str, str]] | None = None
+
+
+async def chat_index(fresh: bool = False) -> dict[str, str]:
+    """Instagram-Benutzername → Einzelchat in Beeper (aus der ganzen Chatliste, 5 Minuten gemerkt)."""
+    global _ig_index
+    if _ig_index and time.monotonic() - _ig_index[0] < (30 if fresh else 300):
+        return _ig_index[1]
+    idx: dict[str, str] = {}
+    cur = None
+    for _ in range(25):
+        r = await api.rest_get("/v1/chats", limit=200, **({"cursor": cur, "direction": "before"} if cur else {}))
+        if r.status_code != 200:
+            break
+        d = r.json()
+        for c in d.get("items") or []:
+            if not isinstance(c, dict) or c.get("type") != "single" or "instagram" not in str(c.get("accountID") or c.get("network") or "").lower():
+                continue
+            for p in (c.get("participants") or {}).get("items") or []:
+                if isinstance(p, dict) and not p.get("isSelf") and p.get("username"):
+                    idx.setdefault(str(p["username"]).lower().lstrip("@"), str(c.get("localChatID") or c.get("id")))
+        cur = d.get("oldestCursor")
+        if not d.get("hasMore") or not d.get("items") or not cur:
+            break
+    _ig_index = (time.monotonic(), idx)
+    return idx
+
+
+async def _chat_for(username: str) -> str:
+    try:
+        return (await chat_index()).get(username, "")
+    except Exception as e:  # noqa: BLE001
+        log.info("Instagram-Chats: %s", e)
+        return ""
+
+
+async def _svc_get(path: str) -> dict:
+    async with await _client() as c:
+        r = await c.get(path, timeout=10)
+        r.raise_for_status()
+        return r.json()
+
+
+@router.get("/igstories/tray")
+async def tray():
+    """Wer gerade Storys hat (die Story-Leiste wie in der Instagram-App, vom Dienst gemerkt): neue (noch nicht angesehen) zuerst,
+    dann die neuesten. pks = schon geholte, laufende Storys der Person; known = die neueste davon (ist latest neuer, fehlt eine)."""
+    svc: dict = {}
+    if enabled():
+        try:
+            svc = await _svc_get("/api/v1/tray")
+        except (httpx.HTTPError, ValueError) as e:
+            log.info("Story-Leiste: %s", e)
+    items: dict[str, dict] = {}
+    for t in svc.get("items") or []:
+        u = str(t.get("username") or "").lower()
+        if not u or not str(t.get("pk") or "").isdigit():
+            continue
+        rows = _live(u)
+        data = [json.loads(r[4]) for r in rows]
+        items[u] = {"user_pk": str(t["pk"]), "username": u, "name": t.get("full_name") or u, "latest": int(t.get("latest") or 0),
+                    "close": bool(t.get("close")) or any(x.get("close") for x in data), "seen_ig": bool(t.get("seen")),
+                    "av": f"/api/v1/igstories/avatar/{t['pk']}" if t.get("has_pic") else "",
+                    "pks": [r[0] for r in rows], "known": max((int(x.get("taken_at") or 0) for x in data), default=0)}
+    idx: dict[str, str] = {}
+    if items:
+        try:
+            idx = await chat_index()
+        except Exception as e:  # noqa: BLE001
+            log.info("Instagram-Chats: %s", e)
+    for u, it in items.items():
+        chat = idx.get(u, "")
+        it["chat"], it["list_id"] = chat, _list_id(chat) if chat else ""
+    out = sorted(items.values(), key=lambda x: (x["seen_ig"], -x["latest"]))
+    return {"enabled": enabled(), "at": int(svc.get("at") or 0), "items": out}
+
+
+@router.get("/igstories/avatar/{pk}")
+async def avatar(pk: str):
+    from fastapi.responses import Response
+    if not pk.isdigit() or len(pk) > 30 or not enabled():
+        raise HTTPException(404, "Kein Profilbild")
+    try:
+        async with await _client() as c:
+            r = await c.get(f"/api/v1/avatar/{pk}", timeout=15)
+    except httpx.HTTPError as e:
+        raise HTTPException(502, "Instagram-Dienst nicht erreichbar") from e
+    if r.status_code != 200:
+        raise HTTPException(404, "Kein Profilbild")
+    return Response(r.content, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})
+
+
+@router.get("/igstories/user/{user_pk}")
+async def user_stories(user_pk: str, username: str):
+    """Laufende Storys einer Person für den Betrachter (Instagram-Liste oder Ring antippen). Der Dienst holt sie bei Instagram
+    (wie das Antippen in der App, ohne „gesehen“) – höchstens alle 5 Minuten pro Person, dazwischen kommt das Gemerkte."""
+    import re
+    u = username.lower().lstrip("@")
+    if not user_pk.isdigit() or len(user_pk) > 30 or not re.match(USER_RE, u):
+        raise HTTPException(400, "Ungültig")
+    if not enabled():
+        raise HTTPException(409, "Instagram-Storys sind nicht eingerichtet")
+    rows = _live(u)
+    try:
+        async with await _client() as c:
+            r = await c.post(f"/api/v1/user/{user_pk}", timeout=120)
+        if r.status_code != 200:
+            detail = "Ging nicht"
+            try:
+                detail = r.json().get("detail") or detail
+            except ValueError:
+                pass
+            if not rows:
+                raise HTTPException(502, f"Storys: {detail}")
+        else:
+            await announce(await sync())
+    except httpx.HTTPError as e:
+        if not rows:
+            raise HTTPException(502, f"Instagram-Dienst nicht erreichbar: {e.__class__.__name__}") from None
+    rows = _live(u)
+    chat = await _chat_for(u)
+    sv = saved_pks([r[0] for r in rows])
+    return {"chat": chat, "items": [{**_mark_saved(as_message(r, "", 0), sv), "chat": chat} for r in rows]}
+
+
+class StoryLikeIn(BaseModel):
+    on: bool = True
+
+
+class StoryReplyIn(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class SaveIn(BaseModel):
+    on: bool = True
+    chat: str = Field("", max_length=300)
+
+
+@router.post("/igstories/story/{pk}/like")
+async def story_like(pk: str, body: StoryLikeIn):
+    """Story aus der Instagram-Liste liken (ohne Chat)."""
+    return {"ok": True, "liked": await like(None, pk, body.on)}
+
+
+@router.post("/igstories/story/{pk}/reply")
+async def story_reply(pk: str, body: StoryReplyIn):
+    """Auf eine Story aus der Instagram-Liste antworten – geht als echte Story-Antwort an Instagram."""
+    await reply(None, f"{PREFIX}{pk}", body.text.strip())
+    return {"ok": True}
+
+
+@router.post("/igstories/story/{pk}/save")
+async def story_save(pk: str, body: SaveIn):
+    """Story speichern: erscheint im Chat mit der Person (nur hier in IDA Chats), auch nach Ablauf. on=false nimmt sie wieder raus."""
+    if not pk.isdigit() or len(pk) > 30:
+        raise HTTPException(400, "Ungültige Story")
+    with store._lock:
+        row = _db().execute("SELECT username FROM ig_stories WHERE pk=?", (pk,)).fetchone()
+    if not row:
+        raise HTTPException(404, "Story unbekannt")
+    if not body.on:
+        with store._lock:
+            d = _db()
+            old = d.execute("SELECT chat FROM ig_saved WHERE pk=?", (pk,)).fetchone()
+            d.execute("DELETE FROM ig_saved WHERE pk=?", (pk,))
+            d.commit()
+        if old:
+            bus.publish({"type": "chat", "id": _list_id(old[0]), "msgs": True})
+        return {"ok": True, "saved": False, "chat": old[0] if old else ""}
+    chat = body.chat if body.chat and api.check_ids(body.chat) is None else ""
+    chat = chat or await _chat_for(row[0])
+    if not chat:
+        try:
+            chat = (await chat_index(fresh=True)).get(row[0], "")
+        except Exception:  # noqa: BLE001
+            chat = ""
+    if not chat:
+        raise HTTPException(409, f"Kein Instagram-Chat mit @{row[0]} – Speichern geht erst, wenn es einen Chat mit der Person gibt")
+    with store._lock:
+        d = _db()
+        d.execute("INSERT OR REPLACE INTO ig_saved (pk, chat, ts) VALUES (?, ?, ?)", (pk, chat, time.time()))
+        d.commit()
+    for k in [k for k in api._older if k[0] == chat]:   # gemerkte ältere Seiten: Story neu einmischen
+        api._older.pop(k, None)
+    bus.publish({"type": "chat", "id": _list_id(chat), "msgs": True})
+    return {"ok": True, "saved": True, "chat": chat, "list_id": _list_id(chat)}

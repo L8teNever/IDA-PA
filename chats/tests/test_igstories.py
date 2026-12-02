@@ -1,4 +1,4 @@
-"""Instagram-Storys im Chat (igstories.py): Modus pro Chat, Storys im Verlauf, ungelesen, Abgleich mit dem Dienst igstories."""
+"""Instagram-Storys (igstories.py): Instagram-Liste, gespeicherte Storys im Verlauf, Abgleich mit dem Dienst igstories."""
 import asyncio
 import json
 
@@ -14,7 +14,7 @@ API = "/api/v1"
 def clean_tables():
     with store._lock:
         d = igstories._db()
-        for t in ("ig_watch", "ig_stories", "ig_seen", "ig_meta", "ig_likes"):
+        for t in ("ig_watch", "ig_stories", "ig_seen", "ig_meta", "ig_likes", "ig_saved"):
             d.execute(f"DELETE FROM {t}")
         d.commit()
     yield
@@ -56,78 +56,69 @@ def _patch_service(monkeypatch, handler):
     monkeypatch.setattr(igstories, "_watch_sent", None)
 
 
-def test_mode_api_and_sync_into_chat(client, monkeypatch):
-    async def about_one(cid):
-        return _info(cid)
-    monkeypatch.setattr(api, "about_one", about_one)
+def _save(pk, chat, user="melwiesel80"):
+    with store._lock:
+        d = igstories._db()
+        d.execute("INSERT OR REPLACE INTO ig_saved (pk, chat, ts) VALUES (?, ?, 1)", (pk, chat))
+        d.commit()
+
+
+def test_sync_keeps_stories_out_of_chat(client, monkeypatch):
+    """Abgleich: Storys und Dateien werden gesichert, landen aber nicht von selbst im Chat; dem Dienst geht „Leiste merken, niemand
+    einzeln“; neue Storys melden sich nur als igtray (keine Benachrichtigung, nichts ungelesen)."""
     handler, calls = _fake_service([_story("101", 1794481200), _story("102", 1794481800, close=True, kind="video")], 2)
     _patch_service(monkeypatch, handler)
+    events = []
+    monkeypatch.setattr(igstories.bus, "publish", events.append)
 
-    d = client.get(f"{API}/chats/1/igstories").json()
-    assert d["items"] == [{"chat": "1", "title": "Meli", "username": "melwiesel80", "mode": "off"}] and d["status"]["status"] == "ok"
-    assert client.put(f"{API}/chats/1/igstories", json={"chat": "1", "mode": "push"}).json()["mode"] == "push"
+    monkeypatch.setattr(igstories.api, "list_dirty", lambda: None)
+    asyncio.run(igstories.push_watch())
     assert ("PUT", "/api/v1/watch", "") in calls
-    assert client.put(f"{API}/chats/1/igstories", json={"chat": "9", "mode": "neu"}).status_code == 400   # gehört nicht dazu
-
     fresh = asyncio.run(igstories.sync())
-    assert [s["pk"] for s in fresh] == ["101", "102"]
+    asyncio.run(igstories.announce(fresh))
+    assert [s["pk"] for s in fresh] == ["101", "102"] and events == [{"type": "igtray"}]
     assert store.load_file("igstory:101.jpg") == (b"JPG", "image/jpeg") and store.load_file("igstory:102.mp4") == (b"MP4", "video/mp4")
+    page = {"items": [], "more": False}
+    assert igstories.inject("1", page, True) is page   # nicht gespeichert: nicht im Chat
 
-    # Im Verlauf: als Nachricht von Meli, mit Story-Angaben; Video komplett mit Vorschaubild
-    msgs = client.get(f"{API}/chats/1/messages").json()["items"]
-    st = [m for m in msgs if m.get("story")]
-    assert [m["id"] for m in st] == ["igs:101", "igs:102"] and not any(m["mine"] for m in st)
-    assert st[1]["files"][0]["kind"] == "video" and st[1]["files"][0]["src"] == "igstory:102.mp4" and st[1]["files"][0]["poster"] == "igstory:102.jpg"
-    assert st[1]["story"]["close"] and st[0]["story"]["state"] == "live" and st[0]["story"]["user"] == "melwiesel80"
+    # Gespeichert: im Verlauf als Nachricht von Meli, Video komplett mit Vorschaubild; gelöscht bleibt sie mit Zustand
+    _save("101", "1")
+    _save("102", "1")
+    st = [m for m in client.get(f"{API}/chats/1/messages").json()["items"] if m.get("story")]
+    assert [m["id"] for m in st] == ["igs:101", "igs:102"] and not any(m["mine"] or m["unseen"] for m in st) and st[0]["story"]["saved"]
+    assert st[1]["files"][0]["kind"] == "video" and st[1]["files"][0]["poster"] == "igstory:102.jpg" and st[1]["story"]["close"]
     assert client.get(f"{API}/media", params={"src": "igstory:101.jpg"}).content == b"JPG"
-
-    # Gelöscht: bleibt im Verlauf, mit Zustand
     handler2, _ = _fake_service([{**_story("101", 1794481200), "state": "deleted"}], 3)
     _patch_service(monkeypatch, handler2)
-    changed = asyncio.run(igstories.sync())
-    assert changed and changed[0]["_changed"]
+    events.clear()
+    asyncio.run(igstories.announce(asyncio.run(igstories.sync())))
+    assert {"type": "chat", "id": "1", "msgs": True} in events   # gespeicherte Story geändert: Chat nachziehen
     st = [m for m in client.get(f"{API}/chats/1/messages").json()["items"] if m.get("story")]
     assert {m["id"]: m["story"]["state"] for m in st} == {"igs:101": "deleted", "igs:102": "live"}
 
 
-def test_unread_overlay_and_read(client, monkeypatch):
-    igstories.set_watch("1", "melwiesel80", "neu")
-    igstories.set_watch("2", "anna", "still")
-    with store._lock:
-        d = igstories._db()
-        d.execute("UPDATE ig_seen SET ts=0")
-        for pk, user in (("201", "melwiesel80"), ("202", "melwiesel80"), ("203", "anna")):
-            d.execute("INSERT INTO ig_stories (pk, username, at, got, state, data) VALUES (?,?,?,?,?,?)",
-                      (pk, user, "2026-11-25T18:00:00.000Z", 10.0, "live", json.dumps({**_story(pk, 1794240000), "username": user})))
-        d.commit()
-    items = igstories.apply_list([{"id": "1", "unread": 1, "at": "2026-11-12T10:00:00Z", "last": None}, {"id": "2", "unread": 0, "at": "2026-11-12T10:00:00Z"}])
-    assert items[0]["unread"] == 3 and items[0]["stories"] == 2 and items[0]["last"]["text"] == "📖 Story" and items[0]["at"] == "2026-11-25T18:00:00.000Z"
-    assert items[1]["unread"] == 0   # still: zählt nicht als neu
-    igstories.mark_seen(["1"])
-    assert igstories.unread_map() == {}
-
-
 def test_inject_paging():
-    igstories.set_watch("5", "melwiesel80", "still")
     with store._lock:
         d = igstories._db()
         for pk, at in (("1", "2026-11-01T10:00:00Z"), ("2", "2026-11-05T10:00:00Z"), ("3", "2026-11-09T10:00:00Z")):
             d.execute("INSERT INTO ig_stories (pk, username, at, got, state, data) VALUES (?,?,?,?,?,?)",
                       (pk, "melwiesel80", at, 1.0, "live", json.dumps(_story(pk, 1))))
         d.commit()
+    for pk in ("1", "2", "3"):
+        _save(pk, "5")
     newest = {"items": [{"id": "a", "at": "2026-11-04T00:00:00Z"}, {"id": "b", "at": "2026-11-08T00:00:00Z"}], "more": True}
     got = igstories.inject("5", newest, True)
     assert [m["id"] for m in got["items"]] == ["a", "igs:2", "b", "igs:3"] and len(newest["items"]) == 2   # Kopie, Seite bleibt
     last = {"items": [{"id": "z", "at": "2026-11-03T00:00:00Z"}], "more": False}
     assert [m["id"] for m in igstories.inject("5", last, False)["items"]] == ["igs:1", "z"]
-    assert igstories.inject("6", newest, True) is newest   # nicht eingeschaltet
+    assert igstories.inject("6", newest, True) is newest   # nichts gespeichert
 
 
 def test_reply_to_story_goes_to_instagram(client, monkeypatch):
-    """Antwort auf eine laufende Story: über den Dienst als Story-Antwort, nicht über Beeper; abgelaufen/fremd/Datei → Fehler."""
+    """Antwort auf eine gespeicherte, laufende Story im Chat: über den Dienst als Story-Antwort, nicht über Beeper;
+    abgelaufen/nicht gespeichert/anderer Chat/Datei → Fehler."""
     import time as _t
     now = int(_t.time())
-    igstories.set_watch("1", "melwiesel80", "still")
     sent = []
 
     def handler(req: httpx.Request):
@@ -141,6 +132,8 @@ def test_reply_to_story_goes_to_instagram(client, monkeypatch):
         return httpx.Response(200, content=b"JPG")
     _patch_service(monkeypatch, handler)
     asyncio.run(igstories.sync())
+    _save("201", "1")
+    _save("202", "1")
 
     async def beeper_must_not(*a, **k):
         raise AssertionError("darf nicht über Beeper gehen")
@@ -150,34 +143,16 @@ def test_reply_to_story_goes_to_instagram(client, monkeypatch):
     assert r.status_code == 200 and r.json()["info"] == "Story-Antwort"
     assert sent == [{"pk": "201", "user_pk": "77", "text": "schön!", "kind": "video"}]
     assert client.post(f"{API}/chats/1/send", json={"text": "hi", "reply_to": "igs:202"}).status_code == 409   # abgelaufen
-    assert client.post(f"{API}/chats/1/send", json={"text": "hi", "reply_to": "igs:203"}).status_code == 404   # andere Person
+    assert client.post(f"{API}/chats/1/send", json={"text": "hi", "reply_to": "igs:203"}).status_code == 404   # nicht gespeichert
     assert client.post(f"{API}/chats/2/send", json={"text": "hi", "reply_to": "igs:201"}).status_code == 404   # anderer Chat
     r = client.post(f"{API}/chats/1/upload", data={"reply_to": "igs:201"}, files={"file": ("a.jpg", b"JPG", "image/jpeg")})
     assert r.status_code == 400 and len(sent) == 1
 
 
-def test_ring_and_live_viewer(client, monkeypatch):
-    """Ring in der Chatliste nur bei laufenden Storys (jeder Modus); Betrachter bekommt sie älteste zuerst, samt Unter-Chat."""
-    import time as _t
-    now = int(_t.time())
-    igstories.set_watch("1", "melwiesel80", "still")
-    handler, _ = _fake_service([{**_story("302", now - 300), "close": True}, _story("301", now - 900), _story("300", now - 90000),
-                                {**_story("303", now - 60), "state": "deleted"}], 4)
-    _patch_service(monkeypatch, handler)
-    asyncio.run(igstories.sync())
-    assert igstories.ring_map() == {"1": {"pks": ["301", "302"], "close": True}}
-    items = igstories.apply_list([{"id": "1", "unread": 0}, {"id": "2", "unread": 0}])
-    assert items[0]["ig"]["pks"] == ["301", "302"] and "ig" not in items[1] and items[0]["unread"] == 0   # still: kein Ungelesen
-    d = client.get(f"{API}/chats/1/igstories/live").json()["items"]
-    assert [m["id"] for m in d] == ["igs:301", "igs:302"] and all(m["chat"] == "1" for m in d) and d[1]["story"]["close"]
-    assert client.get(f"{API}/chats/2/igstories/live").json() == {"items": []}
-
-
 def test_like_story(client, monkeypatch):
-    """Herz: über den Dienst an Instagram, gemerkt in ig_likes und im Verlauf als story.liked; zurücknehmen geht auch."""
+    """Herz auf eine gespeicherte Story im Chat: über den Dienst an Instagram, gemerkt als story.liked; zurücknehmen geht auch."""
     import time as _t
     now = int(_t.time())
-    igstories.set_watch("1", "melwiesel80", "still")
     likes = []
 
     def handler(req: httpx.Request):
@@ -189,14 +164,17 @@ def test_like_story(client, monkeypatch):
         return httpx.Response(200, content=b"JPG")
     _patch_service(monkeypatch, handler)
     asyncio.run(igstories.sync())
+    _save("401", "1")
+    _save("402", "1")
 
+    def liked():
+        return next(m for m in igstories.inject("1", {"items": [], "more": False}, True)["items"] if m["id"] == "igs:401")["story"]["liked"]
     assert client.post(f"{API}/chats/1/igstories/401/like", json={"on": True}).json() == {"ok": True, "liked": True}
-    assert likes == [{"pk": "401", "user_pk": "77", "on": True}]
-    assert client.get(f"{API}/chats/1/igstories/live").json()["items"][0]["story"]["liked"] is True
-    assert client.post(f"{API}/chats/1/igstories/401/like", json={"on": False}).json()["liked"] is False
-    assert not client.get(f"{API}/chats/1/igstories/live").json()["items"][0]["story"]["liked"]
+    assert likes == [{"pk": "401", "user_pk": "77", "on": True}] and liked() is True
+    assert client.post(f"{API}/chats/1/igstories/401/like", json={"on": False}).json()["liked"] is False and not liked()
     assert client.post(f"{API}/chats/1/igstories/402/like", json={"on": True}).status_code == 409   # abgelaufen
     assert client.post(f"{API}/chats/2/igstories/401/like", json={"on": True}).status_code == 404   # fremder Chat
+    assert client.get(f"{API}/chats/1/igstories").status_code in (404, 405)   # Story-Modus pro Chat gibt es nicht mehr
     assert len(likes) == 2
 
 
@@ -245,3 +223,70 @@ def test_login_and_vpn_forwarded(client, monkeypatch):
     assert r.status_code == 400 and r.json()["detail"] == "Kein Internet über den Tunnel"
     assert client.delete(f"{API}/igstories/vpn").json() == {"configured": False}
     assert seen[0] == ("POST", "/api/v1/login", {"sessionid": "abc", "username": "", "password": ""}) and seen[2][:2] == ("DELETE", "/api/v1/vpn")
+
+
+def test_instagram_list_view_like_and_save(client, monkeypatch):
+    """Instagram-Liste: alle mit Storys (ungesehene zuerst), Antippen holt die Storys einer fremden Person, die NICHT im Chat
+    landen; Liken ohne Chat; Speichern legt die Story in den Chat mit der Person (nur hier)."""
+    import time as _t
+    now = int(_t.time())
+    seq = {"n": 1, "items": [{**_story("501", now - 600), "user_pk": "77"}]}
+    calls, likes = [], []
+
+    def handler(req: httpx.Request):
+        calls.append((req.method, req.url.path))
+        p = req.url.path
+        if p == "/api/v1/tray":
+            return httpx.Response(200, json={"on": True, "at": now, "items": [
+                {"username": "fremd", "pk": "22", "full_name": "Fremd", "latest": now - 10, "close": False, "seen": False, "has_pic": True},
+                {"username": "melwiesel80", "pk": "77", "full_name": "Meli", "latest": now - 600, "close": False, "seen": True, "has_pic": False}]})
+        if p == "/api/v1/user/22":
+            seq["n"] = 2
+            seq["items"] = [{**_story("601", now - 10), "username": "fremd", "full_name": "Fremd", "user_pk": "22"}]
+            return httpx.Response(200, json={"cached": False, "new": 1})
+        if p == "/api/v1/stories":
+            return httpx.Response(200, json={"items": seq["items"], "seq": seq["n"]})
+        if p == "/api/v1/like":
+            likes.append(json.loads(req.content))
+            return httpx.Response(200, json={"ok": True})
+        if p.startswith("/api/v1/avatar/"):
+            return httpx.Response(200, content=b"AV")
+        return httpx.Response(200, content=b"JPG")
+    _patch_service(monkeypatch, handler)
+
+    async def index(fresh=False):
+        return {"fremd": "55", "melwiesel80": "1"}
+    monkeypatch.setattr(igstories, "chat_index", index)
+    asyncio.run(igstories.sync())
+
+    d = client.get(f"{API}/igstories/tray").json()
+    assert [x["username"] for x in d["items"]] == ["fremd", "melwiesel80"]   # ungesehene zuerst
+    fremd, meli = d["items"]
+    assert meli["chat"] == "1" and meli["list_id"] == "1" and meli["pks"] == ["501"] and meli["seen_ig"]
+    assert fremd["chat"] == "55" and fremd["pks"] == [] and fremd["av"] == "/api/v1/igstories/avatar/22" and "mode" not in fremd
+    assert client.get(f"{API}/igstories/avatar/22").content == b"AV"
+
+    # Antippen: der Dienst holt die Storys, sie kommen in den Betrachter – aber nicht in den Chat 55
+    v = client.get(f"{API}/igstories/user/22", params={"username": "fremd"}).json()
+    assert [m["id"] for m in v["items"]] == ["igs:601"] and v["chat"] == "55" and ("POST", "/api/v1/user/22") in calls
+    assert igstories.inject("55", {"items": [], "more": False}, True)["items"] == []
+    assert igstories.inject("1", {"items": [], "more": False}, True)["items"] == []   # schon gemerkte Storys auch nicht
+
+    # Liken ohne Chat
+    assert client.post(f"{API}/igstories/story/601/like", json={"on": True}).json()["liked"] is True
+    assert likes == [{"pk": "601", "user_pk": "22", "on": True}]
+
+    # Speichern: landet im Chat 55, als gespeichert markiert; zurücknehmen nimmt sie raus
+    r = client.post(f"{API}/igstories/story/601/save", json={"on": True}).json()
+    assert r["saved"] and r["chat"] == "55"
+    page = igstories.inject("55", {"items": [], "more": False}, True)["items"]
+    assert [m["id"] for m in page] == ["igs:601"] and page[0]["story"]["saved"]
+    assert client.get(f"{API}/igstories/user/22", params={"username": "fremd"}).json()["items"][0]["story"]["saved"]
+    assert client.post(f"{API}/igstories/story/601/save", json={"on": False}).json()["saved"] is False
+    assert igstories.inject("55", {"items": [], "more": False}, True)["items"] == []
+
+    # Ohne Chat mit der Person: klare Meldung
+    async def none(fresh=False):
+        return {}
+    monkeypatch.setattr(igstories, "chat_index", none)
+    assert client.post(f"{API}/igstories/story/601/save", json={"on": True}).status_code == 409

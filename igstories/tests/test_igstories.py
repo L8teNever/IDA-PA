@@ -34,9 +34,10 @@ def fresh_db(tmp_path, monkeypatch):
 
 
 def test_parse_tray_and_reels():
-    t = parse.tray({"tray": [{"user": {"username": "Meli", "pk": 11, "full_name": "Meli"}, "latest_reel_media": 100, "has_besties_media": True},
+    t = parse.tray({"tray": [{"user": {"username": "Meli", "pk": 11, "full_name": "Meli", "profile_pic_url": "https://cdn/av.jpg"}, "latest_reel_media": 100,
+                              "has_besties_media": True, "seen": 100},
                              {"user": {}}, "kaputt"]})
-    assert t == [{"username": "meli", "pk": "11", "full_name": "Meli", "latest": 100, "close": True}]
+    assert t == [{"username": "meli", "pk": "11", "full_name": "Meli", "latest": 100, "pic": "https://cdn/av.jpg", "seen": True, "close": True}]
     r = parse.reels({"reels": {"11": {"user": {"pk": 11, "username": "meli"}, "items": [_item(1, 50), _item(2, 60, kind=2, besties=True), {"pk": 3}]}}})
     s1, s2 = r["11"]
     assert s1["kind"] == "image" and s1["img_url"].endswith("/1.jpg") and s1["expires_at"] == 50 + 86400 and not s1["close"]
@@ -95,6 +96,34 @@ def test_poll_round_new_then_deleted(monkeypatch):
     st = {i["pk"]: i for i in items}
     assert st["1"]["state"] == "deleted" and st["2"]["state"] == "live" and st["2"]["kind"] == "video" and "vid_url" not in st["2"]
     assert all(i["username"] == "meli" for i in items)   # „fremd“ wird nie geladen
+
+
+def test_tray_list_and_fetch_on_tap(monkeypatch):
+    """Instagram-Liste: ganze Leiste merken (auch ohne Beobachtete), Storys anderer Personen nur beim Antippen – nie als gesehen."""
+    monkeypatch.setattr(eng.Engine, "human_delay", staticmethod(lambda *a, **k: None))
+    got = []
+    monkeypatch.setattr(eng.Engine, "_download", lambda self, url, dest: got.append(dest.name) or bool(url))
+    e = eng.Engine()
+    now = int(time.time())
+    tray = {"tray": [{"user": {"username": "meli", "pk": 11, "profile_pic_url": "https://cdn/a11.jpg"}, "latest_reel_media": now - 50},
+                     {"user": {"username": "fremd", "pk": 22, "full_name": "Fremd", "profile_pic_url": "https://cdn/a22.jpg"}, "latest_reel_media": now}]}
+    reels = {"22": {"user": {"pk": 22, "username": "fremd"}, "items": [_item(5, now - 10)]}}
+    e.cl = FakeClient(tray, reels)
+    assert not e.active()
+    e.set_watch([], tray=True)
+    assert e.active() and e.tray_on()
+    res = e.poll()
+    assert res["checked"] == 0 and e.cl.calls == ["tray"]   # ohne Beobachtete: nur die Leiste
+    t = e.tray()
+    assert t["on"] and [x["username"] for x in t["items"]] == ["meli", "fremd"] and "pic" not in t["items"][0]
+    assert "av_22.jpg" in got and db.changes(0)[0] == []
+    # Antippen: genau ein reels_media für diese Person
+    assert e.fetch_user("22")["new"] == 1 and e.cl.calls == ["tray", "feed/reels_media/"]
+    assert [i["pk"] for i in db.changes(0)[0]] == ["5"]
+    assert e.fetch_user("22") == {"cached": True} and e.cl.calls.count("feed/reels_media/") == 1   # gleich nochmal: gemerkt
+    # Liste aus: Leiste vergessen
+    e.set_watch([], tray=False)
+    assert not e.active() and e.tray()["items"] == []
 
 
 def test_api(monkeypatch, tmp_path):

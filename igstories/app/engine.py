@@ -2,7 +2,8 @@
 
 Grundsätze:
 - Nichts gilt als gesehen: story_seen/media_seen nur, wenn du eine Story likst (wie in der App) – sonst sieht die Person nicht, dass du sie angeschaut hast.
-- Ohne beobachtete Personen geht keine einzige Anfrage an Instagram.
+- Ohne beobachtete Personen (und ohne eingeschaltete Instagram-Liste) geht keine einzige Anfrage an Instagram.
+- Instagram-Liste an: die Story-Leiste wird ganz gemerkt; Storys von Personen außerhalb der Beobachteten nur, wenn du sie antippst.
 - Pro Runde höchstens zwei Anfragen: die Story-Leiste (wie beim Öffnen der App) und – nur wenn nötig – ein gebündeltes
   reels_media für die beobachteten Personen (wie das Antippen ihrer Storys).
 - Bei „bitte warten“/Rate-Limit/Bestätigung: lange Pause statt erneut versuchen.
@@ -28,6 +29,8 @@ from .vpn import VpnError, vpn
 log = logging.getLogger("igstories")
 
 REELS_BATCH = 20
+USER_CACHE_S = 300      # Storys einer Person (Antippen in der Instagram-Liste) so lange nicht erneut bei Instagram holen
+USER_GAP_S = 8          # zwischen zwei solchen Abrufen mindestens so viele Sekunden (wie jemand, der durchtippt)
 
 
 # Nur Sätze, die nach einer Meldung an den Nutzer klingen – Bloks-Antworten sind voller Parameterwerte („Deploy: Not in Experiment“, „null null“)
@@ -51,6 +54,8 @@ class Engine:
         self._code_val = ""
         self._stop = False
         self._thread: threading.Thread | None = None
+        self._fetched: dict[str, float] = {}   # fetch_user: Person → wann zuletzt geholt
+        self._last_user = 0.0
         self._lock = threading.Lock()   # instagrapi-Client nie gleichzeitig aus Abruf-Thread und Story-Antwort benutzen
 
     # ---------------- Zustand / Steuerung ----------------
@@ -64,11 +69,23 @@ class Engine:
         except ValueError:
             return []
 
-    def set_watch(self, names: list[str]) -> list[str]:
+    def tray_on(self) -> bool:
+        """Instagram-Liste in IDA Chats an: die ganze Story-Leiste merken (wer gerade Storys hat), auch ohne Beobachtete."""
+        return db.get_meta("tray_on", "0") == "1"
+
+    def active(self) -> bool:
+        return bool(self.watch()) or self.tray_on()
+
+    def set_watch(self, names: list[str], tray: bool | None = None) -> list[str]:
         clean = sorted({n.strip().lstrip("@").lower() for n in names if n and n.strip()})[:200]
         added = set(clean) - set(self.watch())
+        was = self.active()
         db.set_meta("watch", json.dumps(clean))
-        if added and self.status in ("ok", "aus", "anmelden"):
+        if tray is not None:
+            db.set_meta("tray_on", "1" if tray else "0")
+            if not tray:
+                db.set_meta("tray", "")
+        if (added or (not was and self.active())) and self.status in ("ok", "aus", "anmelden"):
             # Neu eingeschaltet: bald einmal nachsehen (nicht sofort – wie jemand, der kurz danach die App öffnet)
             self.next_poll = min(self.next_poll or 1e18, time.time() + random.uniform(45, 120))
             self._wake.set()
@@ -107,7 +124,7 @@ class Engine:
         s = get_settings()
         user, pw = self.creds()
         return {"status": self.status, "error": self.error, "configured": bool((user and pw) or s.ig_sessionid),
-                "last_poll": self.last_poll, "next_poll": self.next_poll, "pause_until": self.pause_until, "watch": len(self.watch()),
+                "last_poll": self.last_poll, "next_poll": self.next_poll, "pause_until": self.pause_until, "watch": len(self.watch()), "tray_on": self.tray_on(),
                 "session": (self.data / "session.json").is_file(), "password": bool(user and pw), "username": user if pw else "",
                 "vpn": vpn.view()}
 
@@ -351,11 +368,15 @@ class Engine:
         """Eine Runde: Story-Leiste, dann gebündelt die Storys der beobachteten Personen mit Neuem oder laufenden Storys."""
         db.expire_old()
         watch = self.watch()
-        if not watch:
+        if not watch and not self.tray_on():
             return {"skipped": "niemand beobachtet"}
         self.human_delay(1.5, 3.2)
         tray = parse.tray(self.cl.get_reels_tray_feed(reason="pull_to_refresh"))
         self.last_poll = time.time()
+        if self.tray_on():
+            self._save_tray(tray)
+        if not watch:
+            return {"tray": len(tray), "checked": 0, "new": 0}
         in_tray = {t["username"]: t for t in tray if t["username"] in watch}
         for t in in_tray.values():
             db.put_user(t["username"], t["pk"], t["full_name"])
@@ -369,7 +390,14 @@ class Engine:
             return {"tray": len(tray), "checked": 0, "new": 0}
         self.human_delay(1.0, 2.8)
         reels = self._reels_media(todo)
-        live = db.live_of(todo)
+        new, gone = self._store(reels)
+        for name, t in in_tray.items():
+            db.set_latest(name, t["latest"])
+        return {"tray": len(tray), "checked": len(todo), "new": new, "gone": gone}
+
+    def _store(self, reels: dict[str, list[dict]]) -> tuple[int, int]:
+        """Antwort von reels_media sichern: neue Storys sofort herunterladen, fehlende als gelöscht/abgelaufen markieren."""
+        live = db.live_of(list(reels))
         new = gone = 0
         media = self.data / "media"
         for upk, items in reels.items():
@@ -389,9 +417,57 @@ class Engine:
                 if pk not in ids:
                     db.gone(pk)
                     gone += 1
-        for name, t in in_tray.items():
-            db.set_latest(name, t["latest"])
-        return {"tray": len(tray), "checked": len(todo), "new": new, "gone": gone}
+        return new, gone
+
+    def _save_tray(self, tray: list[dict]) -> None:
+        """Ganze Story-Leiste merken (für die Instagram-Liste in IDA Chats). Profilbilder einmal herunterladen – die Adressen
+        von Instagram laufen ab, und die meisten Konten haben keinen Chat (also kein anderes Profilbild)."""
+        av = self.data / "media"
+        for t in tray:
+            db.put_user(t["username"], t["pk"], t["full_name"])
+            p = av / f"av_{t['pk']}.jpg"
+            if t.get("pic") and (not p.is_file() or time.time() - p.stat().st_mtime > 2 * 86400):
+                p.unlink(missing_ok=True)
+                self._download(t["pic"], p)
+            t["has_pic"] = p.is_file()
+            t.pop("pic", None)
+        db.set_meta("tray", json.dumps({"at": int(time.time()), "items": tray}, ensure_ascii=False))
+
+    def tray(self) -> dict:
+        try:
+            d = json.loads(db.get_meta("tray", "") or "{}")
+        except ValueError:
+            d = {}
+        return {"on": self.tray_on(), "at": int(d.get("at") or 0), "items": d.get("items") or []}
+
+    def fetch_user(self, user_pk: str) -> dict:
+        """Storys einer Person holen, weil du sie in der Instagram-Liste angetippt hast – wie das Antippen in der App
+        (ein reels_media für genau diese Person). Ohne story_seen: die Person sieht nicht, dass du sie angeschaut hast.
+        Höchstens alle USER_CACHE_S pro Person, dazwischen kommt das Gemerkte."""
+        if self.halted:
+            raise RuntimeError(self.error or "Instagram-Login abgelehnt")
+        now = time.time()
+        if now - self._fetched.get(user_pk, 0) < USER_CACHE_S:
+            return {"cached": True}
+        if not self._lock.acquire(timeout=90):
+            raise RuntimeError("Instagram ist gerade beschäftigt, gleich nochmal versuchen")
+        try:
+            try:
+                if self.cl is None and not self._login():
+                    raise RuntimeError(self.error or "Instagram nicht angemeldet")
+                vpn.ensure()
+            except VpnError as e:
+                raise RuntimeError(f"VPN getrennt: {e}") from e
+            gap = USER_GAP_S - (time.time() - self._last_user)
+            if gap > 0:
+                time.sleep(gap)
+            self.human_delay(0.3, 1.0)
+            new, gone = self._store(self._reels_media([user_pk]))
+            self._last_user = self._fetched[user_pk] = time.time()
+        finally:
+            self._lock.release()
+        log.info("Storys von %s geholt: %d neu, %d weg", user_pk, new, gone)
+        return {"cached": False, "new": new, "gone": gone}
 
     # ---------------- Auf eine Story antworten ----------------
     def reply(self, pk: str, user_pk: str, text: str, kind: str) -> dict:
@@ -492,7 +568,7 @@ class Engine:
                 continue
             if self.halted or time.time() < self.next_poll:
                 continue
-            if not self.watch():
+            if not self.active():
                 db.expire_old()
                 self.next_poll = time.time() + 300
                 continue

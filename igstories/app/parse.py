@@ -20,8 +20,11 @@ def tray(data: Any) -> list[dict]:
         pk = str(u.get("pk") or u.get("pk_id") or reel.get("id") or "")
         if not name or not pk.isdigit():
             continue
-        out.append({"username": name, "pk": pk, "full_name": u.get("full_name") or "",
-                    "latest": int(reel.get("latest_reel_media") or 0),
+        latest = int(reel.get("latest_reel_media") or 0)
+        out.append({"username": name, "pk": pk, "full_name": u.get("full_name") or "", "latest": latest,
+                    "pic": str(u.get("profile_pic_url") or ""),
+                    # in der Instagram-App (oder sonstwo) schon bis zur neuesten Story angesehen – IDA selbst meldet nie „gesehen“
+                    "seen": bool(latest) and int(reel.get("seen") or 0) >= latest,
                     "close": bool(reel.get("has_besties_media") or reel.get("contains_viewable_close_friends_media"))})
     return out
 

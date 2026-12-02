@@ -485,8 +485,7 @@ async def build_list(q: str = "", unread: bool = False, inbox: str = "primary", 
     await fill_kinds(items)
     apply_read_hold(items)
     apply_ro(items)
-    from . import igstories, whatsapp
-    igstories.apply_list(items)
+    from . import whatsapp
     whatsapp.apply_list(items)
     if unread:
         items = [c for c in items if c["unread"]]
@@ -2355,9 +2354,6 @@ async def mark_read(chat_id: str, body: ReadBody | None = None):
     """Chat in Beeper als gelesen markieren – damit auch in Beeper und (je nach Netzwerk) beim Absender."""
     check_ids(chat_id)
     members = group_members(chat_id) or [chat_id]
-    from . import igstories
-    if igstories.mark_seen(members):   # neue Instagram-Storys gelten mit dem Chat als gelesen
-        _clear_read_caches(set(members) | {chat_id})
     snaps_ok = bool(body and body.snaps)
     req_at = (body.at if body else "") or ""
     errs: list[Exception] = []
@@ -2617,8 +2613,7 @@ async def pinned() -> list[dict]:
     out = await fill_kinds(await fill_nets((loc + [x for x in b_pins if x["id"] not in seen])[:PIN_MAX]))
     apply_read_hold(out)
     apply_ro(out)
-    from . import igstories, whatsapp
-    igstories.apply_list(out)
+    from . import whatsapp
     whatsapp.apply_list(out)
     _pins = (time.monotonic(), out)
     return out

@@ -131,7 +131,7 @@ async def check(state: dict) -> None:
         mailcodes.from_chats(items)   # Bestätigungscodes aus Chats merken, auch wenn die App zu ist
     except Exception as e:  # noqa: BLE001
         log.warning("Codes aus Chats: %s", e)
-    # 4. Wert: ungelesen ohne Instagram-Storys – Storys melden sich selbst (igstories.announce), je nach Modus mit oder ohne Push
+    # 4. Wert: ungelesen ohne eingemischte Instagram-Storys (früherer Story-Modus; heute landen Storys nicht mehr von selbst im Chat)
     sig = {c["id"]: (c["at"], c["unread"], c.get("snaps", 0), _real(c)) for c in items}
     old = state.get("sig")
     state["sig"] = sig

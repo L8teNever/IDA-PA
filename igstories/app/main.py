@@ -29,6 +29,7 @@ async def lifespan(app: FastAPI):
 
 class Watch(BaseModel):
     users: list[str] = Field(default_factory=list, max_length=200)
+    tray: bool | None = None   # Instagram-Liste: ganze Story-Leiste merken (None = unverändert)
 
 
 class Reply(BaseModel):
@@ -73,7 +74,32 @@ def create_app(autostart: bool = True) -> FastAPI:
     @app.put("/api/v1/watch")
     async def put_watch(body: Watch):
         """Wen beobachten (Instagram-Benutzernamen). Leer = keine Anfragen mehr an Instagram."""
-        return {"users": await asyncio.to_thread(engine.set_watch, [u[:40] for u in body.users])}
+        return {"users": await asyncio.to_thread(engine.set_watch, [u[:40] for u in body.users], body.tray)}
+
+    @app.get("/api/v1/tray")
+    async def tray():
+        """Wer gerade Storys hat (aus der letzten Story-Leiste), nur mit eingeschalteter Instagram-Liste."""
+        return await asyncio.to_thread(engine.tray)
+
+    @app.get("/api/v1/avatar/{pk}")
+    async def avatar(pk: str):
+        if not pk.isdigit():
+            raise HTTPException(400, "Ungültig")
+        p = Path(get_settings().ig_data) / "media" / f"av_{pk}.jpg"
+        if not p.is_file():
+            raise HTTPException(404, "Kein Profilbild")
+        return FileResponse(p, media_type="image/jpeg")
+
+    @app.post("/api/v1/user/{user_pk}")
+    async def user(user_pk: str):
+        """Storys einer Person holen (Antippen in der Instagram-Liste). Neue landen wie immer in /stories."""
+        if not user_pk.isdigit() or len(user_pk) > 30:
+            raise HTTPException(400, "Ungültig")
+        try:
+            return await asyncio.to_thread(engine.fetch_user, user_pk)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Storys von %s: %s", user_pk, e)
+            raise HTTPException(502, str(e)[:300] or "Ging nicht") from e
 
     @app.get("/api/v1/stories")
     async def stories(since: int = Query(0, ge=0)):

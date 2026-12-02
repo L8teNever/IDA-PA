@@ -1,55 +1,47 @@
-# Instagram-Storys im Chat (Dienst `igstories`)
+# Instagram-Storys (Dienst `igstories`)
 
-Für einzelne Instagram-Chats eingeschaltet, erscheint jede neue Story der Person **im Chat mit ihr**, als hätte sie das Bild oder
-Video geschickt. Das passiert nur in IDA Chats, Beeper und Instagram bleiben unberührt.
+Wie der Status bei WhatsApp: Unter **Filter → Instagram** siehst du alle, die gerade eine Story haben. Die Storys landen **nicht
+im Chat**, nur was du im Betrachter **speicherst**. Einen Story-Modus pro Person gibt es nicht mehr (früher Chat-Info →
+„Instagram-Storys“ mit Aus/Still/Als neu/Neu mit Push; die Tabelle `ig_watch` bleibt nur liegen).
 
-- Darüber steht „📖 Story von …“. Bei Enge-Freunde-Storys kommen ein grünes Abzeichen „Enge Freunde“ und ein grüner Rand dazu.
-- Videos laufen komplett im Chat.
-- Wird eine Story gelöscht, bleibt sie mit „Story gelöscht“ stehen. Nach 24 Stunden heißt es „Abgelaufen“.
-- Die Person sieht nicht, dass du die Story angeschaut hast: `story_seen` und `media_seen` werden nur beim Liken aufgerufen (siehe unten).
-- **Liken:** Herz an der Story-Karte im Chat oder unten im Story-Betrachter. Geht als echtes Story-Like an Instagram
-  (`story_interactions/send_story_like`), nochmal tippen nimmt es zurück. Beim Liken gilt die Story wie in der App als gesehen, sonst
-  zeigt Instagram das Herz nicht. Gemerkt wird es in chats.db (`ig_likes`) und im Verlauf als `story.liked`.
-- **Ring in der Chatliste:** Hat jemand, den du eingeschaltet hast (egal welcher Modus), gerade eine Story online, hat sein Profilbild
-  einen Ring wie bei Instagram: bunt = noch nicht angesehen, grün = Enge Freunde dabei, grau = alles gesehen (merkt sich das Gerät).
-  Ring antippen öffnet den Story-Betrachter: Balken oben, tippen rechts/links = weiter/zurück, gedrückt halten = Pause, nach unten
-  wischen = zu, unten ein Feld zum Antworten. Daten: `GET /api/v1/chats/{id}/igstories/live`, in der Chatliste `ig: {pks, close}`.
-- **Antworten:** Auf eine laufende Story antwortest du wie auf jede Nachricht (Wischen, Antworten-Knopf oder Menü). Die Antwort geht
-  über den Dienst als echte Story-Antwort an Instagram (`direct_v2/threads/broadcast/reel_share/`). Bei der Person steht sie also
-  wie aus der App mit der Story darüber, und über Beeper kommt sie dann normal in den Chat. Geht nur mit Text und nur, solange die
-  Story online ist. Dass du antwortest, zeigt natürlich, dass du die Story gesehen hast.
-
-## Einschalten (pro Person)
-
-Chat-Info eines Instagram-Einzelchats → **Instagram-Storys**. Bei zusammengeführten Chats steht dort jeder Instagram-Chat aus der
-Gruppe einzeln. Standard ist **Aus**.
-
-| Modus | Verhalten |
-|---|---|
-| Aus | Keine Storys |
-| Still | Storys erscheinen im Chat, der Chat wird aber nicht ungelesen |
-| Als neu | Chat wird ungelesen und rutscht nach oben, Vorschau „📖 Story“, keine Benachrichtigung |
-| Neu mit Push | Wie „Als neu“, zusätzlich Benachrichtigung aufs Handy („📖 Neue Story“ bzw. „💚 Neue Story (Enge Freunde)“). Stummgeschaltete Chats bleiben still |
-
-Storys, die beim Einschalten schon laufen, erscheinen im Chat, zählen aber nicht als neu. Beim Öffnen des Chats (gelesen) zählen
-neue Storys nicht mehr als ungelesen.
+- **Instagram-Liste** (Filter „Instagram“): alle aus der Story-Leiste der Instagram-App, ungesehene zuerst, darunter „Angesehen“.
+  Profilbilder lädt der Dienst einmal herunter. Pro Zeile ein Knopf, der den Chat mit der Person öffnet (wenn es einen gibt).
+- **Startseite ganz oben:** dieselbe Leiste mit allen, die gerade eine Story haben, ungesehene zuerst.
+- **Ring ums Profilbild** in der Chatliste und im Chat-Kopf, solange die Person laut Leiste eine Story hat: bunt = neu, grün = Enge
+  Freunde, grau = angesehen (in IDA auf diesem Gerät oder schon in der Instagram-App). Antippen öffnet den Betrachter.
+- **Betrachter:** Balken oben, tippen rechts/links = weiter/zurück, gedrückt halten = Pause, nach unten wischen = zu. Die Storys
+  einer Person holt der Dienst erst beim **Antippen** (ein `reels_media` für genau diese Person, höchstens alle 5 Minuten pro
+  Person, mindestens 8 s Abstand). Videos laufen komplett.
+  - **Liken:** echtes Story-Like an Instagram (`story_interactions/send_story_like`), nochmal tippen nimmt es zurück. Beim Liken gilt
+    die Story wie in der App als gesehen, sonst zeigt Instagram das Herz nicht. Gemerkt in chats.db (`ig_likes`).
+  - **Antworten:** Feld unten, geht als echte Story-Antwort an Instagram (`direct_v2/threads/broadcast/reel_share/`). Bei der Person
+    steht sie wie aus der App mit der Story darüber, über Beeper kommt sie dann normal in den Chat. Nur Text, nur solange online.
+  - **Speichern** (Lesezeichen oben): legt die Story in den Chat mit der Person – nur in IDA Chats (`ig_saved`), Beeper und
+    Instagram merken davon nichts. Darüber steht „📖 Story von …“, bei Enge Freunde grün. Gelöscht/abgelaufen bleibt sie mit
+    Hinweis stehen. Nochmal antippen nimmt sie wieder heraus. Geht nur, wenn es in Beeper einen Instagram-Einzelchat mit der
+    Person gibt. Auf eine gespeicherte Story kannst du im Chat antworten und sie liken, solange sie online ist.
+- Die Person sieht nicht, dass du die Story angeschaut hast: `story_seen`/`media_seen` nur beim Liken.
+- Keine Benachrichtigung und nichts ungelesen für neue Storys.
 
 ## Aufbau
 
 - **`igstories/`** ist ein eigener Dienst ohne Port nach außen. Er hält den Instagram-Login (instagrapi), ruft die Story-Leiste ab
   und lädt Bilder und Videos sofort herunter, weil die Instagram-Adressen nach Stunden ablaufen. Dazu merkt er sich die Storys in
   `/data/igstories.db`, jede Änderung mit einer fortlaufenden Nummer.
-  - `PUT /api/v1/watch`: wen beobachten (Instagram-Benutzernamen)
+  - `PUT /api/v1/watch`: wen beobachten (Instagram-Benutzernamen) und ob die ganze Story-Leiste gemerkt wird (`tray`)
+  - `GET /api/v1/tray`, `GET /api/v1/avatar/{pk}`, `POST /api/v1/user/{user_pk}` (Storys einer Person holen)
   - `GET /api/v1/stories?since=N`: neue und geänderte Storys
   - `GET /api/v1/media/{pk}/image|video`
   - `POST /api/v1/reply`: Antwort auf eine Story (`pk`, `user_pk`, `text`, `kind`)
   - `POST /api/v1/like`: Story liken oder Like zurücknehmen (`pk`, `user_pk`, `on`)
   - `GET /api/v1/status`, `POST /api/v1/poll`, `POST /api/v1/challenge`
 - **`chats/app/igstories.py`** in IDA Chats:
-  - Speichert den Modus pro Chat (`ig_watch`) und schickt die Beobachtungsliste an den Dienst.
+  - Sagt dem Dienst „Story-Leiste merken, niemanden einzeln beobachten“ (`PUT /api/v1/watch` mit `users: [], tray: true`).
   - Holt alle 60 s Neues und sichert die Dateien als `igstory:<pk>.jpg|.mp4` in chats.db.
-  - Mischt die Storys in den Verlauf (`inject`, nur auf der passenden Seite) und zählt sie in der Chatliste als ungelesen (`apply_list`).
-  - Meldet neue Storys über SSE und Push (`announce`).
+  - `GET /api/v1/igstories/tray` (Liste, Ring, Leiste oben), `GET /igstories/user/{user_pk}` (Antippen),
+    `POST /igstories/story/{pk}/like|reply|save`. Instagram-Benutzername → Chat aus der Beeper-Chatliste (`chat_index`).
+  - Mischt nur gespeicherte Storys in den Verlauf (`inject`, nur auf der passenden Seite).
+  - Meldet neue Storys über SSE als `igtray` (`announce`), ohne Push.
   - Storys landen nicht in Statistik oder Sicherung, weil sie erst nach `shape_messages` dazukommen.
 - Die Benutzernamen liefert Beeper: `GET /v1/chats/{id}` → `participants[].username`.
 
@@ -58,8 +50,8 @@ neue Storys nicht mehr als ungelesen.
 - **Seltene Abrufe:** Die Story-Leiste wird zufällig alle 15–25 Minuten abgerufen (`IG_POLL_MIN_S`/`IG_POLL_MAX_S`), nachts
   (0–7 Uhr) dreimal seltener. Zwischen den Anfragen liegen zufällige Pausen.
 - **Zwei Anfragen pro Runde:** die Leiste (wie das Öffnen der App) und, nur wenn nötig, ein gebündeltes `reels_media` für die
-  beobachteten Personen. Das läuft nur bei Personen mit neuer Story oder mit laufenden Storys, die auf „gelöscht“ geprüft werden.
-- **Keine Anfrage ohne Beobachtete:** Solange niemand eingeschaltet ist, geht nichts an Instagram, auch kein Login.
+  beobachteten Personen. Das läuft nur bei Personen mit neuer Story oder mit laufenden Storys, die auf „gelöscht“ geprüft werden. Ohne Beobachtete (Standard) nur die Leiste.
+- **Ohne Einrichtung keine Anfrage:** Erst wenn IDA Chats die Story-Leiste anfordert, geht etwas an Instagram.
 - **Pausen statt Wiederholung:** Bremst Instagram („bitte warten“, Rate-Limit), pausiert der Dienst 1–2 Stunden.
 - **Nie von selbst neu anmelden:** Die Sitzung samt Gerät liegt in `/data/session.json`. Beim Start (auch nach Update/Neustart)
   wird nur sie weiterbenutzt, ohne Login-Aufruf. Fehlt sie oder beendet Instagram sie (`LoginRequired`/`ChallengeRequired`), steht
@@ -84,7 +76,7 @@ neue Storys nicht mehr als ungelesen.
    nie zurück an die App und landet in keinem Log. Sie gehen vor `IG_USERNAME`/`IG_PASSWORD` aus der `.env`, die weiter als
    Rückfall gehen. Sind sie gemerkt, reicht später ein Tipp auf „Anmelden“ mit leerem Passwortfeld. Ein **anderes Konto**
    verwirft die gemerkte Sitzung, damit wirklich mit dem neuen angemeldet wird. Gleiches Konto mit neuem Passwort behält sie.
-3. Verlangt Instagram beim Login einen Bestätigungscode (Mail/SMS), zeigen die Einstellungen und die Chat-Info
+3. Verlangt Instagram beim Login einen Bestätigungscode (Mail/SMS), zeigen die Einstellungen
    **Code eingeben**. Der Dienst wartet darauf 15 Minuten.
 
 ### Wenn der Login scheitert („App veraltet“)
