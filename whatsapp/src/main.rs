@@ -36,6 +36,8 @@ const TYPING_TTL_S: i64 = 25;
 /// so lange wartet GET /typing höchstens auf eine Änderung (Long-Poll)
 const TYPING_WAIT_S: u64 = 25;
 static TYPING_ORD: AtomicU64 = AtomicU64::new(1);
+/// Verlauf des Online-Status (presence/d<Tag>.jsonl) so viele Tage behalten
+const PRESENCE_KEEP_DAYS: i64 = 90;
 
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
@@ -181,6 +183,36 @@ impl App {
             let tmp = self.data.join("delivered.json.tmp");
             if std::fs::write(&tmp, b).is_ok() {
                 let _ = std::fs::rename(tmp, self.data.join("delivered.json"));
+            }
+        }
+    }
+    /// Eine Zeile an den Verlauf des Online-Status hängen (presence/d<Unix-Tag>.jsonl). Zeilen: {"t","ids","on"} = Wechsel
+    /// online/offline einer Person (alle Kennungen, LID und Nummer), {"t","down":true} = ab hier nicht mitverfolgt (Neustart,
+    /// Verbindung weg), {"t","up":true} = wieder verbunden. IDA Chats rechnet daraus die Online-Zeiten (Grafik in der Kontaktinfo).
+    fn presence_log(&self, line: serde_json::Value) {
+        use std::io::Write;
+        let t = line.get("t").and_then(|v| v.as_i64()).unwrap_or_else(now);
+        let dir = self.data.join("presence");
+        let _ = std::fs::create_dir_all(&dir);
+        let res = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(format!("d{}.jsonl", t.div_euclid(86400))))
+            .and_then(|mut f| writeln!(f, "{line}"));
+        if let Err(e) = res {
+            warn!("Online-Verlauf schreiben: {e}");
+        }
+    }
+    /// alte Tage des Online-Verlaufs löschen
+    fn prune_presence(&self) {
+        let cut = now().div_euclid(86400) - PRESENCE_KEEP_DAYS;
+        let Ok(rd) = std::fs::read_dir(self.data.join("presence")) else { return };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if let Some(day) = name.strip_prefix('d').and_then(|n| n.strip_suffix(".jsonl")).and_then(|n| n.parse::<i64>().ok()) {
+                if day < cut {
+                    let _ = std::fs::remove_file(e.path());
+                }
             }
         }
     }
@@ -435,7 +467,9 @@ async fn on_event(app: Shared, event: Arc<Event>, client: Arc<Client>) {
                 g.me = client.pn().map(|j| j.user.to_string()).unwrap_or_default();
                 g.subscribed.clear(); // nach jedem Verbinden neu abonnieren
                 g.error.clear();
+                g.presence.clear(); // Online-Status von vor der Trennung gilt nicht mehr – WhatsApp schickt ihn nach dem Abo neu
             }
+            app.presence_log(json!({"t": now(), "up": true}));
             // dauerhaft „online“: nur dann schickt WhatsApp den Online-Status der anderen
             if let Err(e) = client.presence().set_available().await {
                 warn!("online setzen: {e}");
@@ -446,11 +480,13 @@ async fn on_event(app: Shared, event: Arc<Event>, client: Arc<Client>) {
             if app.lock().state == "verbunden" {
                 app.set_state("getrennt");
             }
+            app.presence_log(json!({"t": now(), "down": true}));
             app.lock().typing.clear();
             app.typing_changed();
         }
         Event::LoggedOut(_) => {
             warn!("Von WhatsApp abgemeldet (Gerät am Handy entfernt?)");
+            app.presence_log(json!({"t": now(), "down": true}));
             app.lock().logged_out = true;
             app.set_state("abgemeldet");
             app.restart.notify_one();
@@ -464,6 +500,10 @@ async fn on_event(app: Shared, event: Arc<Event>, client: Arc<Client>) {
             let info = PresenceInfo { online, last_seen, at: now() };
             let ids = alt_ids(&client, &p.from).await;
             let mut g = app.lock();
+            // Verlauf: nur echte Wechsel (WhatsApp wiederholt „online“ gern)
+            if ids.iter().all(|u| g.presence.get(u).map(|o| o.online) != Some(online)) {
+                app.presence_log(json!({"t": info.at, "ids": ids, "on": online}));
+            }
             for u in ids {
                 let keep_seen = g.presence.get(&u).and_then(|o| o.last_seen);
                 let mut i = info.clone();
@@ -702,6 +742,50 @@ async fn presence(State(app): State<Shared>) -> impl IntoResponse {
 }
 
 #[derive(Deserialize)]
+struct HistQ {
+    /// Kennungen (Benutzerteil von LID und Nummer), mit Komma getrennt
+    ids: String,
+    from: i64,
+    to: i64,
+}
+
+/// Verlauf des Online-Status für eine Person: alle Zeilen aus presence/*.jsonl zwischen from und to (Unix-Sekunden) mit einer
+/// ihrer Kennungen, dazu die Marken up/down (wann der Dienst mitverfolgt hat). `first` = ältester Tag mit Aufzeichnung.
+async fn presence_history(State(app): State<Shared>, Query(q): Query<HistQ>) -> impl IntoResponse {
+    let want: HashSet<String> = q.ids.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+    if want.is_empty() || q.to < q.from || q.to - q.from > 100 * 86400 {
+        return (StatusCode::BAD_REQUEST, "ids, from, to").into_response();
+    }
+    let dir = app.data.join("presence");
+    let first = std::fs::read_dir(&dir)
+        .ok()
+        .and_then(|rd| {
+            rd.flatten()
+                .filter_map(|e| e.file_name().to_string_lossy().strip_prefix('d')?.strip_suffix(".jsonl")?.parse::<i64>().ok())
+                .min()
+        })
+        .map(|d| d * 86400);
+    let mut items = Vec::new();
+    for day in q.from.div_euclid(86400)..=q.to.div_euclid(86400) {
+        let Ok(text) = std::fs::read_to_string(dir.join(format!("d{day}.jsonl"))) else { continue };
+        for line in text.lines() {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            let t = v.get("t").and_then(|x| x.as_i64()).unwrap_or(0);
+            if t < q.from || t > q.to {
+                continue;
+            }
+            let mine = v.get("ids").and_then(|x| x.as_array()).is_some_and(|a| a.iter().any(|u| u.as_str().is_some_and(|u| want.contains(u))));
+            if mine {
+                items.push(json!({"t": t, "on": v.get("on").and_then(|x| x.as_bool()).unwrap_or(false)}));
+            } else if v.get("up").is_some() || v.get("down").is_some() {
+                items.push(v);
+            }
+        }
+    }
+    Json(json!({"items": items, "first": first})).into_response()
+}
+
+#[derive(Deserialize)]
 struct TypingQ {
     /// Stand, den der Aufrufer schon kennt: dann bis zu TYPING_WAIT_S auf eine Änderung warten
     wait: Option<u64>,
@@ -791,6 +875,10 @@ fn main() {
         typing_tx: watch::channel(0).0,
     });
 
+    // Dienst (neu) gestartet: bis zum Verbinden ist nichts mitverfolgt
+    app.presence_log(json!({"t": now(), "down": true}));
+    app.prune_presence();
+
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
     rt.block_on(async move {
         tokio::spawn(wa_loop(app.clone()));
@@ -799,6 +887,7 @@ fn main() {
             loop {
                 tokio::time::sleep(Duration::from_secs(600)).await;
                 a.prune();
+                a.prune_presence();
                 // „online“ ab und zu bestätigen, falls WhatsApp es unterwegs verloren hat
                 // nur EIN lock: std::sync::Mutex ist nicht reentrant (zweites lock() in derselben Zeile = Deadlock)
                 let c = {
@@ -818,6 +907,7 @@ fn main() {
             .route("/logout", post(logout))
             .route("/watch", put(put_watch))
             .route("/presence", get(presence))
+            .route("/presence/history", get(presence_history))
             .route("/typing", get(typing))
             .route("/statuses", get(list_statuses))
             .route("/media/{name}", get(media))
@@ -835,6 +925,7 @@ fn main() {
             tokio::select! { _ = shutdown => {}, _ = term.recv() => {} }
         };
         let _ = axum::serve(listener, router).with_graceful_shutdown(shutdown).await;
+        app_end.presence_log(json!({"t": now(), "down": true}));
         // sauber trennen, damit die Sitzung in whatsapp.db vollständig gespeichert ist (Update/Neustart ohne neuen QR-Code)
         let client = app_end.lock().client.clone();
         if let Some(c) = client {

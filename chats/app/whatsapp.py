@@ -19,7 +19,7 @@ import time
 from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from . import api, bus, push, store
@@ -417,11 +417,8 @@ def _media_url(name: str) -> str:
     return f"/api/v1/whatsapp/media/{name}"
 
 
-@router.get("/chats/{chat_id}/whatsapp")
-async def chat_info(chat_id: str):
-    """Status (zum Ansehen) und Online-Status eines Chats; frisch beim Dienst nachgefragt."""
-    if not enabled():
-        return {"items": [], "presence": None}
+async def _ids_for(chat_id: str) -> list[str]:
+    """WhatsApp-Kennungen (LID und Nummer) zu einem Chat – auch für ältere Einzelchats außerhalb der neuesten 200."""
     ids = _state["map"].get(chat_id)
     if not ids:
         _state["map"] = await build_map()
@@ -438,6 +435,15 @@ async def chat_info(chat_id: str):
         if ids:
             _extra[chat_id] = ids
             _add(_state["map"], chat_id, ids)
+    return ids
+
+
+@router.get("/chats/{chat_id}/whatsapp")
+async def chat_info(chat_id: str):
+    """Status (zum Ansehen) und Online-Status eines Chats; frisch beim Dienst nachgefragt."""
+    if not enabled():
+        return {"items": [], "presence": None}
+    ids = await _ids_for(chat_id)
     if not ids:
         return {"items": [], "presence": None, "typing": None, "delivered": None}
     try:
@@ -452,6 +458,92 @@ async def chat_info(chat_id: str):
     items = [{"id": s["id"], "at": s["at"], "kind": s["kind"], "text": s.get("text") or "", "name": s.get("name") or "",
               "url": _media_url(s["file"]) if s.get("file") else "", "seen": s["id"] in seen} for s in _statuses_for(ids)]
     return {"items": items, "presence": _presence_for(ids), "typing": _typing_for(ids), "delivered": _delivered_for(ids)}
+
+
+# ---------------- Online-Zeiten (Grafik in der Kontaktinfo) ----------------
+ONLINE_MAX_S = 92 * 86400   # höchstens so ein Zeitraum auf einmal
+LOOKBACK_S = 86400          # so weit vor dem Zeitraum nachsehen, ob die Person da schon online war
+
+
+def online_spans(items: list[dict], first: float | None, frm: float, to: float) -> dict:
+    """Aus dem Verlauf des Dienstes (Wechsel {t, on} und Marken up/down) die Online-Zeiten im Zeitraum frm–to rechnen.
+    online: [[von, bis], …]; untracked: Zeiten, in denen der Dienst nicht mitverfolgt hat (Neustart, getrennt, vor Beginn der
+    Aufzeichnung) – dort ist unbekannt, ob die Person online war. Online-Zeiten enden spätestens an einer Marke „down“."""
+    online: list[list[float]] = []
+    gaps: list[list[float]] = []
+    tracking = first is not None and first <= frm - LOOKBACK_S
+    gap_from = None if tracking else frm - LOOKBACK_S
+    on_from = None
+
+    def close_on(t: float) -> None:
+        nonlocal on_from
+        if on_from is not None:
+            online.append([on_from, t])
+            on_from = None
+
+    for it in sorted(items, key=lambda x: (float(x.get("t") or 0), 0 if x.get("down") else 1)):
+        t = float(it.get("t") or 0)
+        if it.get("down"):
+            close_on(t)
+            if tracking or gap_from is None:
+                gap_from = t
+            tracking = False
+            continue
+        if not tracking:   # up oder ein Wechsel: ab hier wird mitverfolgt
+            if gap_from is not None:
+                gaps.append([gap_from, t])
+            gap_from, tracking = None, True
+        if it.get("up"):
+            continue
+        if it.get("on"):
+            if on_from is None:
+                on_from = t
+        else:
+            close_on(t)
+    close_on(to)
+    if gap_from is not None:
+        gaps.append([gap_from, to])
+
+    def clip(xs: list[list[float]]) -> list[list[float]]:
+        out = []
+        for a, b in xs:
+            a, b = max(a, frm), min(b, to)
+            if b > a:
+                if out and a <= out[-1][1]:
+                    out[-1][1] = max(out[-1][1], b)
+                else:
+                    out.append([a, b])
+        return out
+
+    on = clip(online)
+    return {"online": on, "untracked": clip(gaps), "total": round(sum(b - a for a, b in on))}
+
+
+@router.get("/chats/{chat_id}/whatsapp/online")
+async def online_history(chat_id: str, frm: float = Query(..., alias="from"), to: float = Query(...)):
+    """Wann die Person im Zeitraum online war (Unix-Sekunden) – mitgeschrieben vom Dienst, seit er das kann. Wer in WhatsApp
+    „Online“ für alle verbirgt, schickt nie „online“: dann bleibt die Grafik leer."""
+    if not enabled():
+        raise HTTPException(409, "WhatsApp ist nicht eingerichtet")
+    now = time.time()
+    to = min(to, now)
+    if to <= frm or to - frm > ONLINE_MAX_S:
+        raise HTTPException(400, "Ungültiger Zeitraum")
+    ids = await _ids_for(chat_id)
+    if not ids:
+        raise HTTPException(404, "Kein WhatsApp-Einzelchat")
+    try:
+        async with _client() as c:
+            r = await c.get("/presence/history", params={"ids": ",".join(ids), "from": int(frm - LOOKBACK_S), "to": int(to) + 1})
+    except httpx.HTTPError as e:
+        raise HTTPException(502, f"WhatsApp-Dienst nicht erreichbar: {e.__class__.__name__}") from None
+    if r.status_code == 404:
+        raise HTTPException(409, "Der WhatsApp-Dienst ist noch nicht aktualisiert")
+    if r.status_code != 200:
+        raise HTTPException(502, "WhatsApp-Dienst: Verlauf ging nicht")
+    d = r.json()
+    first = d.get("first")
+    return {"from": frm, "to": to, "first": first, **online_spans(d.get("items") or [], first, frm, to)}
 
 
 @router.get("/whatsapp/chats")

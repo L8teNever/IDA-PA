@@ -24,6 +24,9 @@ class FakeWa:
         self.typing: dict = {}
         self.typing_seq = 0
         self.typing_paths: list[str] = []
+        self.history: list[dict] = []
+        self.first = None
+        self.hist_paths: list[str] = []
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -45,6 +48,9 @@ class FakeWa:
                 if self.path.startswith("/typing"):
                     outer.typing_paths.append(self.path)
                     return self.reply(200, {"seq": outer.typing_seq, "ttl": 25, "items": outer.typing})
+                if self.path.startswith("/presence/history"):
+                    outer.hist_paths.append(self.path)
+                    return self.reply(200, {"items": outer.history, "first": outer.first})
                 if self.path == "/presence":
                     return self.reply(200, {"items": outer.presence, "delivered": outer.delivered})
                 if self.path == "/status":
@@ -301,3 +307,33 @@ def test_typing_push(client, wa, monkeypatch):
     whatsapp._typing_note.update(sent={})
     step({LID: {"state": "typing", "at": now + 4}}, 7)          # ausgeschaltet → still
     assert len(sent) == 2
+
+
+def test_online_spans():
+    """Online-Zeiten: Wechsel → Abschnitte, Marke down beendet „online“ und gilt bis up als nicht mitverfolgt, Zeitraum wird zugeschnitten."""
+    D = 86400
+    frm, to = 10 * D, 11 * D
+    items = [{"t": frm - 100, "ids": [LID], "on": True}, {"t": frm + 50, "on": False},   # lief schon vor dem Zeitraum
+             {"t": frm + 1000, "on": True}, {"t": frm + 1000 + 30, "on": True}, {"t": frm + 1100, "on": False},
+             {"t": frm + 2000, "on": True}, {"t": frm + 2100, "down": True},            # Neustart mitten im Online
+             {"t": frm + 2500, "up": True}, {"t": frm + 3000, "on": True}]               # bis jetzt online
+    d = whatsapp.online_spans(items, 0, frm, to)
+    assert d["online"] == [[frm, frm + 50], [frm + 1000, frm + 1100], [frm + 2000, frm + 2100], [frm + 3000, to]]
+    assert d["untracked"] == [[frm + 2100, frm + 2500]]
+    assert d["total"] == 50 + 100 + 100 + (to - frm - 3000)
+    # Aufzeichnung beginnt erst im Zeitraum: davor unbekannt
+    d = whatsapp.online_spans([{"t": frm + 500, "down": True}, {"t": frm + 600, "up": True}], frm, frm, to)
+    assert d["online"] == [] and d["untracked"] == [[frm, frm + 600]]
+    # gar nichts aufgezeichnet
+    assert whatsapp.online_spans([], None, frm, to)["untracked"] == [[frm, to]]
+
+
+def test_online_history_endpoint(client, wa):
+    now = int(time.time())
+    wa.first = now - 3 * 86400
+    wa.history = [{"t": now - 600, "on": True}, {"t": now - 300, "on": False}]
+    d = client.get(f"{API}/chats/48256/whatsapp/online", params={"from": now - 3600, "to": now + 999}).json()
+    assert d["online"] == [[now - 600, now - 300]] and d["total"] == 300 and d["untracked"] == []
+    assert d["to"] <= time.time() and f"ids={LID}%2C{PN}" in wa.hist_paths[-1]
+    assert client.get(f"{API}/chats/48256/whatsapp/online", params={"from": now, "to": now - 10}).status_code == 400
+    assert client.get(f"{API}/chats/7/whatsapp/online", params={"from": now - 60, "to": now}).status_code == 404

@@ -2025,6 +2025,29 @@ body.light ::-webkit-scrollbar-thumb:hover { background-color: rgba(0,0,0,.35); 
 .chead .cinfo > .wadot.on { background: #1fa855; }
 .chead .cinfo .t small.wasub { text-transform: none; font-size: 11px; }   /* „zuletzt heute 13:50“ klein unter dem Namen */
 
+/* ---------------- Kontaktinfo: Online-Zeiten (WhatsApp) – Balken über 24 Std., grün = online, schraffiert = nicht mitverfolgt ---------------- */
+.onl-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 6px 8px; }
+.onl-chip { height: 30px; padding: 0 12px; border: 0; border-radius: 15px; font: inherit; font-size: 12.5px; color: var(--on-surface); background: color-mix(in srgb, var(--on-surface) 8%, transparent); cursor: pointer; }
+.onl-chip.on { background: #1fa855; color: #fff; font-weight: 600; }
+.onl-dates { display: flex; align-items: center; gap: 8px; padding: 0 6px 8px; font-size: 13px; color: var(--muted); }
+.onl-date { flex: 1; min-width: 0; height: 34px; padding: 0 8px; border: 0; border-radius: 10px; font: inherit; font-size: 13px; color: var(--on-surface); background: color-mix(in srgb, var(--on-surface) 8%, transparent); color-scheme: light dark; }
+.onl-bar { position: relative; height: 26px; margin: 0 6px; border-radius: 8px; overflow: hidden; background: color-mix(in srgb, var(--on-surface) 7%, transparent); }
+.onl-bar > i { position: absolute; top: 0; bottom: 0; }
+.onl-bar > .onl-on { background: #1fa855; border-radius: 2px; }
+.onl-bar > .onl-gap { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--on-surface) 16%, transparent) 0 4px, transparent 4px 8px); }
+.onl-bar > .onl-fut { background: var(--surface-high, transparent); opacity: .55; }
+.onl-ticks { display: flex; justify-content: space-between; margin: 3px 6px 0; font-size: 10.5px; color: var(--muted); }
+.onl-list { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; margin: 10px 6px 0; font-size: 13.5px; }
+.onl-list > div { display: flex; justify-content: space-between; gap: 8px; padding: 5px 4px; border-bottom: 1px solid color-mix(in srgb, var(--on-surface) 6%, transparent); }
+.onl-list > div:last-child { border-bottom: 0; }
+.onl-list small { color: var(--muted); }
+.onl-days { display: flex; flex-direction: column; gap: 5px; max-height: 360px; overflow-y: auto; }
+.onl-day { display: grid; grid-template-columns: 74px 1fr 62px; align-items: center; }
+.onl-day .onl-bar { height: 16px; border-radius: 5px; margin: 0; }
+.onl-day .onl-ticks { margin: 0; }
+.onl-day small { font-size: 11.5px; color: var(--muted); padding: 0 6px; white-space: nowrap; }
+.onl-day .onl-dt { text-align: right; padding-left: 4px; }
+
 /* ---------------- Langes Drücken auf einen Chat: Kopf, Schnellknöpfe, Kategorien mit Unterseiten (rowMenu) ---------------- */
 .sheet.rowm { display: flex; flex-direction: column; gap: 2px; max-height: min(82dvh, 680px); overflow-y: auto; overscroll-behavior: contain; }
 .rowm .rmh { display: flex; align-items: center; gap: 12px; padding: 8px 10px 10px; min-height: 56px; }

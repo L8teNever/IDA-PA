@@ -1188,6 +1188,7 @@ async function openInfo() {
   loadBmFull(c);
   loadStats(c);
   if (waChat(c)) waLoad(c.id).then(() => { if (el.isConnected) redrawInfo(); }).catch(() => {});   // WhatsApp-Status für den Bereich „Status“
+  if (waOnlId(c)) waOnlLoad(c);   // Online-Zeiten (Grafik)
   if (hit && Date.now() - hit.t < 60000) return;
   try { const d = await api(`/chats/${encodeURIComponent(c.id)}/about`); ABOUT.set(c.id, { t: Date.now(), d }); draw(d); }
   catch (e) { if (!hit) draw({ error: e.message }); }
@@ -1315,6 +1316,7 @@ function infoHtml(c, d) {
         ${untis && untisCh?.web_url ? `<a href="${esc(untisCh.web_url)}" target="_blank" rel="noopener"><span class="ms">open_in_new</span>WebUntis</a>` : ""}
       </div></div></div>
     ${waStCard(c)}
+    ${waOnlCard(c)}
     ${d?.error ? `<div class="iitem" style="--o:2"><div class="icard ierr"><span class="ms">cloud_off</span>${esc(d.error)}</div></div>` : ""}
     ${desc ? `<div class="iitem" style="--o:3"><div class="icard"><small>${isGroup ? "Beschreibung" : "Info"}</small><div class="idesc">${autolink(esc(desc))}</div></div></div>` : ""}
     ${untisCh ? `<div class="iitem" style="--o:4"><div class="icard"><small>Unterricht bei dir</small>
@@ -1405,6 +1407,7 @@ document.addEventListener("click", (e) => {
   if (a === "ipage") return infoOpen(e.target.closest("[data-p]").dataset.p);
   if (a === "rename") return renameSheet(c);
   if (a === "stats-sync") return loadStats(c, true);
+  if (a === "onl") { const st = waOnlSt(c); st.r = e.target.closest("[data-r]").dataset.r; if (st.r === "custom" && !st.a) { st.a = waOnlDay(-6); st.b = waOnlDay(0); } return waOnlLoad(c); }
   if (a === "dm") { const t = e.target.closest("[data-i=dm]"); return openDm(t.dataset.from, t.dataset.user, t.dataset.name); }
   if (a === "pin") { togglePin(c); setTimeout(() => { const el = $("#info"); if (el) morphHtml(el, infoHtml(cur(), ABOUT.get(c.id)?.d)); }, 50); return; }
   if (a === "search") return openSearch();
@@ -3647,6 +3650,89 @@ function waStCard(c) {
     <div class="igrid">${items.map(thumb).join("")}</div>
     <p class="ihint">Aus WhatsApp · nur IDA Chats merkt sich, was du gesehen hast</p></div></div>`;
 }
+// ---------------- Kontaktinfo: Online-Zeiten (whatsapp.py /chats/{id}/whatsapp/online) ----------------
+// Der WhatsApp-Dienst schreibt jeden Wechsel online/offline mit; hier als Balken über 24 Stunden (ein Tag) bzw. eine Zeile pro Tag.
+// Grau schraffiert = nicht mitverfolgt (Dienst neu gestartet oder getrennt, vor Beginn der Aufzeichnung).
+const WA_ONL = new Map();   // Chat → { r: today|yesterday|7|30|custom, a, b: "JJJJ-MM-TT", d, err, busy }
+const WA_ONL_R = [["today", "Heute"], ["yesterday", "Gestern"], ["7", "7 Tage"], ["30", "30 Tage"], ["custom", "Zeitraum"]];
+function waOnlId(c) {   // Chat-ID für den Dienst: bei zusammengeführten Chats der WhatsApp-Teil
+  if (!c || c.type === "group") return "";
+  const m = (c.merged || []).find((x) => /whatsapp/i.test(String(x.network || "")));
+  return m ? m.id : waChat(c) ? c.id : "";
+}
+function waOnlSt(c) { const id = c.id; if (!WA_ONL.has(id)) WA_ONL.set(id, { r: "today" }); return WA_ONL.get(id); }
+function waOnlDay(off) { const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() + off); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; }
+function waOnlRange(st) {   // [Beginn, Ende] in ms, ganze Tage in Ortszeit
+  const day = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d).getTime(); };
+  const t0 = day(waOnlDay(0));
+  if (st.r === "today") return [t0, day(waOnlDay(1))];
+  if (st.r === "yesterday") return [day(waOnlDay(-1)), t0];
+  if (st.r === "7" || st.r === "30") return [day(waOnlDay(1 - Number(st.r))), day(waOnlDay(1))];
+  let a = day(st.a || waOnlDay(-6)), b = day(st.b || waOnlDay(0));
+  if (b < a) [a, b] = [b, a];
+  const end = new Date(b); end.setDate(end.getDate() + 1);
+  return [Math.max(a, end.getTime() - 92 * 864e5), end.getTime()];
+}
+async function waOnlLoad(c) {
+  const id = waOnlId(c); if (!id) return;
+  const st = waOnlSt(c), [a, b] = waOnlRange(st), key = `${a}-${b}`;
+  st.busy = key; st.err = ""; redrawInfo();
+  try {
+    const d = await api(`/chats/${encodeURIComponent(id)}/whatsapp/online?from=${a / 1000}&to=${b / 1000}`);
+    if (st.busy !== key) return;
+    st.d = { ...d, a, b }; st.busy = "";
+  } catch (e) { if (st.busy !== key) return; st.err = e.message; st.busy = ""; }
+  redrawInfo();
+}
+function waOnlDur(sec) {
+  const m = Math.round(sec / 60);
+  if (m < 1) return sec > 0 ? "< 1 Min." : "0 Min.";
+  return m < 60 ? `${m} Min.` : `${Math.floor(m / 60)} Std.${m % 60 ? ` ${m % 60} Min.` : ""}`;
+}
+// Ein Balken für den Tag [t0, t1) (ms): grüne Abschnitte = online, schraffiert = nicht mitverfolgt, Zukunft leer
+function waOnlBar(d, t0, t1) {
+  const span = t1 - t0, now = Date.now();
+  const seg = (xs, cls) => xs.map(([a, b]) => [Math.max(a * 1000, t0), Math.min(b * 1000, t1)]).filter(([a, b]) => b > a)
+    .map(([a, b]) => `<i class="${cls}" style="left:${((a - t0) / span * 100).toFixed(3)}%;width:${Math.max(.35, (b - a) / span * 100).toFixed(3)}%"></i>`).join("");
+  const fut = now < t1 ? `<i class="onl-fut" style="left:${(Math.max(0, now - t0) / span * 100).toFixed(3)}%;right:0"></i>` : "";
+  return `<div class="onl-bar">${seg(d.untracked || [], "onl-gap")}${seg(d.online || [], "onl-on")}${fut}</div>`;
+}
+function waOnlCard(c) {
+  if (!waOnlId(c)) return "";
+  const st = waOnlSt(c), d = st.d;
+  const chips = WA_ONL_R.map(([k, t]) => `<button type="button" class="onl-chip${st.r === k ? " on" : ""}" data-i="onl" data-r="${k}">${t}</button>`).join("");
+  const custom = st.r === "custom" ? `<div class="onl-dates"><input type="date" class="onl-date" data-k="a" value="${esc(st.a || "")}" max="${waOnlDay(0)}" aria-label="Von"><span>bis</span><input type="date" class="onl-date" data-k="b" value="${esc(st.b || "")}" max="${waOnlDay(0)}" aria-label="Bis"></div>` : "";
+  let body;
+  if (st.err) body = `<p class="ihint">${esc(st.err)}</p>`;
+  else if (!d) body = '<p class="ihint"><span class="ms spin">progress_activity</span> Lädt …</p>';
+  else {
+    const days = [];
+    for (let t = d.a; t < d.b;) { const n = new Date(t); n.setDate(n.getDate() + 1); days.push([t, n.getTime()]); t = n.getTime(); }
+    const inDay = (t0, t1) => (d.online || []).reduce((s, [a, b]) => s + Math.max(0, Math.min(b * 1000, t1) - Math.max(a * 1000, t0)), 0) / 1000;
+    const ticks = '<div class="onl-ticks"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div>';
+    if (days.length === 1) {
+      const [t0, t1] = days[0];
+      const ses = (d.online || []).slice().reverse();
+      const hm = (x) => fmtTime.format(new Date(x * 1000));
+      body = `${waOnlBar(d, t0, t1)}${ticks}
+        ${ses.length ? `<div class="onl-list">${ses.slice(0, 40).map(([a, b]) => `<div><span>${hm(a)}–${b * 1000 >= Date.now() - 5000 ? "jetzt" : hm(b)}</span><small>${waOnlDur(b - a)}</small></div>`).join("")}${ses.length > 40 ? `<div><small>… und ${ses.length - 40} weitere</small></div>` : ""}</div>` : '<p class="ihint">An diesem Tag nicht online gesehen.</p>'}`;
+    } else {
+      const wd = new Intl.DateTimeFormat("de-DE", { weekday: "short", day: "2-digit", month: "2-digit" });
+      body = `<div class="onl-days">${days.slice().reverse().map(([t0, t1]) => `<div class="onl-day"><small class="onl-dl">${esc(wd.format(new Date(t0)))}</small>${waOnlBar(d, t0, t1)}<small class="onl-dt">${waOnlDur(inDay(t0, t1))}</small></div>`).join("")}
+        <div class="onl-day"><small class="onl-dl"></small>${ticks}<small class="onl-dt"></small></div></div>`;
+    }
+  }
+  const since = d?.first ? `Mitgeschrieben seit ${new Intl.DateTimeFormat("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" }).format(new Date(d.first * 1000))}` : "Wird ab jetzt mitgeschrieben";
+  return `<div class="iitem" style="--o:2"><div class="icard onl"><div class="ich"><small>Online-Zeiten</small><small>${d && !st.err ? `${waOnlDur(d.total || 0)} online${st.busy ? " · lädt …" : ""}` : ""}</small></div>
+    <div class="onl-chips">${chips}</div>${custom}${body}
+    <p class="ihint">${since} · Schraffiert = nicht mitverfolgt · Wer „online“ in WhatsApp verbirgt, taucht hier nie auf</p></div></div>`;
+}
+document.addEventListener("change", (e) => {
+  const inp = e.target.closest?.("#info .onl-date"); if (!inp) return;
+  const c = cur(); if (!c) return;
+  const st = waOnlSt(c); st[inp.dataset.k] = inp.value; st.r = "custom";
+  if (st.a && st.b) waOnlLoad(c);
+});
 async function waView(id, start = null) {
   let d; try { d = await waLoad(id); } catch (e) { return toast(`Status: ${e.message}`); }
   if (!d.items?.length) { toast("Gerade kein Status"); loadChats({ quiet: true }); return; }
