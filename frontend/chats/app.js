@@ -2517,7 +2517,7 @@ applyTheme();
 const DEDUPE_KEY = "chats-dedupe";
 const dedupeOn = () => { try { return localStorage.getItem(DEDUPE_KEY) !== "0"; } catch { return true; } };
 const DUPS = new Map();   // ID der angezeigten Nachricht → { n, first }
-const DUP_OPEN = new Set();   // aufgeklappte Folgen (ID der ersten Nachricht), gilt bis zum Neuladen
+const DUP_OPEN = new Set();   // aufgeklappte Folgen (IDs aller Nachrichten darin), gilt bis zum Neuladen
 const fileSig = (f) => `${f.kind}|${f.mime}|${f.size}|${f.w || ""}x${f.h || ""}|${f.sticker ? 1 : 0}`;
 const sameFile = (a, b) => (!!a.src && a.src === b.src) || (a.size > 0 && fileSig(a) === fileSig(b));
 const sameMsg = (a, b) => !!(a && b && !a.deleted && !b.deleted && !a.pending && !b.pending && !a.typing && !b.typing && !isSys(a) && !isSys(b) && !a.poll && !b.poll
@@ -2526,7 +2526,7 @@ const sameMsg = (a, b) => !!(a && b && !a.deleted && !b.deleted && !a.pending &&
   && a.files.every((f, i) => sameFile(f, b.files[i])) && !snapClip(a) && !snapClip(b));
 // Kontaktinfo „Medien“: dasselbe Bild/derselbe Sticker mehrmals direkt hintereinander steht nur einmal da, mit „3×“ (wie im Chat)
 const mediaGroups = (list) => list.reduce((out, f) => { const l = out[out.length - 1]; if (dedupeOn() && l && sameFile(l.f, f)) l.n++; else out.push({ f, n: 1 }); return out; }, []);
-const dupBadge = (m) => { const d = DUPS.get(m.id); return d ? `<button type="button" class="dupn" data-a="dupopen" data-first="${esc(d.first)}" title="${d.n}-mal hintereinander geschickt – antippen zeigt alle" aria-label="${d.n}-mal geschickt, alle zeigen">${d.n}×</button>` : ""; };
+const dupBadge = (m) => { const d = DUPS.get(m.id); return d ? `<button type="button" class="dupn" data-a="dupopen" data-id="${esc(m.id)}" title="${d.n}-mal hintereinander geschickt – antippen zeigt alle" aria-label="${d.n}-mal geschickt, alle zeigen">${d.n}×</button>` : ""; };
 
 // Von einer Routine oder Ida gesendet: der Empfänger sieht eine ganz normale Nachricht, hier steht darüber mittig, wer sie geschickt hat
 // („Lena hat Arne geschrieben“), die Blase ist warm rot getönt (.b.me.agent)
@@ -2670,9 +2670,10 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
     let j = i, files = null;   // Bilder-/Video-Folge vom selben Absender innerhalb von 3 Minuten → ein Stapel
     CLIPS.delete(m.id); ALBUMS.delete(m.id);
     // Gleiche Nachricht mehrmals hintereinander: nur die neueste zeigen, mit „n×“ (vor dem Album, sonst würden gleiche Bilder ein Stapel)
-    if (dedupe && !DUP_OPEN.has(m.id)) while (sameMsg(m, L[j + 1]) && (!L[j + 1].at || dayKey(L[j + 1].at) === k)) j++;
+    // Einmal aufgeklappt bleibt die ganze Folge offen: alle ihre IDs stehen in DUP_OPEN, keine davon wird wieder zusammengefasst
+    if (dedupe && !DUP_OPEN.has(m.id)) while (sameMsg(m, L[j + 1]) && !DUP_OPEN.has(L[j + 1].id) && (!L[j + 1].at || dayKey(L[j + 1].at) === k)) j++;
     const show = j > i ? L[j] : m;
-    if (j > i) DUPS.set(show.id, { n: j - i + 1, first: m.id });
+    if (j > i) DUPS.set(show.id, { n: j - i + 1, ids: L.slice(i, j + 1).map((x) => x.id) });
     else if (snapClip(m)) {   // nur Snapchat: Stücke desselben Absenders (im zusammengeführten Chat: desselben Netzwerks) werden ein Video
       while (snapClip(L[j + 1]) && L[j + 1].sender_id === m.sender_id && L[j + 1].mine === m.mine && Date.parse(L[j + 1].at) - Date.parse(L[j].at) < 90000 && dayKey(L[j + 1].at) === k) j++;
       if (j > i) CLIPS.set(m.id, L.slice(i, j + 1).map((x) => x.files[0]));
@@ -2752,7 +2753,7 @@ $("#conv").addEventListener("click", (e) => {
   if (a.dataset.a === "sched") return schedMenu(a.dataset.id);
   if (a.dataset.a === "older") return loadMsgs({ older: true });
   if (a.dataset.a === "snapopen") return openSnaps();
-  if (a.dataset.a === "dupopen") { DUP_OPEN.add(a.dataset.first); return drawMsgs({ keepTop: true }); }
+  if (a.dataset.a === "dupopen") { (DUPS.get(a.dataset.id)?.ids || []).forEach((id) => DUP_OPEN.add(id)); return drawMsgs({ keepTop: true }); }
   if (a.dataset.a === "snapseen") return openSnaps(false, true);
   if (a.dataset.a === "openapp") return openApp(a.dataset.chat || null);
   if (a.dataset.a === "reply") return setReply(S.msgs.find((m) => m.id === a.dataset.id));
