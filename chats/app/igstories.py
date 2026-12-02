@@ -504,9 +504,10 @@ async def avatar(pk: str):
 
 
 @router.get("/igstories/user/{user_pk}")
-async def user_stories(user_pk: str, username: str):
+async def user_stories(user_pk: str, username: str, latest: int = 0):
     """Laufende Storys einer Person für den Betrachter (Instagram-Liste oder Ring antippen). Der Dienst holt sie bei Instagram
-    (wie das Antippen in der App, ohne „gesehen“) – höchstens alle 5 Minuten pro Person, dazwischen kommt das Gemerkte."""
+    (wie das Antippen in der App, ohne „gesehen“) – höchstens alle 5 Minuten pro Person, dazwischen kommt das Gemerkte.
+    latest = neueste Story laut Leiste: hat der Dienst sie schon vorgeladen, kommt alles sofort, ohne Anfrage an den Dienst."""
     import re
     u = username.lower().lstrip("@")
     if not user_pk.isdigit() or len(user_pk) > 30 or not re.match(USER_RE, u):
@@ -514,6 +515,9 @@ async def user_stories(user_pk: str, username: str):
     if not enabled():
         raise HTTPException(409, "Instagram-Storys sind nicht eingerichtet")
     rows = _live(u)
+    known = max((int(json.loads(r[4]).get("taken_at") or 0) for r in rows), default=0)
+    if rows and latest and known >= latest:   # schon vorgeladen (Runde im Dienst) und nichts Neueres in der Leiste: sofort zeigen
+        return await _user_out(u, rows)
     try:
         async with await _client() as c:
             r = await c.post(f"/api/v1/user/{user_pk}", timeout=120)
@@ -530,7 +534,10 @@ async def user_stories(user_pk: str, username: str):
     except httpx.HTTPError as e:
         if not rows:
             raise HTTPException(502, f"Instagram-Dienst nicht erreichbar: {e.__class__.__name__}") from None
-    rows = _live(u)
+    return await _user_out(u, _live(u))
+
+
+async def _user_out(u: str, rows: list) -> dict:
     chat = await _chat_for(u)
     sv = saved_pks([r[0] for r in rows])
     return {"chat": chat, "items": [{**_mark_saved(as_message(r, "", 0), sv), "chat": chat} for r in rows]}

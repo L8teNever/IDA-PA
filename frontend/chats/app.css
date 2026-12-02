@@ -2060,22 +2060,10 @@ body.light .vid.round { box-shadow: 0 0 0 3px rgba(0,0,0,.08); }
 .bw:not(.me) .b.media:has(.vid.round) { align-items: flex-start; }
 .vp.round .vp-stage video { inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: min(92vw, 70vh); height: min(92vw, 70vh); object-fit: cover; border-radius: 50%; }
 
-
-/* Instagram-Liste (Filter „Instagram“) und Story-Leiste oben auf der Startseite (igBar, drawIgList) */
-.igbar { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 8px 6px 6px; }
-.igbar::-webkit-scrollbar { display: none; }
-.igb { border: 0; background: none; color: inherit; font: inherit; padding: 4px 2px; width: 74px; flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; cursor: pointer; border-radius: 18px; }
-.igb:active { transform: scale(.95); }
-.igb .igring > .av, .igb .igring > .avw > .av { width: 58px; height: 58px; font-size: 22px; }
-.igb .igring.seen > .av, .igb .igring.seen > .avw > .av { width: 60px; height: 60px; }
-.igb .pname { max-width: 100%; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.igb .pname span { overflow: hidden; text-overflow: ellipsis; }
-.igb.load .igring, .igtrow.load .igring { animation: igload 1s linear infinite; }
+/* Instagram-Liste (Filter „Instagram“, drawIgList) */
+.igtrow.load .igring { animation: igload 1s linear infinite; }
 @keyframes igload { 50% { opacity: .45; } }
 .igtrow { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 20px; cursor: pointer; transition: background-color .15s; }
 .igtrow:hover { background: var(--surface-high); }
 .igtrow .igtchat { flex: none; color: var(--muted); }
-.igthead { display: flex; align-items: center; gap: 12px; margin: 8px 8px 4px; padding: 12px 14px; border-radius: 18px; background: var(--surface-high); font-size: 13px; color: var(--muted); }
-.igthead span { flex: 1; }
-.igthead .btn { flex: none; height: 36px; padding: 0 16px; border: 0; border-radius: 18px; background: var(--accent); color: var(--on-accent); font-weight: 600; cursor: pointer; }
 .sv-top [data-sv=save].on .ms { font-variation-settings: "FILL" 1; }

@@ -6,12 +6,12 @@ im Chat**, nur was du im Betrachter **speicherst**. Einen Story-Modus pro Person
 
 - **Instagram-Liste** (Filter „Instagram“): alle aus der Story-Leiste der Instagram-App, ungesehene zuerst, darunter „Angesehen“.
   Profilbilder lädt der Dienst einmal herunter. Pro Zeile ein Knopf, der den Chat mit der Person öffnet (wenn es einen gibt).
-- **Startseite ganz oben:** dieselbe Leiste mit allen, die gerade eine Story haben, ungesehene zuerst.
 - **Ring ums Profilbild** in der Chatliste und im Chat-Kopf, solange die Person laut Leiste eine Story hat: bunt = neu, grün = Enge
   Freunde, grau = angesehen (in IDA auf diesem Gerät oder schon in der Instagram-App). Antippen öffnet den Betrachter.
 - **Betrachter:** Balken oben, tippen rechts/links = weiter/zurück, gedrückt halten = Pause, nach unten wischen = zu. Die Storys
-  einer Person holt der Dienst erst beim **Antippen** (ein `reels_media` für genau diese Person, höchstens alle 5 Minuten pro
-  Person, mindestens 8 s Abstand). Videos laufen komplett.
+  lädt der Dienst bei jeder Runde vor (alle mit neuer Story in der Leiste), Antippen zeigt sie dann sofort aus dem Gemerkten –
+  auch angesehene lassen sich beliebig oft wieder öffnen. Nur wenn die Leiste etwas Neueres kennt als das Vorgeladene, holt er beim
+  Antippen genau diese Person (ein `reels_media`, höchstens alle 5 Minuten pro Person, mindestens 8 s Abstand). Videos laufen komplett.
   - **Liken:** echtes Story-Like an Instagram (`story_interactions/send_story_like`), nochmal tippen nimmt es zurück. Beim Liken gilt
     die Story wie in der App als gesehen, sonst zeigt Instagram das Herz nicht. Gemerkt in chats.db (`ig_likes`).
   - **Antworten:** Feld unten, geht als echte Story-Antwort an Instagram (`direct_v2/threads/broadcast/reel_share/`). Bei der Person
@@ -38,7 +38,7 @@ im Chat**, nur was du im Betrachter **speicherst**. Einen Story-Modus pro Person
 - **`chats/app/igstories.py`** in IDA Chats:
   - Sagt dem Dienst „Story-Leiste merken, niemanden einzeln beobachten“ (`PUT /api/v1/watch` mit `users: [], tray: true`).
   - Holt alle 60 s Neues und sichert die Dateien als `igstory:<pk>.jpg|.mp4` in chats.db.
-  - `GET /api/v1/igstories/tray` (Liste, Ring, Leiste oben), `GET /igstories/user/{user_pk}` (Antippen),
+  - `GET /api/v1/igstories/tray` (Liste, Ring), `GET /igstories/user/{user_pk}?latest=` (Antippen; ist `latest` schon vorgeladen, ohne Anfrage an den Dienst),
     `POST /igstories/story/{pk}/like|reply|save`. Instagram-Benutzername → Chat aus der Beeper-Chatliste (`chat_index`).
   - Mischt nur gespeicherte Storys in den Verlauf (`inject`, nur auf der passenden Seite).
   - Meldet neue Storys über SSE als `igtray` (`announce`), ohne Push.
@@ -49,8 +49,9 @@ im Chat**, nur was du im Betrachter **speicherst**. Einen Story-Modus pro Person
 
 - **Seltene Abrufe:** Die Story-Leiste wird zufällig alle 15–25 Minuten abgerufen (`IG_POLL_MIN_S`/`IG_POLL_MAX_S`), nachts
   (0–7 Uhr) dreimal seltener. Zwischen den Anfragen liegen zufällige Pausen.
-- **Zwei Anfragen pro Runde:** die Leiste (wie das Öffnen der App) und, nur wenn nötig, ein gebündeltes `reels_media` für die
-  beobachteten Personen. Das läuft nur bei Personen mit neuer Story oder mit laufenden Storys, die auf „gelöscht“ geprüft werden. Ohne Beobachtete (Standard) nur die Leiste.
+- **Anfragen pro Runde:** die Leiste (wie das Öffnen der App) und, nur wenn nötig, gebündelte `reels_media` (bis zu 20 Personen je
+  Anfrage, wie das Vorladen der App) für alle mit neuer Story in der Leiste und für beobachtete Personen mit laufenden Storys
+  (Prüfung auf „gelöscht“). Ohne Neues nur die Leiste. Gesehen wird dabei nichts markiert.
 - **Ohne Einrichtung keine Anfrage:** Erst wenn IDA Chats die Story-Leiste anfordert, geht etwas an Instagram.
 - **Pausen statt Wiederholung:** Bremst Instagram („bitte warten“, Rate-Limit), pausiert der Dienst 1–2 Stunden.
 - **Nie von selbst neu anmelden:** Die Sitzung samt Gerät liegt in `/data/session.json`. Beim Start (auch nach Update/Neustart)

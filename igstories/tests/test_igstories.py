@@ -112,15 +112,24 @@ def test_tray_list_and_fetch_on_tap(monkeypatch):
     assert not e.active()
     e.set_watch([], tray=True)
     assert e.active() and e.tray_on()
-    res = e.poll()
-    assert res["checked"] == 0 and e.cl.calls == ["tray"]   # ohne Beobachtete: nur die Leiste
+    res = e.poll()   # Leiste + alle mit Neuem in EINEM gebündelten reels_media vorladen
+    assert res["checked"] == 2 and res["new"] == 1 and e.cl.calls == ["tray", "feed/reels_media/"]
     t = e.tray()
     assert t["on"] and [x["username"] for x in t["items"]] == ["meli", "fremd"] and "pic" not in t["items"][0]
-    assert "av_22.jpg" in got and db.changes(0)[0] == []
-    # Antippen: genau ein reels_media für diese Person
-    assert e.fetch_user("22")["new"] == 1 and e.cl.calls == ["tray", "feed/reels_media/"]
-    assert [i["pk"] for i in db.changes(0)[0]] == ["5"]
-    assert e.fetch_user("22") == {"cached": True} and e.cl.calls.count("feed/reels_media/") == 1   # gleich nochmal: gemerkt
+    assert "av_22.jpg" in got and [i["pk"] for i in db.changes(0)[0]] == ["5"]
+    # Antippen: schon vorgeladen → keine Anfrage
+    e._fetched.clear()
+    assert e.fetch_user("22") == {"cached": True} and e.cl.calls.count("feed/reels_media/") == 1
+    # nächste Runde ohne Neues in der Leiste: nur die Leiste
+    e.poll()
+    assert e.cl.calls == ["tray", "feed/reels_media/", "tray"]
+    # Neues in der Leiste: Antippen vor der nächsten Runde holt genau diese Person
+    tray["tray"][1]["latest_reel_media"] = now + 5
+    e._save_tray(parse.tray(tray))
+    reels["22"]["items"].append(_item(6, now + 5))
+    e._fetched.clear()
+    assert e.fetch_user("22")["new"] == 1 and e.cl.calls.count("feed/reels_media/") == 2
+    assert e.fetch_user("22") == {"cached": True}   # gleich nochmal: gemerkt
     # Liste aus: Leiste vergessen
     e.set_watch([], tray=False)
     assert not e.active() and e.tray()["items"] == []

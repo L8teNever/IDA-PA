@@ -271,6 +271,13 @@ def test_instagram_list_view_like_and_save(client, monkeypatch):
     assert [m["id"] for m in v["items"]] == ["igs:601"] and v["chat"] == "55" and ("POST", "/api/v1/user/22") in calls
     assert igstories.inject("55", {"items": [], "more": False}, True)["items"] == []
     assert igstories.inject("1", {"items": [], "more": False}, True)["items"] == []   # schon gemerkte Storys auch nicht
+    # Schon vorgeladen (latest aus der Leiste nicht neuer als das Gemerkte): sofort, ohne den Dienst zu fragen
+    n = calls.count(("POST", "/api/v1/user/22"))
+    taken = json.loads(igstories._live("fremd")[0][4])["taken_at"]
+    assert [m["id"] for m in client.get(f"{API}/igstories/user/22", params={"username": "fremd", "latest": taken}).json()["items"]] == ["igs:601"]
+    assert calls.count(("POST", "/api/v1/user/22")) == n
+    client.get(f"{API}/igstories/user/22", params={"username": "fremd", "latest": taken + 1})   # Neueres in der Leiste: doch fragen
+    assert calls.count(("POST", "/api/v1/user/22")) == n + 1
 
     # Liken ohne Chat
     assert client.post(f"{API}/igstories/story/601/like", json={"on": True}).json()["liked"] is True

@@ -70,6 +70,13 @@ def users(names: list[str]) -> dict[str, dict]:
     return {r[0]: {"pk": r[1], "full_name": r[2], "latest": int(r[3] or 0)} for r in rows}
 
 
+def latest_of(pk: str) -> int:
+    """Zeitpunkt der neuesten Story, die für diese Person schon geholt wurde (0 = noch nie)."""
+    with _lock:
+        r = _d().execute("SELECT MAX(latest) FROM users WHERE pk=?", (pk,)).fetchone()
+    return int((r and r[0]) or 0)
+
+
 def set_latest(username: str, latest: int) -> None:
     with _lock:
         _d().execute("UPDATE users SET latest=? WHERE username=?", (latest, username))

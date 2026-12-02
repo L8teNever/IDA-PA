@@ -1752,7 +1752,7 @@ function drawList() {
   const tile = (c) => `<button type="button" class="ptile ${left(c) ? "unread" : ""} ${c.id === S.id ? "sel" : ""}" data-id="${esc(c.id)}">
       <span class="pav">${igRing(c, pickAv(c))}${left(c) ? `<span class="cnt">${c.unread}</span>` : ""}</span>
       <span class="pname"><span>${esc(clean(c.title))}</span>${isMuted(c.id) ? '<span class="ms">notifications_off</span>' : ""}</span></button>`;
-  $("#list").innerHTML = (showPins ? igBar() : "") + (pinned.length ? `<div class="pins">${pinned.map(tile).join("")}</div>` : "") + (showPins ? codeCard() : "") + rest.map((c, i) => (qr && i && qr(c) === 4 && qr(rest[i - 1]) < 4 ? '<div class="qsep">Weitere Treffer</div>' : "") + row(c, false)).join("")
+  $("#list").innerHTML = (pinned.length ? `<div class="pins">${pinned.map(tile).join("")}</div>` : "") + (showPins ? codeCard() : "") + rest.map((c, i) => (qr && i && qr(c) === 4 && qr(rest[i - 1]) < 4 ? '<div class="qsep">Weitere Treffer</div>' : "") + row(c, false)).join("")
     + (S.q && S.busyQ ? '<div class="more" id="qbusy"><span class="ms">refresh</span></div>' : "")
     + (S.next ? '<button class="more" id="more" aria-label="Mehr laden"><span class="ms">refresh</span></button>' : "");
   moreObs.disconnect(); if ($("#more")) moreObs.observe($("#more"));   // kommt das Ende in Sicht, lädt die nächste Seite von selbst
@@ -3400,9 +3400,9 @@ function igRing(c, av) {   // Ring ums Profilbild, solange die Person laut Insta
   const it = c && igtFor(c.id); if (!it) return waRing(c, av);
   return `<span class="igring ${igtSeen(it) ? "seen" : ""} ${it.close ? "close" : ""}" data-a="igsview" data-igt="${esc(it.user_pk)}" role="button" aria-label="Story ansehen" title="Story ansehen">${av}</span>`;
 }
-// ---------------- Instagram-Liste (Filter „Instagram“) und Story-Leiste oben auf der Startseite (igstories.py /igstories/tray) ----------------
+// ---------------- Instagram-Liste (Filter „Instagram“) (igstories.py /igstories/tray) ----------------
 // Wie der Status bei WhatsApp: alle, die gerade eine Story haben, mit Ring ums Profilbild (auch in der Chatliste und im Chat-Kopf).
-// Die Storys landen dabei NICHT im Chat – nur, was du im Betrachter speicherst. Oben auf der Startseite steht dieselbe Leiste.
+// Die Storys landen dabei NICHT im Chat – nur, was du im Betrachter speicherst.
 async function igTrayLoad() {
   let d; try { d = await api("/igstories/tray"); } catch { return; }
   const was = JSON.stringify(IG_TRAY.items);
@@ -3428,26 +3428,20 @@ function igtAv(it) {
   return `<span class="av" style="${color(it.username)}">${esc(letter(clean(it.name)))}${AV_NO.has(it.av) ? "" : `<img class="avimg${ok ? " ok" : ""}" alt="" loading="lazy" src="${esc(it.av)}">`}</span>`;
 }
 const igtRing = (it) => `<span class="igring ${igtSeen(it) ? "seen" : ""} ${it.close ? "close" : ""}">${igtAv(it)}</span>`;
-function igBar() {   // Startseite ganz oben: alle mit laufender Story, ungesehene zuerst (wie die Leiste in der Instagram-App)
-  const xs = (IG_TRAY.items || []).filter(igtLive).sort((a, b) => igtSeen(a) - igtSeen(b) || b.latest - a.latest);
-  if (!xs.length) return "";
-  return `<div class="igbar" role="list" aria-label="Instagram-Storys">${xs.map((it) => `<button type="button" class="igb" role="listitem" data-igt="${esc(it.user_pk)}" title="Story von ${esc(clean(it.name))}">${igtRing(it)}<span class="pname"><span>${esc(clean(it.name))}</span></span></button>`).join("")}</div>`;
-}
 function drawIgList() {
   const L = $("#list");
   if (IG_TRAY.loaded && !IG_TRAY.enabled) { L.innerHTML = '<div class="empty igtlist"><span class="ms">auto_stories</span>Instagram-Storys sind nicht eingerichtet (Dienst igstories).</div>'; return; }
   const xs = (IG_TRAY.items || []).filter(igtLive).sort((a, b) => igtSeen(a) - igtSeen(b) || b.latest - a.latest);
-  const head = `<div class="igthead"><span>Alle, die gerade eine Story haben. Die Storys landen nicht im Chat – im Betrachter kannst du liken, antworten oder eine Story in den Chat speichern.</span></div>`;
   const row = (it, i) => `${i && igtSeen(it) && !igtSeen(xs[i - 1]) ? '<div class="qsep">Angesehen</div>' : ""}<div class="igtrow" role="button" tabindex="0" data-igt="${esc(it.user_pk)}">${igtRing(it)}<div class="rmain"><div class="rtop"><span class="rtn"><span class="rtitle">${esc(clean(it.name))}</span></span><span class="rtime">${it.latest ? igAgo(it.latest) : ""}</span></div>
     <div class="rsub"><span class="last">@${esc(it.username)}${it.close ? " · Enge Freunde" : ""}</span></div></div>${it.list_id ? `<button type="button" class="icon-btn igtchat" data-igchat="${esc(it.list_id)}" aria-label="Chat öffnen" title="Chat öffnen"><span class="ms">chat</span></button>` : ""}</div>`;
-  L.innerHTML = `<div class="igtlist">${head}${xs.length ? xs.map(row).join("") : `<div class="empty"><span class="ms">auto_stories</span>${IG_TRAY.loaded ? !IG_TRAY.at ? "Die Liste füllt sich beim nächsten Abruf (ein paar Minuten)." : "Gerade hat niemand eine Story." : "Lädt …"}</div>`}</div>`;
+  L.innerHTML = `<div class="igtlist">${xs.length ? xs.map(row).join("") : `<div class="empty"><span class="ms">auto_stories</span>${IG_TRAY.loaded ? !IG_TRAY.at ? "Die Liste füllt sich beim nächsten Abruf (ein paar Minuten)." : "Gerade hat niemand eine Story." : "Lädt …"}</div>`}</div>`;
   pvReapply();
 }
 async function igtView(upk, el) {
   const it = (IG_TRAY.items || []).find((x) => x.user_pk === upk); if (!it || el?.classList.contains("load")) return;
   el?.classList.add("load");
   let d;
-  try { d = await api(`/igstories/user/${encodeURIComponent(upk)}?username=${encodeURIComponent(it.username)}`); }
+  try { d = await api(`/igstories/user/${encodeURIComponent(upk)}?username=${encodeURIComponent(it.username)}&latest=${it.latest || 0}`); }
   catch (e) { return toast(`Storys: ${e.message}`); }
   finally { el?.classList.remove("load"); }
   const items = (d.items || []).map((m) => ({ ...m, chat: d.chat || "", story: { ...m.story, tray: true } }));
@@ -5531,7 +5525,7 @@ function live(on) {
     if (d.type === "presence" && d.items) { waApplyPres(d.items); return; }   // WhatsApp „online“/offline live nachziehen
     if (d.type === "delivered" && d.items) { waDlvSet(d.items); return; }   // WhatsApp: Nachricht angekommen → Kreis neben der Uhrzeit
     if (d.type === "typing" && d.items) { waApplyTyping(d.items, d.ttl); return; }
-    if (d.type === "igtray") { igTrayLoad(); return; }   // Instagram-Liste: neue Storys (Ring, Leiste oben, Filter „Instagram“)   // WhatsApp „schreibt …“ / „nimmt Audio auf …“
+    if (d.type === "igtray") { igTrayLoad(); return; }   // Instagram-Liste: neue Storys (Ring, Filter „Instagram“)   // WhatsApp „schreibt …“ / „nimmt Audio auf …“
     if (d.type === "sched") { loadSched(); setTimeout(() => { if (S.id) loadMsgs({ quiet: true }); }, 500); return; }   // Geplantes wurde gesendet/geändert
     const gid = d.id && (grpOf(d.id)?.id || d.id);
     if (d.type === "stt") { if (S.id && gid === S.id) loadMsgs({ quiet: true }); return; }   // eine Sprachnachricht wurde umgewandelt: Text laden

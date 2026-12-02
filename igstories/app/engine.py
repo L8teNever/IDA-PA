@@ -3,9 +3,10 @@
 Grundsätze:
 - Nichts gilt als gesehen: story_seen/media_seen nur, wenn du eine Story likst (wie in der App) – sonst sieht die Person nicht, dass du sie angeschaut hast.
 - Ohne beobachtete Personen (und ohne eingeschaltete Instagram-Liste) geht keine einzige Anfrage an Instagram.
-- Instagram-Liste an: die Story-Leiste wird ganz gemerkt; Storys von Personen außerhalb der Beobachteten nur, wenn du sie antippst.
-- Pro Runde höchstens zwei Anfragen: die Story-Leiste (wie beim Öffnen der App) und – nur wenn nötig – ein gebündeltes
-  reels_media für die beobachteten Personen (wie das Antippen ihrer Storys).
+- Instagram-Liste an: die Story-Leiste wird ganz gemerkt, und jede Runde lädt die Storys aller mit Neuem vor (wie die App beim
+  Öffnen) – so kommen sie beim Antippen sofort vom Server.
+- Pro Runde: die Story-Leiste (wie beim Öffnen der App) und – nur wenn nötig – gebündelte reels_media (je bis zu 20 Personen)
+  für alle mit neuen Storys.
 - Bei „bitte warten“/Rate-Limit/Bestätigung: lange Pause statt erneut versuchen.
 - Nie von selbst neu anmelden: Beim Start (auch nach Update/Neustart) wird nur die gemerkte Sitzung (session.json) weiterbenutzt.
   Ist sie weg oder beendet Instagram sie, heißt es „abgemeldet“, bis du in IDA Chats → Einstellungen → Instagram „Anmelden“ tippst
@@ -365,25 +366,26 @@ class Engine:
         return out
 
     def poll(self) -> dict:
-        """Eine Runde: Story-Leiste, dann gebündelt die Storys der beobachteten Personen mit Neuem oder laufenden Storys."""
+        """Eine Runde: Story-Leiste, dann gebündelt die Storys aller mit Neuem (Instagram-Liste an: alle aus der Leiste,
+        sonst nur die Beobachteten) und die laufenden Storys der Beobachteten (gelöscht?). Wie die Instagram-App, die beim
+        Öffnen die Storys der Leiste vorlädt – ohne „gesehen“. So kommt beim Antippen alles sofort aus dem Gemerkten."""
         db.expire_old()
         watch = self.watch()
-        if not watch and not self.tray_on():
+        tray_on = self.tray_on()
+        if not watch and not tray_on:
             return {"skipped": "niemand beobachtet"}
         self.human_delay(1.5, 3.2)
         tray = parse.tray(self.cl.get_reels_tray_feed(reason="pull_to_refresh"))
         self.last_poll = time.time()
-        if self.tray_on():
+        if tray_on:
             self._save_tray(tray)
-        if not watch:
-            return {"tray": len(tray), "checked": 0, "new": 0}
-        in_tray = {t["username"]: t for t in tray if t["username"] in watch}
-        for t in in_tray.values():
+        pick = {t["username"]: t for t in tray if tray_on or t["username"] in watch}
+        for t in pick.values():
             db.put_user(t["username"], t["pk"], t["full_name"])
-        known_users = db.users(watch)
-        fresh = [t["pk"] for name, t in in_tray.items() if t["latest"] > known_users.get(name, {}).get("latest", 0)]
+        known_users = db.users(list(pick) + [w for w in watch if w not in pick])
+        fresh = [t["pk"] for name, t in pick.items() if t["latest"] > known_users.get(name, {}).get("latest", 0)]
         # laufende Storys prüfen (gelöscht?): nur bei beobachteten Personen
-        watched_pks = {u["pk"] for u in known_users.values() if u.get("pk")}
+        watched_pks = {u["pk"] for n, u in known_users.items() if n in watch and u.get("pk")}
         check = [pk for pk in db.live_users() if pk in watched_pks]
         todo = list(dict.fromkeys(fresh + check))
         if not todo:
@@ -391,8 +393,11 @@ class Engine:
         self.human_delay(1.0, 2.8)
         reels = self._reels_media(todo)
         new, gone = self._store(reels)
-        for name, t in in_tray.items():
-            db.set_latest(name, t["latest"])
+        now = time.time()
+        for name, t in pick.items():
+            if t["pk"] in reels:
+                db.set_latest(name, t["latest"])
+                self._fetched[t["pk"]] = now
         return {"tray": len(tray), "checked": len(todo), "new": new, "gone": gone}
 
     def _store(self, reels: dict[str, list[dict]]) -> tuple[int, int]:
@@ -440,6 +445,11 @@ class Engine:
             d = {}
         return {"on": self.tray_on(), "at": int(d.get("at") or 0), "items": d.get("items") or []}
 
+    def _prefetched(self, user_pk: str) -> bool:
+        """Die Runde hat die Storys dieser Person schon geholt, und in der Story-Leiste ist seitdem nichts Neues dazugekommen."""
+        latest = next((int(t.get("latest") or 0) for t in self.tray()["items"] if str(t.get("pk")) == user_pk), 0)
+        return latest > 0 and db.latest_of(user_pk) >= latest
+
     def fetch_user(self, user_pk: str) -> dict:
         """Storys einer Person holen, weil du sie in der Instagram-Liste angetippt hast – wie das Antippen in der App
         (ein reels_media für genau diese Person). Ohne story_seen: die Person sieht nicht, dass du sie angeschaut hast.
@@ -447,7 +457,7 @@ class Engine:
         if self.halted:
             raise RuntimeError(self.error or "Instagram-Login abgelehnt")
         now = time.time()
-        if now - self._fetched.get(user_pk, 0) < USER_CACHE_S:
+        if now - self._fetched.get(user_pk, 0) < USER_CACHE_S or self._prefetched(user_pk):
             return {"cached": True}
         if not self._lock.acquire(timeout=90):
             raise RuntimeError("Instagram ist gerade beschäftigt, gleich nochmal versuchen")
@@ -464,6 +474,10 @@ class Engine:
             self.human_delay(0.3, 1.0)
             new, gone = self._store(self._reels_media([user_pk]))
             self._last_user = self._fetched[user_pk] = time.time()
+            t = next((t for t in self.tray()["items"] if str(t.get("pk")) == user_pk), None)
+            if t and t.get("username"):   # die nächste Runde braucht sie dann nicht nochmal zu holen
+                db.put_user(t["username"], user_pk, t.get("full_name") or "")
+                db.set_latest(t["username"], int(t.get("latest") or 0))
         finally:
             self._lock.release()
         log.info("Storys von %s geholt: %d neu, %d weg", user_pk, new, gone)
