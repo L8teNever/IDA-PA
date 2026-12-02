@@ -24,6 +24,8 @@ use serde_json::json;
 use tokio::sync::Notify;
 use whatsapp_rust::download::DownloadLimits;
 use whatsapp_rust::prelude::*;
+use whatsapp_rust::waproto::whatsapp as wa;
+use whatsapp_rust::{HistorySyncAdmission, HistorySyncDecision, HistorySyncMetadata};
 
 const STATUS_TTL_S: i64 = 24 * 3600;
 const MEDIA_MAX: usize = 64 * 1024 * 1024;
@@ -146,6 +148,22 @@ impl App {
 
 // ---------------- WhatsApp ----------------
 
+/// HistorySyncType INITIAL_STATUS_V3 (whatsapp.proto)
+const SYNC_STATUS_V3: i32 = 1;
+
+/// Von der History-Sync nur die aktuellen Status annehmen; Chatverläufe usw. gleich quittieren und verwerfen
+struct OnlyStatusHistory;
+
+impl HistorySyncAdmission for OnlyStatusHistory {
+    fn decide(&self, m: &HistorySyncMetadata<'_>) -> HistorySyncDecision {
+        if m.sync_type == Some(SYNC_STATUS_V3) {
+            HistorySyncDecision::Accept
+        } else {
+            HistorySyncDecision::RejectAndAcknowledge
+        }
+    }
+}
+
 async fn alt_ids(client: &Client, jid: &Jid) -> Vec<String> {
     let mut ids = vec![jid.user.to_string()];
     if let Ok(Some(e)) = client.get_lid_pn_entry(jid).await {
@@ -158,12 +176,58 @@ async fn alt_ids(client: &Client, jid: &Jid) -> Vec<String> {
     ids
 }
 
-async fn on_status(app: Shared, client: Arc<Client>, m: &InboundMessage) {
+/// Ein Status (live über status@broadcast oder aus der Status-History-Sync nach dem Verbinden)
+struct StatusIn<'a> {
+    id: String,
+    sender: Jid,
+    sender_alt: Option<Jid>,
+    at: i64,
+    name: String,
+    msg: &'a wa::Message,
+}
+
+async fn on_live_status(app: Shared, client: Arc<Client>, m: &InboundMessage) {
     let src = &m.info.source;
     if src.is_from_me {
         return;
     }
-    let base = m.message.get_base_message();
+    let st = StatusIn {
+        id: m.info.id.to_string(),
+        sender: src.sender.clone(),
+        sender_alt: src.sender_alt.clone(),
+        at: m.info.timestamp.as_secs(),
+        name: m.info.push_name.to_string(),
+        msg: &m.message,
+    };
+    on_status(app, client, st).await;
+}
+
+/// Nur der Status-Teil der History-Sync (INITIAL_STATUS_V3): die Status, die schon vor dem Verbinden online waren
+async fn on_status_history(app: Shared, client: Arc<Client>, hs: &wa::HistorySync) {
+    let cut = now() - STATUS_TTL_S;
+    let mut n = 0;
+    for w in &hs.status_v3_messages {
+        let Some(key) = w.key.as_option() else { continue };
+        if key.from_me.unwrap_or(false) {
+            continue;
+        }
+        let Some(msg) = w.message.as_option() else { continue };
+        let at = w.message_timestamp.unwrap_or(0) as i64;
+        if at < cut {
+            continue;
+        }
+        let who = w.participant.clone().or_else(|| key.participant.clone()).unwrap_or_default();
+        let Ok(sender) = who.parse::<Jid>() else { continue };
+        let Some(id) = key.id.clone() else { continue };
+        let st = StatusIn { id, sender, sender_alt: None, at, name: w.push_name.clone().unwrap_or_default(), msg };
+        on_status(app.clone(), client.clone(), st).await;
+        n += 1;
+    }
+    info!("Status aus der History-Sync: {n}");
+}
+
+async fn on_status(app: Shared, client: Arc<Client>, st: StatusIn<'_>) {
+    let base = st.msg.get_base_message();
     // Gelöscht: Status-Widerruf
     if let Some(p) = base.protocol_message.as_option() {
         if let Some(id) = p.key.as_option().and_then(|k| k.id.clone()) {
@@ -172,29 +236,29 @@ async fn on_status(app: Shared, client: Arc<Client>, m: &InboundMessage) {
         }
         return;
     }
-    let id = m.info.id.to_string();
+    let id = st.id;
     if app.lock().statuses.iter().any(|s| s.id == id) {
         return;
     }
-    let mut ids = alt_ids(&client, &src.sender).await;
-    if let Some(alt) = &src.sender_alt {
+    let mut ids = alt_ids(&client, &st.sender).await;
+    if let Some(alt) = &st.sender_alt {
         let u = alt.user.to_string();
         if !ids.contains(&u) {
             ids.push(u);
         }
     }
-    let at = m.info.timestamp.as_secs();
+    let at = st.at;
     let (kind, ext, media): (&str, &str, Option<&dyn whatsapp_rust::wacore::download::Downloadable>) =
         if let Some(img) = base.image_message.as_option() {
             ("image", "jpg", Some(img))
         } else if let Some(vid) = base.video_message.as_option() {
             ("video", "mp4", Some(vid))
-        } else if m.message.text_content().is_some() {
+        } else if st.msg.text_content().is_some() {
             ("text", "", None)
         } else {
             return; // Musik, Umfragen u. Ä. lassen wir weg
         };
-    let text = m.message.get_caption().or_else(|| m.message.text_content()).unwrap_or("").to_string();
+    let text = st.msg.get_caption().or_else(|| st.msg.text_content()).unwrap_or("").to_string();
     let mut file = String::new();
     if let Some(d) = media {
         match client.download(d, DownloadLimits::new(MEDIA_MAX as u64, MEDIA_MAX as u64)).await {
@@ -214,7 +278,7 @@ async fn on_status(app: Shared, client: Arc<Client>, m: &InboundMessage) {
             }
         }
     }
-    let item = StatusItem { id, ids, name: m.info.push_name.to_string(), at, kind: kind.into(), text, file };
+    let item = StatusItem { id, ids, name: st.name, at, kind: kind.into(), text, file };
     info!("neuer Status ({kind})");
     app.lock().statuses.push(item);
     app.save_statuses();
@@ -299,10 +363,15 @@ async fn on_event(app: Shared, event: Arc<Event>, client: Arc<Client>) {
                 g.presence.insert(u, i);
             }
         }
+        Event::HistorySync(h) if h.sync_type() == SYNC_STATUS_V3 => {
+            if let Some(hs) = h.get() {
+                on_status_history(app.clone(), client.clone(), hs).await;
+            }
+        }
         Event::Messages(_) => {
             for m in event.messages() {
                 if m.info.source.chat.to_string() == "status@broadcast" {
-                    on_status(app.clone(), client.clone(), m).await;
+                    on_live_status(app.clone(), client.clone(), m).await;
                 }
             }
         }
@@ -340,7 +409,7 @@ async fn wa_loop(app: Shared) {
             }
         };
         let a = app.clone();
-        // nur die Ereignisse, die wir brauchen; den Verlauf (History-Sync nach dem Koppeln) nicht laden – spart viel Speicher
+        // nur die Ereignisse, die wir brauchen. Von der History-Sync nur den Status-Teil (die Chats laufen über Beeper) – spart viel Speicher
         let kinds = [
             EventKind::PairingQrCode,
             EventKind::PairingQrCodesExhausted,
@@ -351,8 +420,9 @@ async fn wa_loop(app: Shared) {
             EventKind::TemporaryBan,
             EventKind::Presence,
             EventKind::Messages,
+            EventKind::HistorySync,
         ];
-        let bot = Bot::builder().with_backend(store).skip_history_sync().on_event_for(&kinds, move |ev, client| {
+        let bot = Bot::builder().with_backend(store).with_history_sync_admission(OnlyStatusHistory).on_event_for(&kinds, move |ev, client| {
             let a = a.clone();
             async move { on_event(a, ev, client).await }
         });
@@ -541,7 +611,11 @@ fn main() {
                 tokio::time::sleep(Duration::from_secs(600)).await;
                 a.prune();
                 // „online“ ab und zu bestätigen, falls WhatsApp es unterwegs verloren hat
-                let c = a.lock().client.clone().filter(|_| a.lock().state == "verbunden");
+                // nur EIN lock: std::sync::Mutex ist nicht reentrant (zweites lock() in derselben Zeile = Deadlock)
+                let c = {
+                    let g = a.lock();
+                    if g.state == "verbunden" { g.client.clone() } else { None }
+                };
                 if let Some(c) = c {
                     let _ = c.presence().set_available().await;
                 }
