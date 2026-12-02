@@ -106,7 +106,7 @@ function pushView(state, title, path) {
 const urlFor = (id) => BASE + (id ? `chat/${encodeURIComponent(id)}` : S.f && S.f !== "all" ? `filter/${encodeURIComponent(S.f)}` : "");   // Übersicht: mit gesetztem Filter dessen Adresse
 // Listen-Filter (Ungelesen, Archiv, Listen …) hat eine eigene Adresse (…/filter/<Filter>): Zurück führt zum vorigen Filter
 const readFilter = () => { const m = /^filter\/([^/]+)/.exec(location.pathname.slice(BASE.length)); return m ? decodeURIComponent(m[1]) : "all"; };
-const onListUrl = () => /^(filter\/[^/]+)?\/?(menue)?$/.test(location.pathname.slice(BASE.length));   // Übersicht (ohne Suche/Einstellungen/Chat)
+const onListUrl = () => /^(filter\/[^/]+)?\/?(menue(\/[a-z]+){0,2})?$/.test(location.pathname.slice(BASE.length));   // Übersicht (ohne Suche/Einstellungen/Chat)
 // Plus-Menü (Galerie, Kamera, Dateien, Sticker) offen: …/chat/<id>/anhang – Zurück schließt es
 const readAtt = () => /^chat\/[^/]+\/anhang(?:\/|$)/.test(location.pathname.slice(BASE.length));
 function readUrl() {
@@ -133,6 +133,7 @@ window.addEventListener("popstate", () => {
   if ($("#attpanel") && !readAtt()) closeAtt(true);           // Zurück-Taste schließt das Plus-Menü
   if (onListUrl() && readFilter() !== S.f) setFilter(readFilter(), false);   // … und springt zum vorigen Filter
   if ($("#ctx") && !readMenu()) closeMenu();                 // Zurück-Taste schließt das offene Menü
+  else if ($("#ctx") && ROWM && $("#ctx").dataset.rowm !== (menuParts()[0] || "-")) rowMenu(ROWM.c, ROWM_CATS[menuParts()[0]] ? menuParts()[0] : "");   // Chat-Menü: eine Ebene zurück (auch aus einem Blatt wie „Listen“)
   else if (!$("#ctx") && readMenu()) history.replaceState(history.state, "", menuBase());   // Menü-Adresse ohne Menü (Vorwärts)
   if (OV && !readOv()) { const c = OV; OV = null; c(); }   // Zurück-Taste schließt Bild/Video
   if ($("#srch") && !readSrch()) dropSrch();                // … die Suche
@@ -1578,31 +1579,77 @@ async function gotoMsg(chat, mid) {
   if (!have()) return toast(S.more ? "Die Nachricht liegt zu weit zurück" : "Die Nachricht ist im Verlauf nicht mehr da");
   setTimeout(() => { const b = document.getElementById(`m-${key}`); if (!b) return; b.scrollIntoView({ block: "center" }); b.classList.add("flash"); setTimeout(() => b.classList.remove("flash"), 1600); }, 260);
 }
-function rowMenu(c) {
+// Langes Drücken auf einen Chat: oben Bild + Name und die häufigsten Aktionen als Knöpfe, darunter Kategorien mit eigener Unterseite.
+// Jede Ebene hat eine eigene Adresse (…/menue → …/menue/ordnen → …/menue/ordnen/listen), die Zurück-Taste am Handy geht eine Ebene zurück.
+let ROWM = null;   // { c } solange das Menü (oder ein daraus geöffnetes Blatt) offen ist
+const MENU_SUBS = /^(?:filter\/[^/]+|chat\/[^/]+)?$/;   // Unterseiten-Adressen nur über Übersicht/Chat, nicht über Info/Einstellungen/Suche
+const menuParts = () => { const m = /(?:^|\/)menue((?:\/[a-z]+){0,2})$/.exec(location.pathname.slice(BASE.length)); return m ? m[1].split("/").filter(Boolean) : []; };
+function menuStep(sub) {   // eine Ebene tiefer (eigene Adresse); false, wenn hier keine Unterseiten-Adressen gehen
+  const b = menuBase(); if (!readMenu() || !MENU_SUBS.test(b.slice(BASE.length).replace(/\/$/, ""))) return false;
+  const parts = [...menuParts(), sub];
+  history.pushState({ ...(history.state || {}), ctx: true, mdepth: parts.length + 1 }, "", `${b}${b.endsWith("/") ? "" : "/"}${MENU}/${parts.join("/")}`);
+  return true;
+}
+const ROWM_CATS = {
+  ordnen: ["folder_open", "Startseite & Listen"],
+  zusammen: ["call_merge", "Zusammenführen"],
+};
+function rowMenu(c, cat = "") {
   closeMenu();
+  ROWM = { c };
   const on = PINS.some((p) => p.id === c.id), own = ownChat(c.id), ida = isIda(c.id), d = document.createElement("div");
-  d.className = "ctx"; d.id = "ctx";
-  d.innerHTML = `<div class="ctx-back"></div><div class="sheet">
-    <button data-p="pin"><span class="ms">push_pin</span>${on ? "Nicht mehr anpinnen" : "Anpinnen"}</button>
-    <button data-p="mute"><span class="ms">${isMuted(c.id) ? "notifications" : "notifications_off"}</span>${isMuted(c.id) ? "Stummschaltung ändern" : "Stummschalten"}</button>
-    ${!ida ? '<button data-p="rename"><span class="ms">edit</span>Namen ändern</button>' : ""}
-    ${!ida && !isKept(c.id) ? '<button data-p="merge"><span class="ms">call_merge</span>Mit anderem Chat zusammenführen</button>' : ""}
-    ${c.merged ? '<button data-p="gset"><span class="ms">tune</span>Name, Profilbild, Standard</button>' : ""}
-    ${c.merged ? '<button data-p="unone"><span class="ms">link_off</span>Einen Chat herausnehmen</button>' : ""}
-    ${c.merged ? '<button data-p="split"><span class="ms">call_split</span>Zusammenführung aufheben</button>' : ""}
-    ${left(c) ? '<button data-p="read"><span class="ms">done_all</span>Als gelesen markieren</button>' : !own ? '<button data-p="unread"><span class="ms">mark_chat_unread</span>Als ungelesen markieren</button>' : ""}
-    <button data-p="vis"><span class="ms">${visOf(c) ? "visibility_off" : "visibility"}</span>Auf der Startseite<small>${esc(VIS_TEXT[visOf(c)])}</small></button>
-    <button data-p="pv"><span class="ms">${pvChat(c.id) ? "visibility_off" : "visibility"}</span>Privat-Modus<small>${esc(pvChatText(c.id))}</small></button>
-    <button data-p="lists"><span class="ms">label</span>Listen<small>${esc(ORG.labels.filter((l) => inLabel(l, c)).map((l) => l.name).join(", "))}</small></button>
-    ${!own ? `<button data-p="arch"><span class="ms">${S.f === "archive" ? "unarchive" : "archive"}</span>${S.f === "archive" ? "Aus dem Archiv holen" : "Archivieren"}</button>` : ""}
-    ${!own ? '<button data-p="del" class="danger"><span class="ms">delete</span>Chat löschen</button>' : ""}
-    ${isKept(c.id) ? '<button data-p="kdel" class="danger"><span class="ms">delete_forever</span>Sicherung löschen</button>' : ""}</div>`;
+  const b = (p, icon, t, small = "", cls = "") => `<button data-p="${p}"${cls ? ` class="${cls}"` : ""}><span class="ms">${icon}</span><span class="rmt">${t}${small ? `<small>${esc(small)}</small>` : ""}</span></button>`;
+  const go = (k, small) => `<button data-c="${k}"><span class="ms">${ROWM_CATS[k][0]}</span><span class="rmt">${ROWM_CATS[k][1]}${small ? `<small>${esc(small)}</small>` : ""}</span><span class="ms rmchev">chevron_right</span></button>`;
+  const lists = ORG.labels.filter((l) => inLabel(l, c)).map((l) => l.name).join(", ");
+  const canMerge = !ida && !isKept(c.id);
+  let body;
+  if (cat === "ordnen") body = `
+    ${b("vis", visOf(c) ? "visibility_off" : "visibility", "Auf der Startseite", VIS_TEXT[visOf(c)])}
+    ${b("lists", "label", "Listen", lists || "In keiner Liste")}
+    ${b("pv", pvChat(c.id) ? "visibility_off" : "visibility", "Privat-Modus", pvChatText(c.id))}`;
+  else if (cat === "zusammen") body = `
+    ${canMerge ? b("merge", "call_merge", "Mit anderem Chat zusammenführen") : ""}
+    ${c.merged ? b("gset", "tune", "Name, Profilbild, Standard") : ""}
+    ${c.merged ? b("unone", "link_off", "Einen Chat herausnehmen") : ""}
+    ${c.merged ? b("split", "call_split", "Zusammenführung aufheben", "", "danger") : ""}`;
+  else body = `
+    <div class="rmq">
+      <button data-p="pin"><span class="ms">push_pin</span>${on ? "Lösen" : "Anpinnen"}</button>
+      <button data-p="mute"><span class="ms">${isMuted(c.id) ? "notifications" : "notifications_off"}</span>${isMuted(c.id) ? "Ton an" : "Stumm"}</button>
+      ${left(c) ? '<button data-p="read"><span class="ms">done_all</span>Gelesen</button>' : !own ? '<button data-p="unread"><span class="ms">mark_chat_unread</span>Ungelesen</button>' : ""}
+      ${!own ? `<button data-p="arch"><span class="ms">${S.f === "archive" ? "unarchive" : "archive"}</span>${S.f === "archive" ? "Zurückholen" : "Archivieren"}</button>` : ""}
+    </div>
+    ${!ida ? b("rename", "edit", "Namen ändern") : ""}
+    ${go("ordnen", [VIS_TEXT[visOf(c)], lists, pvChat(c.id) && "Privat"].filter(Boolean).join(" · "))}
+    ${canMerge || c.merged ? go("zusammen", c.merged ? c.merged.map((x) => netName(x.network)).join(" · ") : "") : ""}
+    ${!own || isKept(c.id) ? '<div class="rmsep"></div>' : ""}
+    ${!own ? b("del", "delete", "Chat löschen", "", "danger") : ""}
+    ${isKept(c.id) ? b("kdel", "delete_forever", "Sicherung löschen", "", "danger") : ""}`;
+  d.className = "ctx"; d.id = "ctx"; d.dataset.rowm = cat || "-";
+  d.innerHTML = `<div class="ctx-back"></div><div class="sheet rowm">
+    <div class="rmh">${cat ? '<button class="icon-btn" data-c="" aria-label="Zurück"><span class="ms">arrow_back</span></button>' : `<span class="rmav">${avatar(clean(c.title || "Chat"), c.av || c.id)}</span>`}
+      <span class="rmn"><b>${esc(cat ? ROWM_CATS[cat][1] : clean(c.title || "Chat"))}</b>${cat ? `<small>${esc(clean(c.title || "Chat"))}</small>` : c.merged ? `<small>${esc(c.merged.map((x) => netName(x.network)).join(" · "))}</small>` : ""}</span></div>
+    ${body}</div>`;
   d.addEventListener("click", (e) => {
+    const k = e.target.closest("[data-c]");
+    if (k) {
+      if (k.dataset.c === "") return history.state?.ctx && menuParts().length ? history.back() : rowMenu(c);
+      menuStep(k.dataset.c); return rowMenu(c, k.dataset.c);
+    }
     const p = e.target.closest("[data-p]")?.dataset.p;
+    if (!p && !e.target.closest(".ctx-back")) return;
     closeMenu();
-    if (p === "vis") return visMenu(c);
-    if (p === "pv") return pvChatMenu(c);
-    if (p === "lists") return labelPick(c);
+    // Blätter, die aus dem Menü kommen, liegen eine Ebene tiefer: Zurück führt wieder ins Menü
+    const sub = (fn) => { menuStep(p) ? (ROWM = { c, cat }) : (ROWM = null); fn(); };
+    if (p === "vis") return sub(() => visMenu(c));
+    if (p === "pv") return sub(() => pvChatMenu(c));
+    if (p === "lists") return sub(() => labelPick(c));
+    if (p === "mute") return sub(() => muteMenu(c));
+    if (p === "merge") return sub(() => chatPick({ title: "Zusammenführen mit …", verb: "Zusammenführen", multi: true, from: c, skip: new Set(["ida", ...(c.merged || [c]).map((x) => x.id)]) }, (to) => doMerge(c, to)));
+    if (p === "split") return sub(() => unMerge(grpOf(c.id)));
+    if (p === "unone") return sub(() => unMergeOne(c));
+    if (p === "gset") return sub(() => groupSettings(c));
+    ROWM = null;
     if (p === "arch") return archiveChat(c, S.f !== "archive");
     if (p === "del") return deleteChat(c);
     if (p === "kdel") return deleteKept(keptOf(c.id) || c);
@@ -1610,11 +1657,6 @@ function rowMenu(c) {
     if (p === "read") markRead(c);
     if (p === "unread") markUnread(c);
     if (p === "rename") renameSheet(c);
-    if (p === "merge") chatPick({ title: "Zusammenführen mit …", verb: "Zusammenführen", multi: true, from: c, skip: new Set(["ida", ...(c.merged || [c]).map((x) => x.id)]) }, (to) => doMerge(c, to));
-    if (p === "split") unMerge(grpOf(c.id));
-    if (p === "unone") unMergeOne(c);
-    if (p === "gset") groupSettings(c);
-    if (p === "mute") muteMenu(c);
   });
   document.body.append(d);
 }
@@ -3861,15 +3903,15 @@ new MutationObserver((rs) => {
   }
 }).observe(document.body, { childList: true });
 const MENU = "menue";
-const readMenu = () => /(?:^|\/)menue$/.test(location.pathname.slice(BASE.length));
-const menuBase = () => { const p = location.pathname.replace(/menue$/, ""); return p === BASE ? p : p.replace(/\/$/, ""); };
+const readMenu = () => /(?:^|\/)menue(?:\/[a-z]+){0,2}$/.test(location.pathname.slice(BASE.length));   // auch Unterseiten (…/menue/ordnen/listen)
+const menuBase = () => { const p = location.pathname.replace(/menue(?:\/[a-z]+){0,2}$/, ""); return p === BASE ? p : p.replace(/\/$/, ""); };
 let menuOn = false;
 new MutationObserver(() => {
   const on = !!document.getElementById("ctx");
   if (on === menuOn) return;
   menuOn = on;
   if (on) { if (!readMenu()) { const b = location.pathname; history.pushState({ ...(history.state || {}), ctx: true }, "", `${b}${b.endsWith("/") ? "" : "/"}${MENU}`); } }
-  else if (readMenu()) { if (history.state?.ctx) history.back(); else history.replaceState(history.state, "", menuBase()); }
+  else { ROWM = null; if (readMenu()) { if (history.state?.ctx) history.go(-(history.state.mdepth || 1)); else history.replaceState(history.state, "", menuBase()); } }   // ganz zu: alle Menü-Ebenen auf einmal zurück
 }).observe(document.body, { childList: true });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
 // Langes Drücken öffnet ein Menü (#ctx) genau unter dem Finger: das Loslassen löst sonst einen Klick auf den Knopf aus, der jetzt dort liegt
