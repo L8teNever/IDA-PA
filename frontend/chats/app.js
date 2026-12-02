@@ -400,13 +400,14 @@ function roBar() {
 }
 const CANEDIT = new Map();   // Chat → false, wenn das Netzwerk nicht bearbeiten kann (aus /messages: can_edit)
 const EDITR = new Map();     // Chat → {ok, age, count}: ob, wie lange nach dem Senden (s) und wie oft das Netzwerk Bearbeiten erlaubt (aus /messages)
-// „Bearbeiten“ nur, wenn es wirklich noch geht: Netzwerk kann es (Snapchat nie), Frist nicht vorbei (WhatsApp/Instagram 15 min), nicht zu oft bearbeitet
+// „Bearbeiten“ nur, wenn es wirklich noch geht: Netzwerk kann es (Snapchat nie), Frist nicht vorbei (Instagram 15 min; WhatsApp ohne Frist), nicht zu oft bearbeitet
 function canEdit(m) {
   if (!m?.mine || !m.text || m.files?.length || m.pending || m.deleted || m.edit_failed) return false;
   if (CANEDIT.get(cid(m)) === false || CANEDIT.get(S.id) === false || msgNet(m) === "snapchat") return false;
   const r = EDITR.get(cid(m)); if (!r) return true;   // unbekannt: anbieten, das Netzwerk entscheidet
   if (!r.ok) return false;
-  if (r.age && m.at && Date.now() - Date.parse(m.at) > r.age * 1000) return false;
+  // Frist nur, wo sie wirklich greift: WhatsApp meldet 15 min, über Beeper ging Bearbeiten aber auch deutlich später noch (Simon, 02.12.2026)
+  if (r.age && m.at && msgNet(m) !== "whatsapp" && Date.now() - Date.parse(m.at) > r.age * 1000) return false;
   return !(r.count && (m.prev?.length || 0) >= r.count);
 }
 function editFail(m) {
