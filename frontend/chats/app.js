@@ -2042,7 +2042,7 @@ function head() {
   const c = cur(), title = clean(c?.title || "Chat");
   const sub = [c?.ida ? "Deine Assistentin" : c?.untis ? "WebUntis" : "", c?.type === "group" ? (isChan(c.id) ? "Kanal" : "Gruppe") : ""].filter(Boolean).join(" · ");   // kein App-Name unter dem Namen (WhatsApp, Snapchat …)
   return `<div class="chead"><button class="icon-btn back float" data-a="back" aria-label="Zurück"><span class="ms">arrow_back</span></button><div class="cinfo float" data-a="info" role="button" title="Info anzeigen">${c ? igRing(c, avatar(title, c?.av || S.id)) : avatar(title, S.id)}${c ? waDot(waPres(c)) : ""}
-    <div class="t"><div class="tn"><b>${esc(title)}</b></div>${sub ? `<small>${esc(sub)}</small>` : ""}</div></div>${c?.merged ? filterBtn() : ""}${callBtn()}</div>`;
+    <div class="t"><div class="tn"><b>${esc(title)}</b></div>${c ? waSub(c) : ""}${sub ? `<small>${esc(sub)}</small>` : ""}</div></div>${c?.merged ? filterBtn() : ""}${callBtn()}</div>`;
 }
 // ---------------- Anrufen (Knopf ganz rechts im Kopf): bei Einzelchats, deren Gegenüber eine Telefonnummer hat ----------------
 // Fragt „WhatsApp oder Telefon“. In der Android-App ruft beides direkt an (Calls.kt): Telefon mit Recht „Anrufe“ sofort, sonst Telefon-App mit Nummer;
@@ -2148,7 +2148,7 @@ async function openChat() {
       <span class="recdot"></span><span class="rectime" id="rectime">0:00</span><div class="recwave" id="recwave"></div>
       <button class="icon-btn" type="button" data-rec="pause" aria-label="Pause"><span class="ms">pause</span></button>
       <button class="send" type="button" data-rec="send" aria-label="Sprachnachricht senden"><span class="ms">send</span></button></div></div>`;
-  if (waChat(cur())) waLoad(S.id).catch(() => {});   // Online-Punkt am Profilbild und „zuletzt online“ unten im Verlauf
+  if (waChat(cur())) waLoad(S.id).catch(() => {});   // Online-Punkt am Profilbild und „zuletzt online“ unter dem Namen
   pvScope();   // Privat-Modus: gilt ab jetzt für diesen Chat (oder nicht)
   bgApply();   // Hintergrund dieses Chats (liegt im Gerät, sofort da)
   // Kopf und Eingabe schweben über dem Verlauf: der Verlauf bekommt oben/unten so viel Platz, wie sie gerade hoch sind
@@ -2692,7 +2692,6 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
     if (lm) html += seenRow(L.find((x) => x.id === lastMine));
     i = j;
   }
-  if (L.length && !only) html += waLastLine(cur());   // WhatsApp: „zuletzt online …“ als Zeile unter der letzten Nachricht
   html += schedHtml();   // Später senden: Geplantes steht als gestrichelte Blase ganz unten
   box.innerHTML = html;
   pvReapply();   // Privat-Modus: aufgedeckte Nachrichten bleiben nach dem Neuzeichnen aufgedeckt
@@ -3267,8 +3266,8 @@ function waWhen(ts) {
 function waTag(p) {
   return p?.online ? '<span class="waon">online</span>' : "";
 }
-// Im Chat: kein Text mehr im Kopf (der Name wurde sonst abgeschnitten). Stattdessen ein Punkt am Profilbild – grün = online,
-// grau = offline – und unten im Verlauf eine dezente Zeile wie die Datumstrenner: „online“ bzw. „zuletzt online heute um 12:54“.
+// Im Chat: ein Punkt am Profilbild – grün = online, grau = offline – und klein unter dem Namen eine eigene Zeile „online“ bzw.
+// „zuletzt online heute um 12:54“ (früher stand das neben dem Namen und hat ihn abgeschnitten).
 // Nur, wenn der WhatsApp-Dienst die Person verfolgt („online“ ist dann immer mitgeliefert).
 const waPres = (c) => { const p = c && (WA_INFO.get(c.id)?.presence ?? c.wa); return p && "online" in p ? p : null; };
 function waDot(p) {
@@ -3276,22 +3275,18 @@ function waDot(p) {
   const t = p.online ? "online" : p.last_seen ? `zuletzt online ${waWhen(p.last_seen)}` : "offline";
   return `<i class="wadot${p.online ? " on" : ""}" title="${esc(t)}" aria-label="${esc(t)}"></i>`;
 }
-function waLastLine(c) {
+function waSub(c) {
   const p = waPres(c); if (!p || (!p.online && !p.last_seen)) return "";
-  return `<div class="day walast${p.online ? " on" : ""}" id="walast">${p.online ? "online" : `zuletzt online ${esc(waWhen(p.last_seen))}`}</div>`;
+  return `<small class="wasub${p.online ? " on" : ""}" id="wasub">${p.online ? "online" : `zuletzt online ${esc(waWhen(p.last_seen))}`}</small>`;
 }
-// Punkt und Zeile nachziehen, ohne den ganzen Verlauf neu zu zeichnen; steht man unten, bleibt man unten
+// Punkt und Zeile unter dem Namen nachziehen, ohne den Kopf neu zu zeichnen
 function waPresDraw() {
   const c = cur(); if (!c) return;
-  const box = $(".chead .cinfo");
-  if (box) { const html = waDot(waPres(c)), old = box.querySelector(":scope > .wadot"); if (old) { if (html) { if (old.outerHTML !== html) old.outerHTML = html; } else old.remove(); } else if (html) box.firstElementChild?.insertAdjacentHTML("afterend", html); }
-  const msgs = $("#msgs"); if (!msgs || drawn.id !== S.id) return;
-  const html = waLastLine(c), old = $("#walast");
-  if (old ? old.outerHTML === html : !html) return;
-  const stay = atBottom;
-  if (old) { if (html) old.outerHTML = html; else old.remove(); }
-  else { const sched = msgs.querySelector(".schedrow"); if (sched) sched.insertAdjacentHTML("beforebegin", html); else msgs.insertAdjacentHTML("beforeend", html); }
-  if (stay) msgs.scrollTop = msgs.scrollHeight;
+  const box = $(".chead .cinfo"); if (!box) return;
+  const dot = waDot(waPres(c)), od = box.querySelector(":scope > .wadot");
+  if (od) { if (dot) { if (od.outerHTML !== dot) od.outerHTML = dot; } else od.remove(); } else if (dot) box.firstElementChild?.insertAdjacentHTML("afterend", dot);
+  const sub = waSub(c), os = box.querySelector("#wasub");
+  if (os) { if (sub) { if (os.outerHTML !== sub) os.outerHTML = sub; } else os.remove(); } else if (sub) box.querySelector(".t .tn")?.insertAdjacentHTML("afterend", sub);
 }
 async function waLoad(id) {
   const d = await api(`/chats/${encodeURIComponent(id)}/whatsapp`);
