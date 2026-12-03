@@ -3,14 +3,17 @@
 import { api } from "../../api.js";
 import { $, esc, toast } from "../../ui/dom.js";
 import { subHead } from "./index.js";
+import * as flashPage from "./speaker-flash.js";
 
 const STATE = { idle: "bereit", muted: "stumm", connecting: "verbindet", listening: "hört zu", talking: "spricht" };
+let latestFw = "";   // Firmware, die zum Installieren bereitliegt (Flash-Container)
 const time = (s) => new Date(s * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 function roomHtml(r) {
   return `<div class="pcard" data-room="${esc(r.id)}">
     <div class="kv"><span>Raum</span><b data-f="title"></b></div>
     <div class="kv"><span>Board</span><b data-f="conn"></b></div>
+    <div class="kv"><span>Firmware</span><b data-f="fw"></b></div>
     <div class="kv"><span>Zustand</span><b data-f="state"></b></div>
     <div class="kv"><span>Zuletzt</span><b data-f="last"></b></div>
     <div class="kv"><span>Spotify</span><b data-f="spotify"></b></div>
@@ -47,6 +50,8 @@ function updateRoom(card, r) {
   const f = (k) => card.querySelector(`[data-f="${k}"]`);
   f("title").textContent = r.name + (r.ringing ? " · klingelt" : "");
   f("conn").innerHTML = `<span class="sdot inline" style="background:${r.connected ? "var(--mint-accent, #81c995)" : "#f28b82"}"></span>${r.connected ? "verbunden" : "offline"}`;
+  const old = r.firmware && latestFw && flashPage.cmpVersion(r.firmware, latestFw) < 0;
+  f("fw").innerHTML = `${esc(r.firmware || "unbekannt")}${old ? ` · <a href="/einstellungen/lautsprecher/flash">Update auf ${esc(latestFw)} per USB</a>` : ""}`;
   f("state").textContent = STATE[r.state] || r.state;
   f("last").textContent = r.last_result || "Noch kein Gespräch";
   const sp = r.spotify || {};
@@ -121,11 +126,15 @@ function settingsHtml(s) {
   </div>`;
 }
 
-export async function render(el) {
+export async function render(el, id) {
+  if (id === "flash") return flashPage.render(el);
+  flashPage.latestFirmware().then((v) => { latestFw = v; });
   el.innerHTML = subHead("Lautsprecher & Spotify", "/einstellungen") + `
     <div class="pcard" id="spMusic"><div class="sub-intro">Lade …</div></div>
     <div class="sgrp">Räume</div>
-    <p class="sub-intro">Jedes Board ist ein Raum. Es meldet sich beim Lautsprecher-Server an und spricht über ihn mit Stella.</p>
+    <p class="sub-intro">Jedes Board ist ein Raum. Es verbindet sich über IDA mit dem Lautsprecher-Server und spricht über ihn mit Stella.</p>
+    <a class="srow" href="/einstellungen/lautsprecher/flash"><span class="sic"><span class="ms">usb</span></span>
+      <span class="smain"><b>Board per USB</b><small>Firmware installieren, WLAN und Raum einrichten</small></span><span class="ms schev">chevron_right</span></a>
     <div id="spRooms"><div class="sub-intro">Lade …</div></div>
     <div id="spSettings"></div>`;
   spotifyCard($("spMusic"));
