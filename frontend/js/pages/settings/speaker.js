@@ -130,6 +130,10 @@ function settingsHtml(s) {
       <label class="fld"><span>Längstes Gespräch (min)</span><input id="spMax" type="number" min="1" max="120" value="${s.max_minutes}"></label>
       <label class="fld"><span>Sprach-Pegel (RMS)</span><input id="spRms" type="number" min="50" max="20000" value="${s.speech_rms}"></label>
     </div>
+    <label class="fld"><span>Empfindlichkeit für „Computer“: <b id="spWakeVal">${s.wake_level ? s.wake_level : "Standard"}</b></span>
+      <input id="spWake" type="range" min="0" max="10" step="1" value="${s.wake_level ?? 0}"
+        oninput="document.getElementById('spWakeVal').textContent = this.value === '0' ? 'Standard' : this.value"></label>
+    <p class="sub-intro" style="margin:0">Höher = hört dich auch von weiter weg, springt aber leichter aus Versehen an. Wirkt sofort nach dem Speichern (ab Firmware 0.4.0).</p>
     <label class="srow"><span class="smain"><b>Smart Home ohne Nachfrage</b><small>Licht & Co. direkt schalten</small></span><input type="checkbox" id="spHome" ${s.smart_home ? "checked" : ""}></label>
     <label class="srow"><span class="smain"><b>Signaltöne</b><small>Zuhören, Ende, Fehler</small></span><input type="checkbox" id="spTones" ${s.tones ? "checked" : ""}></label>
     <div class="btn-row"><button class="es-btn primary" id="spSave"><span class="ms">save</span>Speichern</button></div>
@@ -148,7 +152,7 @@ export async function render(el, id) {
       <span class="smain"><b>Board per USB</b><small>Firmware installieren, WLAN und Raum einrichten</small></span><span class="ms schev">chevron_right</span></a>
     <div id="spRooms"><div class="sub-intro">Lade …</div></div>
     <details class="pcard"><summary class="sub-intro" style="cursor:pointer;margin:0"><span class="ms" style="vertical-align:-5px">emergency_home</span> Was das Licht am Board bedeutet</summary>
-      ${[["aus", "wartet auf „Computer“"], ["blau", "hört dich gerade sprechen"], ["grün pulsierend", "Stella spricht"], ["rot, dauerhaft", "stumm"],
+      ${[["aus", "wartet auf „Computer“"], ["blau", "hört dich gerade sprechen"], ["grün pulsierend", "Stella spricht"], ["rot, dauerhaft", "stumm"], ["türkis, schnell blinkend", "Wecker oder Timer klingelt, „Computer“ macht ihn aus (ab 0.4.3)"],
          ["lila", "Setup-Hotspot IDA-Board-…"], ["weiße Balken", "Lautstärke"],
          ["rot, langsam blinkend", "WLAN nicht gefunden (Name falsch, zu weit weg, Router aus)"], ["rot, schnell blinkend", "WLAN-Passwort falsch"],
          ["orange, langsam blinkend", "WLAN verbindet gerade oder ist weg"], ["gelb, langsam blinkend", "verbindet sich mit dem Server"],
@@ -223,7 +227,7 @@ export async function render(el, id) {
           await api.put("/speaker/settings", {
             ida_url: $("spUrl").value, device_key: typed($("spKey")), access_client_id: $("spAid").value, access_client_secret: typed($("spAsec")),
             prompt: $("spPrompt").value, smart_home: $("spHome").checked, tones: $("spTones").checked,
-            silence_end_s: Number($("spSilence").value), max_minutes: Number($("spMax").value), speech_rms: Number($("spRms").value),
+            silence_end_s: Number($("spSilence").value), max_minutes: Number($("spMax").value), speech_rms: Number($("spRms").value), wake_level: Number($("spWake").value),
           });
           toast("Gespeichert");
           settingsDrawn = false;
