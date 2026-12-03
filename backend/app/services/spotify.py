@@ -26,6 +26,7 @@ TOKEN_URL = "https://accounts.spotify.com/api/token"
 KINDS = {"lieblingssongs": "collection", "lied": "track", "album": "album", "playlist": "playlist", "kuenstler": "artist", "podcast": "show"}
 
 _states: dict[str, float] = {}  # Anmeldung läuft: state -> Ablauf
+_done: dict[str, float] = {}  # schon eingelöst: state -> Ablauf (Callback doppelt aufgerufen, z. B. zweimal "Weiter")
 _access: dict = {}  # {"token", "until", "scope"} im Speicher
 
 
@@ -70,13 +71,22 @@ async def _token_call(data: dict) -> dict:
 
 
 async def finish_login(code: str, state: str, base: str) -> None:
-    if _states.pop(state or "", 0) < time.time():
+    now = time.time()
+    if _done.get(state or "", 0) > now and await logged_in():
+        return  # derselbe Callback ein zweites Mal: die Anmeldung hat schon geklappt
+    if _states.pop(state or "", 0) < now:
+        if await logged_in():
+            raise Invalid("Dieser Anmelde-Link ist schon benutzt oder abgelaufen. Ob Spotify angemeldet ist, siehst du in IDA unter Einstellungen → Geräte → Lautsprecher & Spotify.")
         raise Invalid("Anmeldung abgelaufen – bitte nochmal starten.")
+    for k, exp in list(_done.items()):
+        if exp < now:
+            _done.pop(k, None)
     body = await _token_call({"grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri(base)})
     if not body.get("refresh_token"):
         raise Invalid("Spotify hat keinen Refresh-Token geschickt.")
     async with session_scope() as db:
         await settings_store.put(db, KEY, {"refresh_token": body["refresh_token"]})
+    _done[state] = now + 600
     _remember(body)
 
 

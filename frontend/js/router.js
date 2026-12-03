@@ -56,7 +56,7 @@ export function start() {
     const a = e.target.closest("a[href], [data-href]");
     if (!a) return;
     const href = a.dataset.href || a.getAttribute("href");
-    if (!href || !href.startsWith("/") || a.target === "_blank" || a.hasAttribute("download")) return;
+    if (!href || !href.startsWith("/") || href.startsWith("/api/") || a.target === "_blank" || a.hasAttribute("download")) return; // /api/…: echte Seite vom Server (z. B. Spotify-Anmeldung)
     e.preventDefault();
     navigate(href);
   });

@@ -30,7 +30,7 @@ function roomHtml(r) {
       <div class="fld-row">
         <label class="fld"><span>Name</span><input data-in="name" autocomplete="off"></label>
         <label class="fld"><span>Gerätename bei IDA (VOICE_DEVICES)</span><input data-in="device_name" autocomplete="off"></label>
-        <label class="fld"><span>Eigener Schlüssel (optional)</span><input data-in="device_key" type="password" placeholder="wie allgemein" autocomplete="off"></label>
+        <label class="fld"><span>Eigener Schlüssel (optional)</span><input data-in="device_key" type="password" placeholder="wie allgemein" autocomplete="new-password" data-lpignore="true"></label>
         <label class="fld"><span>Lautstärke (%)</span><input data-in="volume" type="number" min="0" max="100"></label>
       </div>
       <label class="fld"><span>Anweisungen an Stella nur für diesen Raum</span><textarea data-in="prompt" rows="3"></textarea></label>
@@ -71,6 +71,13 @@ function updateRoom(card, r) {
 // ---------------- Spotify: Anmeldung, was läuft, alle Geräte ----------------
 const SP_ICON = { Smartphone: "smartphone", Computer: "computer", Speaker: "speaker", TV: "tv", Tablet: "tablet" };
 
+// Schlüssel nur senden, wenn ihn jemand getippt hat: Passwort-Manager füllen sonst ein gespeichertes Passwort ein
+// (Autofill löst weder keydown noch paste aus, Tippen und Einfügen schon)
+const typed = (el) => (el && el.dataset.typed ? el.value : "");
+for (const ev of ["keydown", "paste"]) {
+  document.addEventListener(ev, (e) => { if (e.target.matches?.('input[type="password"]')) e.target.dataset.typed = "1"; }, true);
+}
+
 function spotifyHtml(s) {
   if (!s.configured) return `<div class="kv"><span>Spotify</span><b>nicht eingerichtet (SPOTIFY_CLIENT_ID in der .env)</b></div>`;
   const login = (text) => `<div class="btn-row"><a class="es-btn primary" href="/api/v1/spotify/login"><span class="ms">login</span>${text}</a></div>`;
@@ -109,9 +116,9 @@ function settingsHtml(s) {
     <div class="sgrp" style="margin-top:0">Alle Räume</div>
     <div class="fld-row">
       <label class="fld"><span>Adresse des Voice-Dienstes</span><input id="spUrl" value="${esc(s.ida_url)}" autocomplete="off"></label>
-      <label class="fld"><span>Schlüssel für alle Räume ${s.device_key_set ? "(gesetzt)" : "(fehlt)"}</span><input id="spKey" type="password" placeholder="unverändert" autocomplete="off"></label>
+      <label class="fld"><span>Schlüssel für alle Räume ${s.device_key_set ? "(gesetzt)" : "(fehlt)"}</span><input id="spKey" type="password" placeholder="unverändert" autocomplete="new-password" data-lpignore="true"></label>
       <label class="fld"><span>Access Client-ID (optional)</span><input id="spAid" value="${esc(s.access_client_id)}" autocomplete="off"></label>
-      <label class="fld"><span>Access Client-Secret ${s.access_secret_set ? "(gesetzt)" : ""}</span><input id="spAsec" type="password" placeholder="unverändert" autocomplete="off"></label>
+      <label class="fld"><span>Access Client-Secret ${s.access_secret_set ? "(gesetzt)" : ""}</span><input id="spAsec" type="password" placeholder="unverändert" autocomplete="new-password" data-lpignore="true"></label>
     </div>
     <label class="fld"><span>Anweisungen an Stella (alle Räume)</span><textarea id="spPrompt" rows="3">${esc(s.prompt)}</textarea></label>
     <div class="fld-row">
@@ -150,7 +157,7 @@ export async function render(el, id) {
     else if (a === "mute") await api.post(`${path}/mute`, { muted: !r.muted });
     else if (a === "save") {
       const v = (k) => card.querySelector(`[data-in="${k}"]`).value;
-      await api.put(path, { name: v("name"), device_name: v("device_name"), device_key: v("device_key"), prompt: v("prompt"), volume: Number(v("volume")) });
+      await api.put(path, { name: v("name"), device_name: v("device_name"), device_key: typed(card.querySelector('[data-in="device_key"]')), prompt: v("prompt"), volume: Number(v("volume")) });
       card.querySelector('[data-in="device_key"]').value = "";
       toast("Gespeichert");
     } else if (a === "del") {
@@ -192,7 +199,7 @@ export async function render(el, id) {
       $("spSave").onclick = async () => {
         try {
           await api.put("/speaker/settings", {
-            ida_url: $("spUrl").value, device_key: $("spKey").value, access_client_id: $("spAid").value, access_client_secret: $("spAsec").value,
+            ida_url: $("spUrl").value, device_key: typed($("spKey")), access_client_id: $("spAid").value, access_client_secret: typed($("spAsec")),
             prompt: $("spPrompt").value, smart_home: $("spHome").checked, tones: $("spTones").checked,
             silence_end_s: Number($("spSilence").value), max_minutes: Number($("spMax").value), speech_rms: Number($("spRms").value),
           });
