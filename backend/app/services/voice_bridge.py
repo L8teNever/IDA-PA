@@ -152,6 +152,10 @@ TIMER UND WECKER AM LAUTSPRECHER: „Timer auf 10 Minuten“, „Stell einen Tim
 (und name, falls genannt). „Weck mich um 7“ -> timer_stellen uhrzeit=07:00 (Wecker). Sie klingeln am Lautsprecher, auch ohne
 Internet; „Stopp“ oder sein Name beendet das Klingeln. „Wie lange noch?“ -> timer_liste. „Timer aus/löschen“ -> timer_loeschen.
 Danach nur kurz bestätigen („Timer läuft, 10 Minuten.“).
+LAUTSTÄRKE DES LAUTSPRECHERS: „Lauter“, „Leiser“, „Mach lauter“, „Du bist zu leise“ -> lautstaerke mit schritt (+15 / -15;
+„viel lauter“ +30). „Lautstärke auf 60“, „Volle Lautstärke“ -> lautstaerke mit wert. Das gilt für alles am Lautsprecher, auch
+deine Stimme und die Musik. Ohne genanntes anderes Gerät ist immer dieser Lautsprecher gemeint (nicht musik_steuern).
+Danach höchstens „Okay.“ sagen.
 """
 TIMER_TOOLS = [
     {"name": "timer_stellen", "description": "Stellt einen Timer oder Wecker am Lautsprecher (klingelt dort, auch ohne Internet).",
@@ -160,6 +164,10 @@ TIMER_TOOLS = [
          "sekunden": {"type": "integer", "description": "Timer: zusätzliche Sekunden"},
          "uhrzeit": {"type": "string", "description": "Wecker: HH:MM (nächstes Mal, heute oder morgen) – statt minuten"},
          "name": {"type": "string", "description": "wofür, z. B. Nudeln (optional)"}}}},
+    {"name": "lautstaerke", "description": "Lautstärke dieses Lautsprechers (Stimme und Musik) ändern: wert setzt 0–100, schritt ändert relativ.",
+     "parameters": {"type": "object", "properties": {
+         "wert": {"type": "integer", "description": "neue Lautstärke 0–100"},
+         "schritt": {"type": "integer", "description": "relativ, z. B. 15 = lauter, -15 = leiser"}}}},
     {"name": "timer_liste", "description": "Laufende Timer und Wecker am Lautsprecher mit Restzeit.",
      "parameters": {"type": "object", "properties": {}}},
     {"name": "timer_loeschen", "description": "Löscht Timer/Wecker am Lautsprecher: einen mit name, sonst alle.",
@@ -885,8 +893,34 @@ def _left(due: int, now: float) -> str:
     return f"{m} Minuten" if m < 120 else f"{m // 60} Stunden {m % 60} Minuten"
 
 
+def _speaker_volume(sess: Session, args: dict) -> dict:
+    """Lautstärke am Lautsprecher: Befehl an ihn (er merkt sie sich), Stand aus dem Ticket fürs Ergebnis."""
+    def num(k):
+        v = args.get(k)
+        try:
+            return int(float(v)) if v not in (None, "") else None
+        except (TypeError, ValueError):
+            return None
+    wert, schritt = num("wert"), num("schritt")
+    now = sess.speaker.get("volume")
+    if wert is not None:
+        new = max(0, min(100, wert))
+        cmd = {"type": "volume", "action": "set", "value": new}
+    elif schritt:
+        new = max(0, min(100, now + schritt)) if isinstance(now, int) else None
+        cmd = {"type": "volume", "action": "step", "value": max(-100, min(100, schritt))}
+    else:
+        return _out("Gib wert (0–100) oder schritt (z. B. 15 oder -15) an.", True)
+    if new is not None:
+        sess.speaker["volume"] = new
+    sess.used.append("lautstaerke ok")
+    return {"result": f"Lautstärke jetzt {new} %" if new is not None else "ok", SPEAKER_KEY: cmd}
+
+
 def speaker_timer(sess: Session, name: str, args: dict) -> dict:
     """Timer/Wecker am Lautsprecher: Befehl an ihn, Liste aus dem, was er beim Verbinden mitgeschickt hat."""
+    if name == "lautstaerke":
+        return _speaker_volume(sess, args)
     timers: list = sess.speaker.setdefault("timers", [])
     now = datetime.now(tz())
     if name == "timer_stellen":

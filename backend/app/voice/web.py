@@ -85,6 +85,8 @@ def speaker_extra(name: str, body: dict | None) -> dict:
             "oneshot": b.get("oneshot") is True,
             # so heißt er in der Spotify-App (Soloist), leer = Spotify aus
             "spotify": re.sub(r"[\x00-\x1f]", "", str(b.get("spotify") or ""))[:64].strip(),
+            # Lautstärke des Lautsprechers in Prozent (für „lauter“/„leiser“), None = unbekannt
+            "volume": int(b["volume"]) if isinstance(b.get("volume"), (int, float)) and 0 <= b["volume"] <= 100 else None,
             # laufende Timer/Wecker des Lautsprechers (für „wie lange noch?“)
             "timers": [{"label": re.sub(r"[\x00-\x1f]", "", str(t.get("label") or ""))[:40], "due": int(t.get("due") or 0),
                         "alarm": t.get("alarm") is True}

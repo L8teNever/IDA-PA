@@ -24,6 +24,8 @@ function roomHtml(r) {
       <button class="es-btn" data-act="stop"><span class="ms">stop</span>Beenden</button>
       <button class="es-btn" data-act="mute"><span class="ms">mic_off</span><span data-f="muteLabel">Stumm</span></button>
     </div>
+    <label class="fld" style="margin:0"><span><span class="ms" style="vertical-align:-5px">volume_up</span> Lautstärke <b data-f="volVal"></b> %</span>
+      <input data-vol type="range" min="0" max="100" step="5"></label>
     <div data-f="said" class="sub-intro" style="margin:0"></div>
     <details><summary class="sub-intro" style="cursor:pointer">Protokoll</summary><pre class="mono" data-f="log" style="white-space:pre-wrap;max-height:220px;overflow:auto;font-size:12px"></pre></details>
     <details><summary class="sub-intro" style="cursor:pointer">Einstellungen</summary>
@@ -31,7 +33,6 @@ function roomHtml(r) {
         <label class="fld"><span>Name</span><input data-in="name" autocomplete="off"></label>
         <label class="fld"><span>Gerätename bei IDA (VOICE_DEVICES)</span><input data-in="device_name" autocomplete="off"></label>
         <label class="fld"><span>Eigener Schlüssel (optional)</span><input data-in="device_key" type="password" placeholder="wie allgemein" autocomplete="new-password" data-lpignore="true"></label>
-        <label class="fld"><span>Lautstärke (%)</span><input data-in="volume" type="number" min="0" max="100"></label>
       </div>
       <label class="fld"><span>Anweisungen an Stella nur für diesen Raum</span><textarea data-in="prompt" rows="3"></textarea></label>
       <div class="btn-row">
@@ -43,7 +44,7 @@ function roomHtml(r) {
 }
 
 function fillRoomInputs(card, r) {
-  for (const k of ["name", "device_name", "volume", "prompt"]) card.querySelector(`[data-in="${k}"]`).value = r[k] ?? "";
+  for (const k of ["name", "device_name", "prompt"]) card.querySelector(`[data-in="${k}"]`).value = r[k] ?? "";
 }
 
 function updateRoom(card, r) {
@@ -53,6 +54,9 @@ function updateRoom(card, r) {
   const old = r.firmware && latestFw && flashPage.cmpVersion(r.firmware, latestFw) < 0;
   f("fw").innerHTML = `${esc(r.firmware || "unbekannt")}${old ? ` · <a href="/einstellungen/lautsprecher/flash">Update auf ${esc(latestFw)} per USB</a>` : ""}`;
   f("state").textContent = STATE[r.state] || r.state;
+  // Lautstärke: nicht überschreiben, solange jemand den Regler bewegt (oder gerade losgelassen hat)
+  const vol = card.querySelector("[data-vol]");
+  if (!vol.dataset.busy) { vol.value = r.volume; f("volVal").textContent = r.volume; }
   f("last").textContent = r.last_result || "Noch kein Gespräch";
   const sp = r.spotify || {};
   f("spotify").textContent = sp.error || (!sp.running ? "noch nicht verbunden"
@@ -157,7 +161,7 @@ export async function render(el, id) {
     else if (a === "mute") await api.post(`${path}/mute`, { muted: !r.muted });
     else if (a === "save") {
       const v = (k) => card.querySelector(`[data-in="${k}"]`).value;
-      await api.put(path, { name: v("name"), device_name: v("device_name"), device_key: typed(card.querySelector('[data-in="device_key"]')), prompt: v("prompt"), volume: Number(v("volume")) });
+      await api.put(path, { name: v("name"), device_name: v("device_name"), device_key: typed(card.querySelector('[data-in="device_key"]')), prompt: v("prompt") });
       card.querySelector('[data-in="device_key"]').value = "";
       toast("Gespeichert");
     } else if (a === "del") {
@@ -186,6 +190,14 @@ export async function render(el, id) {
         card.onclick = (e) => {
           const a = e.target.closest("[data-act]")?.dataset.act;
           if (a) act(card, a).catch((err) => toast(err.message));
+        };
+        // Lautstärke-Regler: wirkt sofort am Board (Stimme und Musik), gespeichert beim Loslassen
+        const vol = card.querySelector("[data-vol]");
+        vol.oninput = () => { vol.dataset.busy = "1"; card.querySelector('[data-f="volVal"]').textContent = vol.value; };
+        vol.onchange = async () => {
+          try { await api.put(`/speaker/rooms/${encodeURIComponent(card._room.id)}`, { volume: Number(vol.value) }); }
+          catch (err) { toast(`Lautstärke nicht gesetzt: ${err.message}`); }
+          setTimeout(() => { delete vol.dataset.busy; }, 1500);
         };
         cards.set(r.id, card);
       }
