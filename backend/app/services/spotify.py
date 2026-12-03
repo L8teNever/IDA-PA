@@ -1,7 +1,7 @@
 """Spotify über die offizielle Web-API: Lied suchen, auf einem Gerät abspielen, Pause/Weiter/Lautstärke.
 
-Geräte sind alles, was Spotify Connect kennt – auch die Lautsprecher (ida-speaker, librespot), die sich in der Spotify-App
-als eigenes Gerät zeigen. Anmeldung einmal im Browser (/api/v1/spotify/login); der Refresh-Token liegt in den Einstellungen.
+Geräte sind alles, was Spotify Connect kennt – auch die Lautsprecher (ida-speaker), die sich in der Spotify-App als eigenes
+Gerät zeigen. Deren Web-Player bekommt sein Token von hier (player_token, braucht die Berechtigung streaming). Anmeldung einmal im Browser (/api/v1/spotify/login); der Refresh-Token liegt in den Einstellungen.
 """
 import base64
 import secrets
@@ -18,14 +18,15 @@ from .errors import Invalid
 KEY = "spotify_auth"
 # Suche braucht seit 2026 user-read-private; eigene Playlists und Lieblingssongs: playlist-read-*, user-library-read
 SCOPES = ("user-read-private user-read-playback-state user-modify-playback-state user-read-currently-playing "
-          "playlist-read-private playlist-read-collaborative user-library-read")
+          "playlist-read-private playlist-read-collaborative user-library-read "
+          "streaming user-read-email")  # Web-Player der Lautsprecher
 API = "https://api.spotify.com/v1"
 TOKEN_URL = "https://accounts.spotify.com/api/token"
 
 KINDS = {"lieblingssongs": "collection", "lied": "track", "album": "album", "playlist": "playlist", "kuenstler": "artist", "podcast": "show"}
 
 _states: dict[str, float] = {}  # Anmeldung läuft: state -> Ablauf
-_access: dict = {}  # {"token", "until"} im Speicher
+_access: dict = {}  # {"token", "until", "scope"} im Speicher
 
 
 def configured() -> bool:
@@ -76,7 +77,12 @@ async def finish_login(code: str, state: str, base: str) -> None:
         raise Invalid("Spotify hat keinen Refresh-Token geschickt.")
     async with session_scope() as db:
         await settings_store.put(db, KEY, {"refresh_token": body["refresh_token"]})
-    _access.update(token=body.get("access_token") or "", until=time.time() + int(body.get("expires_in") or 3600) - 60)
+    _remember(body)
+
+
+def _remember(body: dict) -> None:
+    _access.update(token=body.get("access_token") or "", until=time.time() + int(body.get("expires_in") or 3600) - 60,
+                   scope=str(body.get("scope") or ""))
 
 
 async def logged_in() -> bool:
@@ -103,8 +109,16 @@ async def _token() -> str:
     if body.get("refresh_token") and body["refresh_token"] != saved["refresh_token"]:
         async with session_scope() as db:
             await settings_store.put(db, KEY, {"refresh_token": body["refresh_token"]})
-    _access.update(token=body["access_token"], until=time.time() + int(body.get("expires_in") or 3600) - 60)
+    _remember(body)
     return _access["token"]
+
+
+async def player_token() -> str:
+    """Token für den Web-Player der Lautsprecher. Anmeldungen von vor 12/2026 haben die Berechtigung dafür noch nicht."""
+    token = await _token()
+    if "streaming" not in _access.get("scope", "").split():
+        raise Invalid("Spotify in IDA einmal neu anmelden (Einstellungen → Geräte → Lautsprecher), damit die Lautsprecher abspielen dürfen.")
+    return token
 
 
 async def _api(method: str, path: str, **kw) -> dict:

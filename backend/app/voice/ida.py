@@ -35,6 +35,10 @@ class Ida:
         """Einstellungen der eigenen Kette (u. a. piper_voice, piper_speed)."""
         return await self._post("engine", {}, 10)
 
+    async def spotify(self) -> dict:
+        """{"token"} für den Web-Player eines Lautsprechers oder {"detail": warum nicht}."""
+        return await self._post("spotify", {}, 25)
+
     async def recent(self) -> list[dict]:
         """The user's last conversations for "Gespräch weiterführen"."""
         return (await self._post("recent", {}, 10)).get("calls") or []

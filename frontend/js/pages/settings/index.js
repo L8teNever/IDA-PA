@@ -27,10 +27,12 @@ const SECTIONS = [
     ["skills", "auto_fix_high", "Skills", () => `${state.boot.skills.length} aktiv`, "gelb", skills],
     ["gedaechtnis", "psychology", "Gedächtnis", () => "Was die Agents sich merken", "lila", memory],
   ]],
+  ["Geräte", [
+    ["lautsprecher", "speaker", "Lautsprecher & Spotify", () => "Musik, Räume und Boards", "blau", speakerSec],
+  ]],
   ["App", [
     ["startseite", "today", "Startseite", () => "Kalender im Tagesplan", "pink", homeSec],
     ["stella", "record_voice_over", "Stella", () => ({ pipeline: "Eigene Kette · Cloudflare, Claude, Piper", fast: "Schnell · smart-turn, Workers AI, Piper" }[state.boot.voice_engine] || `Gemini Live · ${state.boot.voice_name || "Aoede"}`), "pink", stellaSec],
-    ["lautsprecher", "speaker", "Lautsprecher", () => "Räume, Boards und Gesprächs-Einstellungen", "blau", speakerSec],
     ["kontext", "link", "Kontext-Links", () => "Chats zu Terminen und Themen", "lila", kontextSec],
     ["korrektur", "spellcheck", "Tippfehler", () => ({ t5: "Lokal (T5)", aus: "Aus" }[state.boot.korrektur] || "Claude Haiku 5.5"), "mint", korrekturSec],
     ["google", "cloud_sync", "Google", () => "Anmelden und alles erlauben (Kalender, Mail, Drive, …)", "blau", googleSec],

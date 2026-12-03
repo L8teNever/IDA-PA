@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from pydantic import BaseModel
 
 from ..config import get_settings
-from ..services import settings_store, voice_brain, voice_bridge, voice_engine
+from ..services import settings_store, spotify, voice_brain, voice_bridge, voice_engine
 from ..services.errors import Invalid, NotFound
 from .deps import DB
 
@@ -50,6 +50,17 @@ async def internal_engine(db: DB, x_voice_secret: str | None = Header(None)):
     if not _ok(x_voice_secret):
         return _denied()
     return await voice_engine.get(db)
+
+
+@router.post("/api/v1/voice/internal/spotify", include_in_schema=False)
+async def internal_spotify(x_voice_secret: str | None = Header(None)):
+    """Spotify-Token für den Web-Player der Lautsprecher (ida-speaker)."""
+    if not _ok(x_voice_secret):
+        return _denied()
+    try:
+        return {"token": await spotify.player_token()}
+    except Invalid as e:
+        return {"detail": str(e)}
 
 
 @router.post("/api/v1/voice/internal/recent", include_in_schema=False)

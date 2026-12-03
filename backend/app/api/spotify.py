@@ -3,6 +3,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
+from pydantic import BaseModel
 
 from ..config import get_settings
 from ..services import spotify
@@ -22,7 +23,29 @@ def _page(text: str) -> HTMLResponse:
 
 @router.get("/status")
 async def status():
-    return {"configured": spotify.configured(), "logged_in": await spotify.logged_in() if spotify.configured() else False}
+    """streaming: Lautsprecher dürfen abspielen; now: was läuft und alle Spotify-Geräte (None, solange nicht angemeldet)."""
+    out = {"configured": spotify.configured(), "logged_in": False, "streaming": False, "now": None, "error": ""}
+    if not out["configured"] or not await spotify.logged_in():
+        return out
+    out["logged_in"] = True
+    try:
+        out["now"] = await spotify.now_playing()
+        await spotify.player_token()
+        out["streaming"] = True
+    except Invalid as e:
+        out["error"] = str(e)
+    return out
+
+
+class ControlIn(BaseModel):
+    aktion: str
+    wert: int | None = None
+    geraet: str = ""
+
+
+@router.post("/control")
+async def control(b: ControlIn):
+    return await spotify.control(b.aktion, b.wert, b.geraet)
 
 
 @router.get("/login", include_in_schema=False)

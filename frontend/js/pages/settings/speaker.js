@@ -13,6 +13,7 @@ function roomHtml(r) {
     <div class="kv"><span>Board</span><b data-f="conn"></b></div>
     <div class="kv"><span>Zustand</span><b data-f="state"></b></div>
     <div class="kv"><span>Zuletzt</span><b data-f="last"></b></div>
+    <div class="kv"><span>Spotify</span><b data-f="spotify"></b></div>
     <div class="kv" data-f="timersRow"><span>Timer</span><b data-f="timers"></b></div>
     <div class="kv" data-f="levelsRow"><span>Pegel</span><b class="mono" data-f="levels"></b></div>
     <div class="btn-row">
@@ -48,6 +49,9 @@ function updateRoom(card, r) {
   f("conn").innerHTML = `<span class="sdot inline" style="background:${r.connected ? "var(--mint-accent, #81c995)" : "#f28b82"}"></span>${r.connected ? "verbunden" : "offline"}`;
   f("state").textContent = STATE[r.state] || r.state;
   f("last").textContent = r.last_result || "Noch kein Gespräch";
+  const sp = r.spotify || {};
+  f("spotify").textContent = sp.error || (!sp.running ? "noch nicht verbunden"
+    : sp.playing ? `${sp.track}${sp.artist ? ` – ${sp.artist}` : ""}` : `bereit als „${sp.name}“`);
   f("timersRow").hidden = !r.timers.length;
   f("timers").textContent = r.timers.map((t) => `${t.label} (${time(t.due)})`).join(", ");
   const st = r.stats || {};
@@ -57,6 +61,42 @@ function updateRoom(card, r) {
   f("said").innerHTML = r.texts.map((t) => `<div><b>${esc(t.who)}:</b> ${esc(t.text)}</div>`).join("");
   f("log").textContent = r.logs.join("\n");
   card._room = r;
+}
+
+// ---------------- Spotify: Anmeldung, was läuft, alle Geräte ----------------
+const SP_ICON = { Smartphone: "smartphone", Computer: "computer", Speaker: "speaker", TV: "tv", Tablet: "tablet" };
+
+function spotifyHtml(s) {
+  if (!s.configured) return `<div class="kv"><span>Spotify</span><b>nicht eingerichtet (SPOTIFY_CLIENT_ID in der .env)</b></div>`;
+  const login = (text) => `<div class="btn-row"><a class="es-btn primary" href="/api/v1/spotify/login"><span class="ms">login</span>${text}</a></div>`;
+  if (!s.logged_in) return `<p class="sub-intro" style="margin:0">Noch nicht angemeldet.</p>${login("Bei Spotify anmelden")}`;
+  const n = s.now || {};
+  const btn = (a, icon, label) => `<button class="es-btn" data-sp="${a}" aria-label="${label}" title="${label}"><span class="ms">${icon}</span></button>`;
+  return `${s.streaming ? "" : `<p class="sub-intro" style="margin:0">${esc(s.error)}</p>${login("Neu anmelden")}`}
+    <div class="kv"><span>${n.laeuft ? "Läuft" : "Zuletzt"}</span><b>${n.titel ? esc(`${n.titel}${n.kuenstler ? ` – ${n.kuenstler}` : ""}`) : "nichts"}</b></div>
+    ${n.titel ? `<div class="btn-row">${btn("vorheriges", "skip_previous", "Vorheriges Lied")}${n.laeuft ? btn("pause", "pause", "Pause") : btn("weiter", "play_arrow", "Weiter")}${btn("naechstes", "skip_next", "Nächstes Lied")}${btn("leiser", "volume_down", "Leiser")}${btn("lauter", "volume_up", "Lauter")}</div>` : ""}
+    <div class="sgrp">Geräte</div>
+    ${(n.geraete || []).map((d) => `<div class="kv"><span><span class="ms">${SP_ICON[d.typ] || "speaker"}</span> ${esc(d.name)}</span><b>${d.aktiv ? `aktiv${d.lautstaerke != null ? ` · ${d.lautstaerke} %` : ""}`
+      : `<button class="es-btn" data-sp="uebernehmen" data-dev="${esc(d.name)}">Hier spielen</button>`}</b></div>`).join("") || `<p class="sub-intro" style="margin:0">Gerade ist kein Spotify-Gerät an.</p>`}`;
+}
+
+async function spotifyCard(box) {
+  let last = "";
+  const load = async () => {
+    let html;
+    try { html = spotifyHtml(await api.get("/spotify/status")); } catch (err) { html = `<p class="sub-intro" style="margin:0">${esc(err.message)}</p>`; }
+    if (html !== last) box.innerHTML = last = html;
+  };
+  box.onclick = async (e) => {
+    const b = e.target.closest("[data-sp]");
+    if (!b) return;
+    b.disabled = true;
+    try { await api.post("/spotify/control", { aktion: b.dataset.sp, geraet: b.dataset.dev || "" }); } catch (err) { toast(err.message); }
+    last = "";
+    setTimeout(load, 700);   // Spotify braucht einen Moment, bis der neue Stand da ist
+  };
+  await load();
+  const timer = setInterval(() => { if (box.isConnected) load(); else clearInterval(timer); }, 10000);
 }
 
 function settingsHtml(s) {
@@ -82,10 +122,13 @@ function settingsHtml(s) {
 }
 
 export async function render(el) {
-  el.innerHTML = subHead("Lautsprecher", "/einstellungen") + `
+  el.innerHTML = subHead("Lautsprecher & Spotify", "/einstellungen") + `
+    <div class="pcard" id="spMusic"><div class="sub-intro">Lade …</div></div>
+    <div class="sgrp">Räume</div>
     <p class="sub-intro">Jedes Board ist ein Raum. Es meldet sich beim Lautsprecher-Server an und spricht über ihn mit Stella.</p>
     <div id="spRooms"><div class="sub-intro">Lade …</div></div>
     <div id="spSettings"></div>`;
+  spotifyCard($("spMusic"));
   const box = $("spRooms");
   const cards = new Map();
   let settingsDrawn = false;

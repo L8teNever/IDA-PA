@@ -183,6 +183,17 @@ def create_app(phone: Phone | None = None, connect=None) -> FastAPI:
         web.remember_extra(ticket, web.speaker_extra((x_device_name or "").strip().lower(), body))
         return {"ticket": ticket, "name": "Stella", "busy": len(live) >= 2}
 
+    @app.post("/device/spotify", include_in_schema=False)
+    async def device_spotify(x_device_name: str | None = Header(None), x_device_key: str | None = Header(None)):
+        """Lautsprecher: Spotify-Token für seinen Web-Player (Anmeldung nur in IDA)."""
+        if not web.device_ok(s.voice_secret, s.voice_devices, x_device_name, x_device_key):
+            return JSONResponse({"detail": "Nicht erlaubt"}, status_code=403)
+        try:
+            out = await phone.ida.spotify()
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"detail": "IDA ist gerade nicht erreichbar."}, status_code=502)
+        return JSONResponse(out, status_code=200 if out.get("token") else 409, headers={"cache-control": "no-store"})
+
     @app.post("/device/phrases", include_in_schema=False)
     async def device_phrases(x_device_name: str | None = Header(None), x_device_key: str | None = Header(None)):
         """Lautsprecher: welche Ansagen es gibt (für Fehler, wenn er IDA nicht erreicht) und mit welcher Stimme.

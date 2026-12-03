@@ -890,6 +890,41 @@ def test_thinking_rejected_retries_same_model_without_thinking():
         live._NO_THINKING.discard("gemini-3.8-live")
 
 
+def test_speaker_gets_spotify_token(monkeypatch):
+    """Web-Player der Lautsprecher: Token nur mit Geräteschlüssel und nur, wenn die Anmeldung „streaming“ erlaubt."""
+    from fastapi.testclient import TestClient
+    from app.config import get_settings
+    from app.services import spotify
+    from app.services.errors import Invalid
+    from app.voice import web
+    from app.voice.main import create_app
+    s = get_settings()
+    monkeypatch.setattr(s, "voice_secret", "geheim")
+    monkeypatch.setattr(s, "voice_devices", "kueche")
+
+    class Phone:
+        class ida:
+            reply = {"token": "tok"}
+
+            @classmethod
+            async def spotify(cls):
+                return cls.reply
+    c = TestClient(create_app(phone=Phone()))
+    h = {"x-device-name": "kueche", "x-device-key": web.device_key("geheim", "kueche")}
+    assert c.post("/device/spotify").status_code == 403
+    assert c.post("/device/spotify", headers=h).json() == {"token": "tok"}
+    Phone.ida.reply = {"detail": "neu anmelden"}
+    r = c.post("/device/spotify", headers=h)
+    assert r.status_code == 409 and r.json()["detail"] == "neu anmelden"
+
+    monkeypatch.setattr(spotify, "_access", {})
+    spotify._remember({"access_token": "a", "expires_in": 3600, "scope": "user-read-private"})
+    with pytest.raises(Invalid):
+        asyncio.run(spotify.player_token())
+    spotify._remember({"access_token": "b", "expires_in": 3600, "scope": "streaming user-read-private"})
+    assert asyncio.run(spotify.player_token()) == "b"
+
+
 def test_speaker_music_goes_to_this_speaker():
     """Am Lautsprecher: Pause & Co. ohne Gerät gehen als Befehl an genau ihn (ohne Spotify-Anmeldung), mit fremdem Gerät über die Web-API."""
     from app.services import spotify
