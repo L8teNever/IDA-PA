@@ -133,7 +133,7 @@ function settingsHtml(s) {
     <label class="srow"><span class="smain"><b>Smart Home ohne Nachfrage</b><small>Licht & Co. direkt schalten</small></span><input type="checkbox" id="spHome" ${s.smart_home ? "checked" : ""}></label>
     <label class="srow"><span class="smain"><b>Signaltöne</b><small>Zuhören, Ende, Fehler</small></span><input type="checkbox" id="spTones" ${s.tones ? "checked" : ""}></label>
     <div class="btn-row"><button class="es-btn primary" id="spSave"><span class="ms">save</span>Speichern</button></div>
-    <p class="sub-intro" style="margin:0">Der Sprach-Pegel entscheidet, was als Sprechen zählt. Leuchtet der Ring weiß, obwohl niemand spricht, den Wert erhöhen.</p>
+    <p class="sub-intro" style="margin:0">Der Sprach-Pegel entscheidet, was als Sprechen zählt. Leuchtet der Ring blau, obwohl niemand spricht, den Wert erhöhen.</p>
   </div>`;
 }
 
@@ -147,6 +147,16 @@ export async function render(el, id) {
     <a class="srow" href="/einstellungen/lautsprecher/flash"><span class="sic"><span class="ms">usb</span></span>
       <span class="smain"><b>Board per USB</b><small>Firmware installieren, WLAN und Raum einrichten</small></span><span class="ms schev">chevron_right</span></a>
     <div id="spRooms"><div class="sub-intro">Lade …</div></div>
+    <details class="pcard"><summary class="sub-intro" style="cursor:pointer;margin:0"><span class="ms" style="vertical-align:-5px">emergency_home</span> Was das Licht am Board bedeutet</summary>
+      ${[["aus", "wartet auf „Computer“"], ["blau", "hört dich gerade sprechen"], ["grün pulsierend", "Stella spricht"], ["rot, dauerhaft", "stumm"],
+         ["lila", "Setup-Hotspot IDA-Board-…"], ["weiße Balken", "Lautstärke"],
+         ["rot, langsam blinkend", "WLAN nicht gefunden (Name falsch, zu weit weg, Router aus)"], ["rot, schnell blinkend", "WLAN-Passwort falsch"],
+         ["orange, langsam blinkend", "WLAN verbindet gerade oder ist weg"], ["gelb, langsam blinkend", "verbindet sich mit dem Server"],
+         ["gelb, schnell blinkend", "Server oder Internet nicht erreichbar"], ["gelb, zweimal kurz", "Server lässt das Board nicht rein (Adresse oder Schlüssel falsch)"],
+         ["weiß, langsam blinkend", "Board-Speicher voll, Verbindung startet nicht"]]
+        .map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`).join("")}
+      <p class="sub-intro" style="margin:0">Blink-Fehler gibt es ab Firmware 0.3.9, vorher blinkt jeder Fehler orange.</p>
+    </details>
     <div id="spSettings"></div>`;
   spotifyCard($("spMusic"));
   const box = $("spRooms");

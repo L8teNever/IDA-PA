@@ -262,9 +262,9 @@ export async function render(el) {
     const behind = version && info.fw && cmpVersion(info.fw, version) < 0;
     let h = `<div class="kv"><span>Board</span><b>${esc(info.id)}</b></div>
       <div class="kv"><span>Firmware</span><b>${esc(info.fw)}${behind ? ` · Update auf ${esc(version)} unten` : ""}</b></div>
-      <div class="kv"><span>WLAN</span><b>${dot(info.wifi, info.complete)}${info.wifi ? `verbunden${info.ip ? ` (${esc(info.ip)})` : ""}` : "nicht verbunden"}</b></div>
-      <div class="kv"><span>Server</span><b>${dot(info.server_ok, info.complete)}${info.server_ok ? "verbunden" : "nicht verbunden"}</b></div>`;
-    if (info.wifi && !info.server_ok && info.ram) h += `<p class="sub-intro mono" style="margin:0;font-size:12px">${esc(`${info.server}: ${info.server_error || "verbindet noch …"} · RAM ${info.ram}/${info.ram_block}`)}</p>`;
+      <div class="kv"><span>WLAN</span><b>${dot(info.wifi, info.complete)}${info.wifi ? `verbunden${info.ip ? ` (${esc(info.ip)})` : ""}` : esc(info.wifi_state && info.wifi_state !== "ok" ? info.wifi_state : "nicht verbunden")}</b></div>
+      <div class="kv"><span>Server</span><b>${dot(info.server_ok, info.complete)}${info.server_ok ? "verbunden" : esc(info.server_state && info.server_state !== "ok" ? info.server_state : "nicht verbunden")}</b></div>`;
+    if (info.wifi && !info.server_ok && info.ram) h += `<p class="sub-intro mono" style="margin:0;font-size:12px">${esc(`${info.server}: ${info.server_error || "verbindet noch …"} · RAM ${info.ram}/${info.ram_block}${info.ram_min != null ? ` (min ${info.ram_min})` : ""}`)}</p>`;
     if (!info.complete) h += `<p class="sub-intro" style="margin:0">Noch nicht eingerichtet.</p>`;
     $("flCfgStatus").innerHTML = h;
   }
