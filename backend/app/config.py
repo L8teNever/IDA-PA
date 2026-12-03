@@ -100,6 +100,7 @@ class Settings(BaseSettings):
     voice_telnyx_url: str = ""  # Adresse nur für Telnyx (Webhook/Media); leer = voice_public_url
     voice_app_url: str = ""  # Adresse der eigenständigen Live-App (z. B. https://voice.example.com); leer = voice_public_url
     voice_devices: str = ""  # Lautsprecher (ida-speaker), Namen mit Komma, z. B. "wohnzimmer,kueche"; Name entfernen = Gerät gesperrt
+    speaker_url: str = ""  # Lautsprecher-Server (ida-speaker/server) intern, z. B. http://10.7.0.1:8460; leer = Einstellungen → Lautsprecher aus
     voice_agent: str = "stella"  # dieser Agent spricht (Profil, Gedächtnis, Chats)
     # Im Gespräch direkt angebotene Tools (Muster, * erlaubt); alle anderen über tool_suchen/tool_ausfuehren
     voice_core_tools: str = ("calendar_day_brief,calendar_events,calendar_free_time,calendar_search,calendar_event_create,calendar_event_move,"

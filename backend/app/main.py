@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 
 from . import db, seed
-from .api import accounts, agents, autoroute, chats, code, connectors, context_links, files, github, google, info, internal_mcp, kalender, korrektur, memory, messages, notes, push, reminders, routines, skills, smartcopy, spotify, system, trackers, voice
+from .api import accounts, agents, autoroute, chats, code, connectors, context_links, files, github, google, info, internal_mcp, kalender, korrektur, memory, messages, notes, push, reminders, routines, skills, smartcopy, speaker, spotify, system, trackers, voice
 from .config import get_settings
 from .services import jobs, scheduler
 from .services.errors import Invalid, NotFound
@@ -101,7 +101,7 @@ def create_app() -> FastAPI:
         return JSONResponse({"detail": str(e)}, status_code=404)
 
     app.include_router(trackers.tap_router)
-    for r in (system, agents, autoroute, chats, context_links, files, messages, push, routines, reminders, trackers, code, github, google, connectors, skills, memory, accounts, internal_mcp, kalender, info, korrektur, notes, smartcopy, spotify, voice):
+    for r in (system, agents, autoroute, chats, context_links, files, messages, push, routines, reminders, trackers, code, github, google, connectors, skills, memory, accounts, internal_mcp, kalender, info, korrektur, notes, smartcopy, speaker, spotify, voice):
         app.include_router(r.router)
 
     front = s.frontend_dir
