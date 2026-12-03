@@ -9,6 +9,7 @@ der Antwort wird verworfen) und Claude erfährt beim nächsten Satz, wo sie unte
 """
 import asyncio
 import collections
+import hashlib
 import logging
 import random
 import time
@@ -106,7 +107,7 @@ class PipelineSession:
         """Floskeln vorab erzeugen, damit die erste sofort da ist."""
         for text in (t for group in FILLERS.values() for t in group):
             try:
-                await filler_audio(self.s, self.voice, self.speed, text, self._tts_transport)
+                await filler_audio(self.s, FILLER_VOICE, self.speed, text, self._tts_transport)
             except Exception as e:  # noqa: BLE001 – dann eben ohne Floskel
                 log.debug("Floskel %r: %s", text, e)
                 return
@@ -118,7 +119,7 @@ class PipelineSession:
         self._filler_said = True
         text = random.choice(FILLERS[filler_kind(tool)])
         try:
-            pcm = await filler_audio(self.s, self.voice, self.speed, text, self._tts_transport)
+            pcm = await filler_audio(self.s, FILLER_VOICE, self.speed, text, self._tts_transport)
         except Exception:  # noqa: BLE001
             return
         if pcm and not self._first_audio and gen == self._gen and not self.closed:
@@ -439,6 +440,9 @@ class ClaudeBrain:
 
 # Floskeln: kommen sofort, wenn Claude ein Werkzeug startet und noch nichts gesagt hat (Feedback, während im Hintergrund geschaltet wird)
 FILLERS = {"do": ("Mach ich.", "Okay, mach ich.", "Sofort."), "wait": ("Moment.", "Einen Moment.", "Ich schau mal.")}
+# Floskeln immer in einer besseren Stimme als die Antworten (die nehmen eine schnelle, einfache Stimme). Einmal erzeugt,
+# liegen sie unter data_dir/voice/fillers und werden danach nur noch abgespielt – auch nach einem Neustart.
+FILLER_VOICE = "de_DE-kerstin-medium"
 _filler_pcm: dict[tuple[str, float, str], bytes] = {}  # (Stimme, Tempo, Text) -> PCM, einmal erzeugt
 
 
@@ -446,11 +450,35 @@ def filler_kind(tool: str) -> str:
     return "do" if tool.startswith(("homeassistant_", "musik_")) else "wait"
 
 
+def _filler_file(settings, key: tuple[str, float, str]):
+    base = getattr(settings, "data_dir", None)
+    if base is None:
+        return None
+    name = hashlib.sha256(repr(key).encode()).hexdigest()[:24]
+    return base / "voice" / "fillers" / f"{name}.pcm"
+
+
 async def filler_audio(settings, voice: str, speed: float, text: str, transport=None) -> bytes:
     key = (voice, speed, text)
-    if key not in _filler_pcm:
-        _filler_pcm[key] = await speech.synthesize(settings, text, voice, speed, transport=transport, hq=True)
-    return _filler_pcm[key]
+    if key in _filler_pcm:
+        return _filler_pcm[key]
+    path = _filler_file(settings, key)
+    try:
+        pcm = path.read_bytes() if path else b""
+    except OSError:
+        pcm = b""
+    if not pcm:
+        pcm = await speech.synthesize(settings, text, voice, speed, transport=transport, hq=True)
+    if path and not path.exists():
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_bytes(pcm)
+            tmp.replace(path)
+        except OSError as e:  # dann eben nur im Speicher
+            log.warning("Floskel %r nicht gespeichert: %s", text, e)
+    _filler_pcm[key] = pcm
+    return pcm
 
 
 def make_session(settings, info: dict, *, ida: Ida, call_id: str, instructions: str, tools: list[dict], sink, kickoff: str,

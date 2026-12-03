@@ -603,7 +603,7 @@ def test_speaker_extras_only_for_device_ticket(monkeypatch):
     assert extra["device"] == "wohnzimmer" and extra["smart_home"] is True and len(extra["prompt"]) == 4000
     assert web.take_extra(t) is None  # nur einmal
     t2 = c.post("/device/ticket", headers=h).json()["ticket"]  # ohne Body: keine Extras, aber gültig
-    assert web.take_extra(t2) == {"device": "wohnzimmer", "prompt": "", "smart_home": False, "name": "", "voice": "", "oneshot": False, "spotify": "", "timers": []}
+    assert web.take_extra(t2) == {"device": "wohnzimmer", "prompt": "", "smart_home": False, "name": "", "voice": "", "oneshot": False, "spotify": "", "timers": [], "volume": None}
     assert web.take_extra(web.make_ticket("geheim")) is None  # Tickets der App haben nie Extras
 
 
@@ -1016,6 +1016,28 @@ def test_speaker_phrases_and_fillers(monkeypatch):
     assert c.post("/device/phrase/nix", headers=h).status_code == 404
     assert c.post("/device/phrases", headers={"x-device-name": "wohnzimmer", "x-device-key": "falsch"}).status_code == 403
     assert pipeline.filler_kind("homeassistant_einschalten") == "do" and pipeline.filler_kind("web_suchen") == "wait"
+
+
+def test_filler_saved_on_disk(monkeypatch, tmp_path):
+    """Floskeln: einmal in der besseren Stimme erzeugt, danach von der Platte – auch nach einem Neustart."""
+    from app.config import get_settings
+    from app.voice import pipeline, speech
+    s = get_settings()
+    monkeypatch.setattr(s, "data_dir", tmp_path)
+    monkeypatch.setattr(pipeline, "_filler_pcm", {})
+    calls = []
+
+    async def fake_tts(settings, text, voice, speed=1.0, transport=None, hq=False):
+        calls.append((text, voice, hq))
+        return b"\x02\x00" * 8
+    monkeypatch.setattr(speech, "synthesize", fake_tts)
+    v = pipeline.FILLER_VOICE
+    assert asyncio.run(pipeline.filler_audio(s, v, 1.0, "Moment.")) == b"\x02\x00" * 8
+    assert calls == [("Moment.", v, True)]
+    assert list((tmp_path / "voice" / "fillers").glob("*.pcm"))
+    monkeypatch.setattr(pipeline, "_filler_pcm", {})  # wie nach einem Neustart
+    assert asyncio.run(pipeline.filler_audio(s, v, 1.0, "Moment.")) == b"\x02\x00" * 8
+    assert len(calls) == 1
 
 
 def test_speaker_timers():
