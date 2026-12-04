@@ -1016,6 +1016,8 @@ def test_speaker_phrases_and_fillers(monkeypatch):
     assert c.post("/device/phrase/nix", headers=h).status_code == 404
     assert c.post("/device/phrases", headers={"x-device-name": "wohnzimmer", "x-device-key": "falsch"}).status_code == 403
     assert pipeline.filler_kind("homeassistant_einschalten") == "do" and pipeline.filler_kind("web_suchen") == "wait"
+    said = [pipeline.pick_filler("wait") for _ in range(50)]
+    assert all(a != b for a, b in zip(said, said[1:])) and len(set(said)) > 3
 
 
 def test_filler_saved_on_disk(monkeypatch, tmp_path):

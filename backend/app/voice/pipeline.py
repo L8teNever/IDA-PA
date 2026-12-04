@@ -117,7 +117,7 @@ class PipelineSession:
         if self._filler_said or self._first_audio or gen != self._gen or self.closed:
             return
         self._filler_said = True
-        text = random.choice(FILLERS[filler_kind(tool)])
+        text = pick_filler(filler_kind(tool))
         try:
             pcm = await filler_audio(self.s, FILLER_VOICE, self.speed, text, self._tts_transport)
         except Exception:  # noqa: BLE001
@@ -439,7 +439,20 @@ class ClaudeBrain:
 
 
 # Floskeln: kommen sofort, wenn Claude ein Werkzeug startet und noch nichts gesagt hat (Feedback, während im Hintergrund geschaltet wird)
-FILLERS = {"do": ("Mach ich.", "Okay, mach ich.", "Sofort."), "wait": ("Moment.", "Einen Moment.", "Ich schau mal.")}
+FILLERS = {
+    "do": ("Mach ich.", "Okay, mach ich.", "Sofort.", "Klar.", "Alles klar.", "Geht klar.", "Wird gemacht.", "Okay.",
+           "Kommt sofort.", "Bin dran.", "Erledige ich.", "Na klar.", "Gerne.", "Läuft.", "Kein Ding."),
+    "wait": ("Moment.", "Einen Moment.", "Ich schau mal.", "Sekunde.", "Kurz warten.", "Ich schau kurz nach.", "Mal sehen.",
+             "Augenblick.", "Lass mich kurz schauen.", "Ich guck mal.", "Gleich.", "Einen Augenblick.", "Hm, Moment.",
+             "Ich seh mal nach.", "Bin gleich so weit."),
+}
+_last_filler: dict[str, str] = {}  # zuletzt gesagte Floskel je Art – nie zweimal hintereinander dieselbe
+
+
+def pick_filler(kind: str) -> str:
+    choices = [t for t in FILLERS[kind] if t != _last_filler.get(kind)] or list(FILLERS[kind])
+    _last_filler[kind] = text = random.choice(choices)
+    return text
 # Floskeln immer in einer besseren Stimme als die Antworten (die nehmen eine schnelle, einfache Stimme). Einmal erzeugt,
 # liegen sie unter data_dir/voice/fillers und werden danach nur noch abgespielt – auch nach einem Neustart.
 FILLER_VOICE = "de_DE-kerstin-medium"
