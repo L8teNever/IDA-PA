@@ -28,6 +28,8 @@ RUN pip install -r requirements.txt
 
 COPY health/app /app/health/app
 COPY health/entrypoint.sh /usr/local/bin/health-entrypoint
+# Falls auf Windows mit CRLF ausgecheckt: Zeilenenden reparieren, sonst startet der Container nicht
+RUN sed -i 's/\r$//' /usr/local/bin/health-entrypoint && chmod +x /usr/local/bin/health-entrypoint
 COPY frontend/health/ /app/frontend/health/
 COPY frontend/css/tokens.css frontend/css/components.css /app/frontend/css/
 COPY frontend/fonts/ /app/frontend/fonts/

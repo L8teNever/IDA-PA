@@ -1,0 +1,5 @@
+# Shell-Skripte und Dockerfiles laufen im Linux-Container: immer LF, auch beim Checkout unter Windows
+# (sonst bricht z. B. health/entrypoint.sh mit "\r: not found" ab, wenn das Image auf Windows gebaut wird).
+*.sh        text eol=lf
+Dockerfile  text eol=lf
+*.Dockerfile text eol=lf
