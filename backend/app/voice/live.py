@@ -22,6 +22,14 @@ _TYPES = {"object": "OBJECT", "string": "STRING", "integer": "INTEGER", "number"
 _NAME = re.compile(r"[^A-Za-z0-9_]+")
 FAREWELL = re.compile(r"(tsch+ü+ss|tschuss|auf wiederh[öo]ren|auf wiedersehen|\bbye\b|ciao|bis (?:bald|später|dann|zum nächsten mal)|"
                       r"mach(?:'s| es) gut|pass auf dich auf|wir hören voneinander|ich bin dann mal weg)", re.IGNORECASE)
+# Endet Stellas Antwort mit einer Frage, wartet sie auf eine Antwort: im Befehls-Modus (oneshot) bleibt die Leitung dann offen.
+ASKS_BACK = re.compile(r"\?[\s\"'“”„»«)\]]*$")
+
+
+def asks_back(said: str) -> bool:
+    return bool(ASKS_BACK.search((said or "").strip()))
+
+
 # Stella kündigt etwas an oder behauptet, es sei erledigt („ich gebe das an Ida weiter“, „ich speichere das“) – Gemini
 # sagt das oft, ohne ein Tool aufzurufen. Dann passiert nichts. Ohne Tool-Aufruf in diesem Zug wird sie darauf hingewiesen.
 PROMISE = re.compile(
@@ -342,7 +350,7 @@ class LiveSession:
             said_turn, self._turn_said = self._turn_said, ""
             if said_turn:
                 self._answered_user = self._user_seq
-            if (self.oneshot and said_turn and self._user_seq and not self._tools_open
+            if (self.oneshot and said_turn and self._user_seq and not self._tools_open and not asks_back(said_turn)
                     and not (self._ida_waiting and not self._ida_waiting.done())):
                 self._hang_up("Befehl erledigt.")
             if said_turn and self.has_tools and self._tool_seq == self._turn_tools and self.nudges < MAX_NUDGES and unkept_promise(said_turn):

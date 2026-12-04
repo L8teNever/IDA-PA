@@ -294,7 +294,7 @@ class PipelineSession:
             await self._speak("Ich komme gerade nicht an mein Gehirn. Versuch es gleich nochmal.", gen)
         if hangup:
             self._hang_up(hangup)
-        elif self.oneshot and who == "user" and said.strip() and gen == self._gen and not (self._ida_waiting and not self._ida_waiting.done()):
+        elif self.oneshot and who == "user" and said.strip() and gen == self._gen and not live.asks_back(said) and not (self._ida_waiting and not self._ida_waiting.done()):
             self._hang_up("Befehl erledigt.")
         elif self.farewell_hangup and gen == self._gen and live.FAREWELL.search(said):
             self._spawn(self._farewell(time.monotonic()))

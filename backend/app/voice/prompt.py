@@ -115,7 +115,10 @@ def instructions(context: str, *, owner: bool, kind: str, brief: str = "", read_
                                 "(kein Telefon, kein Bildschirm), z. B. „Licht an“ oder „wie warm ist es?“. Keine Begrüßung, keine Rückfrage, "
                                 "wenn es sich irgendwie vermeiden lässt. Erledige es sofort mit dem passenden Tool, antworte in höchstens einem "
                                 "kurzen Satz („Licht ist an.“) und ruf direkt danach auflegen auf – ohne Abschied. Hörst du gar keinen Befehl, "
-                                "leg wortlos auf.",
+                                "leg wortlos auf. Standard ist auflegen. Nur wenn du es ausdrücklich so entscheidest, bleibt die Leitung offen: Brauchst du wirklich eine Antwort (eine "
+                                "nötige Rückfrage, eine Auswahl, „Soll ich …?“) oder erwartet er erkennbar eine Folgefrage, stell die Frage als "
+                                "letzten Satz mit Fragezeichen und ruf NICHT auflegen auf. Dann hört das Mikrofon weiter zu, und nach seiner "
+                                "Antwort entscheidest du wieder genauso. Stell nie eine Frage nur aus Höflichkeit („Kann ich noch etwas tun?“).",
              "in": "Der Nutzer ruft dich an.", "out": "Du rufst an."}.get(kind, "")
     parts = [context.strip(), VOICE_RULES, JARVIS if owner else "", ADHD if owner else "", OWNER if owner else STRANGER, where]
     if brief:

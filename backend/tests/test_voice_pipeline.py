@@ -267,6 +267,29 @@ def test_pipeline_oneshot_hangs_up_after_the_answer():
     asyncio.run(go())
 
 
+def test_pipeline_oneshot_stays_open_when_stella_asks():
+    """Endet die Antwort mit einer Frage, legt der Befehls-Modus nicht auf."""
+    async def go():
+        ida = FakeIda({"Licht": [{"t": "text", "text": "Welches Licht meinst du?"}, {"t": "done", "ok": True}]})
+        sink = Sink()
+        s = _session(ida, sink, ["Mach das Licht aus."], oneshot=True)
+        await s.open()
+        await s.activity_start()
+        await s.send_audio(b"\x00\x01" * 8000)
+        await s.activity_end()
+        await _until(lambda: sink.texts)
+        await asyncio.sleep(0.3)
+        assert not sink.hung
+        await s.close()
+    asyncio.run(go())
+
+
+def test_asks_back():
+    from app.voice.live import asks_back
+    assert asks_back("Welches Licht meinst du?") and asks_back("Soll ich das machen? ") and asks_back("Wirklich „aus“?\"")
+    assert not asks_back("Licht ist aus.") and not asks_back("") and not asks_back("Wie bitte? Ich mache es.")
+
+
 def test_pipeline_barge_in_stops_stella():
     async def go():
         gate = asyncio.Event()
