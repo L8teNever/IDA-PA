@@ -157,9 +157,10 @@ TIMER UND WECKER AM LAUTSPRECHER: „Timer auf 10 Minuten“, „Stell einen Tim
 Internet; „Stopp“ oder sein Name beendet das Klingeln. „Wie lange noch?“ -> timer_liste. „Timer aus/löschen“ -> timer_loeschen.
 Danach nur kurz bestätigen („Timer läuft, 10 Minuten.“).
 LAUTSTÄRKE DES LAUTSPRECHERS: „Lauter“, „Leiser“, „Mach lauter“, „Du bist zu leise“ -> lautstaerke mit schritt (+15 / -15;
-„viel lauter“ +30). „Lautstärke auf 60“, „Volle Lautstärke“ -> lautstaerke mit wert. Das gilt für alles am Lautsprecher, auch
-deine Stimme und die Musik. Ohne genanntes anderes Gerät ist immer dieser Lautsprecher gemeint (nicht musik_steuern).
-Danach höchstens „Okay.“ sagen.
+„viel lauter“ +30). „Lautstärke auf 60“, „Volle Lautstärke“ -> lautstaerke mit wert. Ohne genanntes anderes Gerät ist immer dieser
+Lautsprecher gemeint (nicht musik_steuern). Läuft hier gerade Spotify, ändert lautstaerke von selbst nur die Musik; läuft nichts,
+den ganzen Lautsprecher. Nur wenn er ausdrücklich alles oder deine Stimme meint („Gesamtlautstärke“, „du bist zu leise“), ziel=gesamt.
+Danach nichts sagen.
 """
 TIMER_TOOLS = [
     {"name": "timer_stellen", "description": "Stellt einen Timer oder Wecker am Lautsprecher (klingelt dort, auch ohne Internet).",
@@ -168,10 +169,13 @@ TIMER_TOOLS = [
          "sekunden": {"type": "integer", "description": "Timer: zusätzliche Sekunden"},
          "uhrzeit": {"type": "string", "description": "Wecker: HH:MM (nächstes Mal, heute oder morgen) – statt minuten"},
          "name": {"type": "string", "description": "wofür, z. B. Nudeln (optional)"}}}},
-    {"name": "lautstaerke", "description": "Lautstärke dieses Lautsprechers (Stimme und Musik) ändern: wert setzt 0–100, schritt ändert relativ.",
+    {"name": "lautstaerke", "description": "Lautstärke an diesem Lautsprecher ändern: wert setzt 0–100, schritt ändert relativ. Läuft hier "
+                                    "Spotify, nur die Musik, sonst alles (Stimme und Musik).",
      "parameters": {"type": "object", "properties": {
          "wert": {"type": "integer", "description": "neue Lautstärke 0–100"},
-         "schritt": {"type": "integer", "description": "relativ, z. B. 15 = lauter, -15 = leiser"}}}},
+         "schritt": {"type": "integer", "description": "relativ, z. B. 15 = lauter, -15 = leiser"},
+         "ziel": {"type": "string", "enum": ["auto", "musik", "gesamt"],
+                  "description": "auto (Standard): Musik, wenn Spotify hier spielt, sonst gesamt. gesamt nur, wenn er ausdrücklich alles/deine Stimme meint."}}}},
     {"name": "timer_liste", "description": "Laufende Timer und Wecker am Lautsprecher mit Restzeit.",
      "parameters": {"type": "object", "properties": {}}},
     {"name": "timer_loeschen", "description": "Löscht Timer/Wecker am Lautsprecher: einen mit name, sonst alle.",
@@ -190,6 +194,8 @@ LIGHT_SERVICE = "homeassistant_dienst_aufrufen"
 # Am Lautsprecher spricht Stella dazu nicht (voice_brain.Hush): das Ergebnis sieht oder hört er selbst
 SILENT_TOOLS = SPEAKER_FREE | {LIGHT_TOOL["name"], "musik_spielen", "musik_steuern", "lautstaerke", "timer_stellen"}
 _FAILED = re.compile(r"nicht|kein|fehler|error|unavailable|BESTAETIGUNG", re.I)
+# Nur nachschauen (Zustand, Liste): weder Grund zu reden noch zu schweigen – „Licht aus“ liest oft erst, welche Lampe gemeint ist
+_LOOKUP = re.compile(r"(_lesen|_liste|_status|zustaende_liste)$")
 
 
 def deed(name: str, out: dict) -> str:
@@ -198,7 +204,9 @@ def deed(name: str, out: dict) -> str:
         return "reden"
     if name == "ida_fragen":
         return "ida"
-    return "still" if name in SILENT_TOOLS and not _FAILED.search(str(out.get("result") or "")) else "reden"
+    if name in SILENT_TOOLS:
+        return "reden" if _FAILED.search(str(out.get("result") or "")) else "still"
+    return "lesen" if name.startswith("homeassistant_") and _LOOKUP.search(name) else "reden"
 TASKS_PERSONA = """Du bist Stella im Aufgaben-Modus der App „IDA Tasks“. Hier hast du genau eine Aufgabe: Simon erzählt dir, was er zu tun hat,
 und du machst daraus saubere Aufgaben in seiner Liste – anlegen, planen, priorisieren, abhaken. Und du beantwortest Fragen dazu
 („was steht heute an?“, „was hab ich diese Woche?“).
@@ -971,6 +979,18 @@ def _speaker_volume(sess: Session, args: dict) -> dict:
         except (TypeError, ValueError):
             return None
     wert, schritt = num("wert"), num("schritt")
+    ziel = str(args.get("ziel") or "auto").strip().lower()
+    if ziel == "musik" or (ziel != "gesamt" and sess.speaker.get("music_playing") is True):
+        # Spotify spielt hier: erst einmal nur die Musik (Spotify-Lautstärke), die Stimme bleibt, wie sie ist
+        if wert is not None:
+            cmd = {"action": "volume", "value": max(0, min(100, wert))}
+        elif schritt:
+            cmd = {"action": "louder" if schritt > 0 else "quieter", "value": min(100, abs(schritt))}
+        else:
+            return _out("Gib wert (0–100) oder schritt (z. B. 15 oder -15) an.", True)
+        sess.used.append("lautstaerke ok")
+        return {"result": "Musik " + (f"auf {cmd['value']} %" if wert is not None else cmd["action"].replace("louder", "lauter").replace("quieter", "leiser")),
+                SPEAKER_KEY: cmd}
     now = sess.speaker.get("volume")
     if wert is not None:
         new = max(0, min(100, wert))

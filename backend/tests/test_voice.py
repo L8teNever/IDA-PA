@@ -1058,3 +1058,22 @@ def test_speaker_timers():
     assert vb.speaker_timer(sess, "timer_loeschen", {"name": "nudeln"})[vb.SPEAKER_KEY] == {"type": "timer", "action": "cancel", "label": "Nudeln"}
     assert "error" in vb.speaker_timer(sess, "timer_stellen", {})
     assert "timer_stellen" in {t["name"] for t in vb.TIMER_TOOLS} and "timer_stellen" in vb._speaker_block({"device": "x"})
+
+
+def test_speaker_volume_prefers_spotify_while_it_plays():
+    from app.services import voice_bridge as vb
+
+    def vol(args, playing):
+        sess = vb.Session(call_id="wv", agent_id="stella", owner=True, direction="web", number="", purpose="",
+                          speaker={"device": "kueche", "volume": 50, "music_playing": playing})
+        return vb.speaker_timer(sess, "lautstaerke", args)[vb.SPEAKER_KEY]
+    # Spotify spielt: nur die Musik
+    assert vol({"schritt": 15}, True) == {"action": "louder", "value": 15}
+    assert vol({"schritt": -15}, True) == {"action": "quieter", "value": 15}
+    assert vol({"wert": 30}, True) == {"action": "volume", "value": 30}
+    # nichts läuft (oder alter Lautsprecher ohne Angabe): der ganze Lautsprecher
+    assert vol({"schritt": 15}, False) == {"type": "volume", "action": "step", "value": 15}
+    assert vol({"schritt": 15}, None)["type"] == "volume"
+    # ausdrücklich alles / ausdrücklich Musik
+    assert vol({"schritt": -15, "ziel": "gesamt"}, True)["type"] == "volume"
+    assert vol({"wert": 40, "ziel": "musik"}, False) == {"action": "volume", "value": 40}

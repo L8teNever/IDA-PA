@@ -473,8 +473,15 @@ def test_speaker_is_silent_after_switching():
     assert say("Wann ist Schule?", "Einen Moment.", ida, "Ida ist dran.") == ""
     assert say("Wie warm ist es?", "Moment.", read, "21 Grad.", off, "21 Grad.") == "21 Grad."
     assert say("Hauptstadt von Australien?", "Canberra.", off, "Canberra.") == "Canberra."
+    # auflegen VOR dem Satz: der ganze Satz kommt durch, nicht nur das erste Stück („Er“)
+    assert say("Termine morgen.", ("calendar_events", "reden"), off, "Das ", "ist nur Sport.") == "Das ist nur Sport."
+    # erst nachschauen, welche Lampe, dann schalten: still
+    look = ("homeassistant_zustaende_liste", "lesen")
+    assert say("Mach mein Licht aus.", look, ("homeassistant_ausschalten", "still"), off, "Er", "ledigt.") == ""
+    assert say("Wie warm ist es?", ("homeassistant_zustand_lesen", "lesen"), "21 Grad.") == "21 Grad."
     assert say("Hallo", "Hi.") == "Hi." and say("Erzähl was.", "x" * 130, "y") == "x" * 130 + "y"
     assert vb.deed("homeassistant_einschalten", {"result": "[]"}) == "still" and vb.deed("homeassistant_einschalten", {"error": "x"}) == "reden"
+    assert vb.deed("homeassistant_zustand_lesen", {"result": "on"}) == "lesen" and vb.deed("calendar_events", {}) == "reden"
     assert vb.deed("musik_spielen", {"result": "Nichts gefunden"}) == "reden" and vb.deed("ida_fragen", {"result": "…nicht…"}) == "ida"
 
 

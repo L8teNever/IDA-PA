@@ -117,11 +117,12 @@ class Hush:
         self.waiting = True  # noch kein Tool in diesem Zug: „Das Licht geht gleich an.“ käme sonst vor dem Schalten durch
         self.pre = self.held = ""
         self.said = False
+        self.said_before_hangup: bool | None = None  # beim ersten Blick auf auflegen festgehalten
         if sess is not None:
             sess.deeds.clear()
 
     def _quiet(self) -> bool:
-        d = set(self.sess.deeds)
+        d = set(self.sess.deeds) - {"lesen"}  # nur nachgeschaut (welche Lampe?): zählt weder fürs Reden noch fürs Schweigen
         return bool(d) and "reden" not in d and ("ida" in d or not self.asked)
 
     def _speak(self, piece: str) -> str:
@@ -135,7 +136,11 @@ class Hush:
         if self.waiting:
             self.pre += piece
             return self._release() if len(self.pre) > self.HOLD else ""
-        if self._quiet() or (self.sess.hangup and self.said):  # nach auflegen wiederholen die Modelle gern ihren Satz
+        if self.sess.hangup and self.said_before_hangup is None:
+            self.said_before_hangup = self.said
+        # Nach auflegen wiederholen die Modelle gern ihren Satz – aber nur, wenn er vorher schon gesagt war. Ruft Claude auflegen
+        # vor seinem Satz auf, kam sonst nur das erste Stück durch („Er“ statt „Erledigt.“, klingt wie Ausatmen).
+        if self._quiet() or self.said_before_hangup:
             self.held += piece
             return ""
         return self._speak(piece)
