@@ -1,3 +1,4 @@
 fastapi>=0.115,<1
 uvicorn[standard]>=0.30,<1
 pydantic-settings>=2.5,<3
+opentelemetry-api>=1.44,<1.46  # 1.46 passt nicht zu FastAPI (get_logger), Tests/Image bauen sonst nicht

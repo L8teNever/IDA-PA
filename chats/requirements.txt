@@ -7,3 +7,4 @@ pywebpush>=2.0,<3
 pyspellchecker>=0.8,<1
 asyncssh>=2.14,<3
 websockets>=13,<18
+opentelemetry-api>=1.44,<1.46  # 1.46 passt nicht zu FastAPI (get_logger), Tests/Image bauen sonst nicht

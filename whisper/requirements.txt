@@ -4,3 +4,4 @@ pydantic-settings>=2.5,<3
 faster-whisper>=1.1,<2
 # PyAV: ab Version 17 gibt es die Option nicht mehr, mit der faster-whisper Audiodateien öffnet ("metadata_errors") – darum begrenzt
 av>=15,<17
+opentelemetry-api>=1.44,<1.46  # 1.46 passt nicht zu FastAPI (get_logger), Tests/Image bauen sonst nicht
