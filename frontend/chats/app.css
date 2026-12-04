@@ -1790,6 +1790,10 @@ body.light .ig-btn.danger { color: #b91c1c; background: color-mix(in srgb, #ef44
 .sv-top { position: absolute; top: calc(env(safe-area-inset-top) + 16px); left: 0; right: 0; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 14px; z-index: 3;
   text-shadow: 0 1px 3px rgba(0,0,0,.6); }
 .sv-top .icon-btn { color: #fff; }
+@media (max-width: 480px) {   /* fünf Knöpfe: schmaler, „Enge Freunde“ nur als Stern, damit der Name Platz hat */
+  .sv-top { gap: 2px; } .sv-top .icon-btn { width: 40px; }
+  .sv-top .sv-cf { font-size: 0; padding: 2px 7px; } .sv-top .sv-cf::before { content: "★"; font-size: 12px; }
+}
 .sv-who { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.2; }
 .sv-who b, .sv-who small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sv-who small { opacity: .8; font-size: 12px; }

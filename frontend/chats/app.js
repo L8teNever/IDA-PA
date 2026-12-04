@@ -3459,13 +3459,17 @@ function drawIgList() {
   L.innerHTML = `<div class="igtlist">${xs.length ? xs.map(row).join("") : `<div class="empty"><span class="ms">auto_stories</span>${IG_TRAY.loaded ? !IG_TRAY.at ? "Die Liste füllt sich beim nächsten Abruf (ein paar Minuten)." : "Gerade hat niemand eine Story." : "Lädt …"}</div>`}</div>`;
   pvReapply();
 }
+let svTap = 0;   // zuletzt angetippte Story (Instagram und WhatsApp): nur die öffnet sich, auch wenn mehrere gleichzeitig laden
 async function igtView(upk, el) {
   const it = (IG_TRAY.items || []).find((x) => x.user_pk === upk); if (!it || el?.classList.contains("load")) return;
+  const tap = ++svTap;
+  for (const x of document.querySelectorAll("[data-igt].load")) x.classList.remove("load");
   el?.classList.add("load");
   let d;
   try { d = await api(`/igstories/user/${encodeURIComponent(upk)}?username=${encodeURIComponent(it.username)}&latest=${it.latest || 0}`); }
-  catch (e) { return toast(`Storys: ${e.message}`); }
-  finally { el?.classList.remove("load"); }
+  catch (e) { if (tap === svTap) toast(`Storys: ${e.message}`); return; }
+  finally { if (tap === svTap) el?.classList.remove("load"); }
+  if (tap !== svTap) return;
   const items = (d.items || []).map((m) => ({ ...m, chat: d.chat || "", story: { ...m.story, tray: true } }));
   igTrayLoad();
   if (!items.length) return toast("Gerade keine Story online");
@@ -3753,7 +3757,9 @@ document.addEventListener("change", (e) => {
   if (st.a && st.b) waOnlLoad(c);
 });
 async function waView(id, start = null) {
-  let d; try { d = await waLoad(id); } catch (e) { return toast(`Status: ${e.message}`); }
+  const tap = ++svTap;
+  let d; try { d = await waLoad(id); } catch (e) { if (tap === svTap) toast(`Status: ${e.message}`); return; }
+  if (tap !== svTap) return;
   if (!d.items?.length) { toast("Gerade kein Status"); loadChats({ quiet: true }); return; }
   const c = chatOf(id);
   storyView(id, d.items.map((x) => ({ at: new Date(x.at * 1000).toISOString(), chat: id,
@@ -4015,13 +4021,14 @@ async function storyView(id, given, start = null) {
     <div class="sv-top"><span class="sv-who"><b></b><small></small></span><span class="sv-cf" hidden>Enge Freunde</span>
       <button class="icon-btn" data-sv="save" aria-label="In den Chat speichern" title="In den Chat speichern" hidden><span class="ms">bookmark_add</span></button>
       <button class="icon-btn" data-sv="tags" aria-label="Markierte Personen" title="Markierte Personen"><span class="ms">info</span></button>
+      <button class="icon-btn" data-sv="stop"><span class="ms"></span></button>
       <button class="icon-btn" data-sv="mute" aria-label="Ton"><span class="ms">volume_up</span></button><button class="icon-btn" data-sv="close" aria-label="Schließen"><span class="ms">close</span></button></div>
     <div class="sv-media"></div><p class="sv-cap" hidden></p>
     <button class="sv-tap l" data-sv="prev" aria-label="Zurück"></button><button class="sv-tap r" data-sv="next" aria-label="Weiter"></button>
     <form class="sv-reply"><input maxlength="2000" enterkeyhint="send" autocomplete="off" placeholder="Antworten …"><button type="button" class="sv-like" data-sv="like" aria-label="Gefällt mir" title="Gefällt mir"><span class="ms">favorite</span></button><button type="submit" aria-label="Senden"><span class="ms">send</span></button></form><div class="sv-tags" hidden></div></div>
     <button class="sv-nav r" data-sv="next" aria-label="Nächste Story"><span class="ms">chevron_right</span></button>`;
   const bars = [...d.querySelectorAll(".sv-bars b")], media = d.querySelector(".sv-media"), inp = d.querySelector(".sv-reply input"), tagBox = d.querySelector(".sv-tags");
-  let t0 = 0, done = 0, paused = false, raf = 0, vid = null, muted = false;
+  let t0 = 0, done = 0, paused = false, stop = false, raf = 0, vid = null, muted = false;   // stop = mit dem Pause-Knopf angehalten
   const setBars = (p) => bars.forEach((b, n) => { b.style.width = `${n < i ? 100 : n > i ? 0 : Math.min(100, p * 100)}%`; });
   const tickFn = () => {
     if (!d.isConnected) return;
@@ -4050,10 +4057,11 @@ async function storyView(id, given, start = null) {
       media.innerHTML = `<video playsinline autoplay preload="auto" ${f.poster ? `poster="${got({ src: f.poster, mime: "image/jpeg" })}"` : ""} src="${got(f)}"></video>`;
       vid = media.querySelector("video"); vid.muted = muted;
       vid.onended = () => next();
-      vid.play().catch(() => { vid.muted = muted = true; syncMute(); vid.play().catch(() => {}); });
+      const v = vid;
+      v.play().catch(() => { if (paused || vid !== v) return; v.muted = muted = true; syncMute(); v.play().catch(() => {}); });   // pausiert, bevor es lief: kein Autoplay-Problem
     } else if (f.kind === "text") media.innerHTML = `<div class="sv-text">${esc(f.text || "")}</div>`;
     else media.innerHTML = `<img alt="" src="${got(f)}">`;
-    t0 = performance.now(); done = 0; paused = false;
+    t0 = performance.now(); done = 0; paused = stop = false; syncStop();
     d.querySelector(".sv-reply").hidden = st.state !== "live";
     syncSave();
     const lk = d.querySelector(".sv-like"); lk.hidden = !!st.wa; lk.dataset.pk = st.pk; lk.classList.toggle("on", !!st.liked); lk.setAttribute("aria-pressed", !!st.liked);
@@ -4067,11 +4075,17 @@ async function storyView(id, given, start = null) {
   };
   const syncMute = () => { d.querySelector("[data-sv=mute] .ms").textContent = muted ? "volume_off" : "volume_up"; };
   const pause = (on) => {
-    if (on === paused || (!on && !tagBox.hidden)) return;   // solange die Markierten offen sind, steht die Story
+    if (on === paused || (!on && (stop || !tagBox.hidden))) return;   // Pause-Knopf an oder Markierte offen: die Story steht
     paused = on;
     if (on) done += performance.now() - t0; else t0 = performance.now();
     if (vid) on ? vid.pause() : vid.play().catch(() => {});
   };
+  const syncStop = () => {
+    const b = d.querySelector("[data-sv=stop]");
+    b.querySelector(".ms").textContent = stop ? "play_arrow" : "pause";
+    b.title = stop ? "Weiter" : "Pause"; b.setAttribute("aria-label", b.title);
+  };
+  const stopSet = (on) => { stop = on; syncStop(); pause(on); };   // bleibt stehen, bis man wieder drückt oder selbst weitertippt
   const tagsOpen = (on) => {   // i oben rechts: alle Markierten, auch die im Bild unsichtbaren (tags fehlt = vor dieser Funktion geholt)
     if (on) { const l = items[i].story.tags; inp.blur(); tagBox.innerHTML = `<b>Markiert${l?.length ? ` (${l.length})` : ""}</b>${l?.length ? l.map(tagRow).join("") : `<p>${l ? "Niemand markiert" : "Bei dieser Story noch nicht bekannt"}</p>`}`; }
     tagBox.hidden = !on; pause(on);
@@ -4088,7 +4102,7 @@ async function storyView(id, given, start = null) {
     if (given) {
       const all = items.every((m) => m.story.seen); for (const x of [chatOf(id), cur()]) if (x?.id === id && x.wa) x.wa.seen = all;
       const wi = WA_INFO.get(id); if (wi?.items) { const seen = new Set(items.filter((m) => m.story.seen).map((m) => m.story.wa)); for (const x of wi.items) if (seen.has(x.id)) x.seen = true; }
-      drawList(); if (hr?.classList.contains("waring")) hr.classList.toggle("seen", all);
+      drawList();
       if ($("#info") && cur()?.id === id) redrawInfo();
     }
   };
@@ -4106,6 +4120,7 @@ async function storyView(id, given, start = null) {
     if (a === "close") close();
     else if (a === "next") next();
     else if (a === "prev") prev();
+    else if (a === "stop") stopSet(!stop);
     else if (a === "mute") { muted = !muted; if (vid) vid.muted = muted; syncMute(); }
     else if (a === "like") storyLike(items[i], id);
     else if (a === "save") { const m = items[i]; storySave(m).then(() => { if (items[i] === m) syncSave(); }); }
@@ -4130,7 +4145,7 @@ async function storyView(id, given, start = null) {
     if (!d.isConnected) return removeEventListener("keydown", k);
     if (document.activeElement === inp) return;
     if (e.key === "Escape" && !tagBox.hidden) return tagsOpen(false);
-    if (e.key === "Escape") close(); else if (e.key === "ArrowRight") next(); else if (e.key === "ArrowLeft") prev(); else if (e.key === " ") { e.preventDefault(); pause(!paused); }
+    if (e.key === "Escape") close(); else if (e.key === "ArrowRight") next(); else if (e.key === "ArrowLeft") prev(); else if (e.key === " ") { e.preventDefault(); stopSet(!stop); }
   });
   document.body.append(d);
   ovOpen("story", () => close(true));
