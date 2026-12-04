@@ -1,8 +1,11 @@
 """Volltextsuche (SQLite FTS5), Link-Autocomplete, Wissensgraph & System-Prompt-Gedächtniskontext für IDA."""
+import logging
 import math
 import re
+import time
 
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..auth import Caller
@@ -11,29 +14,94 @@ from ..models import SPACES, Attachment, Page, PageLink, PageTag
 from . import permissions as perm
 from .vault import parse_markdown, read_vault_file
 
+log = logging.getLogger("wiki.search")
 _WORD = re.compile(r"[\wÄÖÜäöüß]{1,64}", re.UNICODE)
 
 
-def _fts_query(raw: str) -> str:
-    """Baut einen sicheren FTS5-MATCH-Ausdruck: Wortanfänge reichen (`miet*`), `-wort` schließt aus."""
-    parts = []
-    pos = []
-    neg = []
+# Schutz vor teuren Suchen: Jeder Präfix-Term (`"wort"*`) muss in FTS5 alle passenden Tokens mergen.
+# Ein ganzer Gesprächsverlauf als Suchtext (2000 Terme) hat die DB minutenlang auf 100 % CPU gehalten.
+MAX_TERMS = 16
+MAX_TERMS_ANY = 12
+SEARCH_TIMEOUT_S = 2.0
+_PROGRESS_STEPS = 10_000  # SQLite-VM-Schritte zwischen zwei Zeitprüfungen
+# Füllwörter, die im Gedächtniskontext (ODER-Suche) nur Rauschen und teure Präfix-Treffer bringen
+_STOP = frozenset("""
+aber alle als also auch auf aus bei bin bis bitte das dass dem den der des dich die dir doch du ein eine einem einen einer
+für hab habe hast hat ich ihr ist jetzt kann kannst mal man mein meine mich mir mit nach nicht noch nur oder schon sein
+sich sie sind und uns von war was weil wenn wie wir wird zu zum zur über the and for you
+""".split())
+
+
+def _fts_query(raw: str, *, any_terms: bool = False) -> str:
+    """Baut einen sicheren FTS5-MATCH-Ausdruck: Wortanfänge reichen (`miet*`), `-wort` schließt aus.
+
+    any_terms=True (Gedächtniskontext): ODER-Suche über die ersten längeren Wörter – ein Prompt
+    ist keine Suchanfrage, da findet ein UND über alle Wörter nie etwas.
+    """
+    pos: list[str] = []
+    neg: list[str] = []
+    seen: set[str] = set()
+    min_len = 3 if any_terms else 1
+    cap = MAX_TERMS_ANY if any_terms else MAX_TERMS
     for token in (raw or "").strip().split():
         if token.startswith("-") and len(token) > 1:
+            if any_terms:
+                continue
             words = _WORD.findall(token[1:])
-            if words:
+            if words and len(neg) < 4:
                 neg.append(f'"{words[0]}"*')
-        else:
-            for w in _WORD.findall(token):
-                pos.append(f'"{w}"*')
+            continue
+        for w in _WORD.findall(token):
+            key = w.lower()
+            if len(w) < min_len or key in seen or (any_terms and key in _STOP):
+                continue
+            seen.add(key)
+            pos.append(f'"{w}"*')
+        if len(pos) >= cap:
+            break
+    pos = pos[:cap]
     if not pos:
         return ""
-    expr = " AND ".join(pos)
+    expr = (" OR " if any_terms else " AND ").join(pos)
     if neg:
         expr = expr + " NOT " + " NOT ".join(neg)
-    parts.append(expr)
-    return parts[0]
+    return expr
+
+
+async def _fts_rows(db: AsyncSession, fts_expr: str, lim: int, spaces: list[str], *, with_snippet: bool = True) -> list:
+    """FTS5-Abfrage mit hartem Zeitlimit (sqlite progress handler); bei Überschreitung: keine Treffer."""
+    conn = await db.connection()
+    raw = (await conn.get_raw_connection()).driver_connection  # aiosqlite.Connection
+    deadline = time.monotonic() + SEARCH_TIMEOUT_S
+
+    def _abort() -> int:
+        return 1 if time.monotonic() > deadline else 0
+
+    await raw.set_progress_handler(_abort, _PROGRESS_STEPS)
+    try:
+        # Space-Filter schon in SQL (vor dem LIMIT): sonst füllen die vielen ki/-Chats die Treffer.
+        # snippet() ist der teure Teil – der Gedächtniskontext braucht es nicht.
+        snip = "snippet(pages_fts, 5, '<mark>', '</mark>', ' … ', 24)" if with_snippet else "NULL"
+        params: dict = {"q": fts_expr, "lim": lim}
+        params.update({f"s{i}": sp for i, sp in enumerate(spaces)})
+        in_spaces = ", ".join(f":s{i}" for i in range(len(spaces)))
+        return (await db.execute(
+            text(
+                f"SELECT pages_fts.page_id AS page_id, {snip} AS snip, "
+                "bm25(pages_fts, 0.0, 5.0, 3.0, 3.0, 2.0, 1.0) AS score "
+                "FROM pages_fts JOIN pages ON pages.id = pages_fts.page_id "
+                f"WHERE pages_fts MATCH :q AND pages.deleted_at IS NULL AND pages.space IN ({in_spaces}) "
+                "ORDER BY score LIMIT :lim"
+            ),
+            params,
+        )).all()
+    except OperationalError as e:
+        if "interrupt" not in str(e).lower():
+            raise
+        log.warning("Wiki-Suche nach %.1f s abgebrochen: %s", SEARCH_TIMEOUT_S, fts_expr[:200])
+        return []
+    finally:
+        await raw.set_progress_handler(None, 0)
 
 
 async def search_pages(
@@ -45,6 +113,7 @@ async def search_pages(
     tag: str | None = None,
     folder: str | None = None,
     limit: int = 40,
+    any_terms: bool = False,
 ) -> list[dict]:
     allowed = [s for s in SPACES if perm.can_read_space(caller, s) and (not spaces or s in spaces)]
     if not allowed:
@@ -57,16 +126,9 @@ async def search_pages(
         if not tag_ids:
             return []
 
-    fts_expr = _fts_query(query)
+    fts_expr = _fts_query(query, any_terms=any_terms)
     if fts_expr:
-        rows = (await db.execute(
-            text(
-                "SELECT page_id, snippet(pages_fts, 5, '<mark>', '</mark>', ' … ', 24) AS snip, "
-                "bm25(pages_fts, 0.0, 5.0, 3.0, 3.0, 2.0, 1.0) AS score "
-                "FROM pages_fts WHERE pages_fts MATCH :q ORDER BY score LIMIT :lim"
-            ),
-            {"q": fts_expr, "lim": max(limit * 3, 60)},
-        )).all()
+        rows = await _fts_rows(db, fts_expr, max(limit * 3, 60), allowed, with_snippet=not any_terms)
         if not rows:
             return []
         ids_in_order = [r.page_id for r in rows]
@@ -298,7 +360,7 @@ async def memory_context_for_ida(db: AsyncSession, caller: Caller, agent_id: str
     agent_page = next((p for p in by_id.values() if p.path == f"memory/agenten/{agent_id.lower()}"), None)
 
     # Relevanzsuche über FTS5 für die aktuelle Frage
-    fts_hits = await search_pages(db, caller, query, spaces=["memory"], limit=10) if query.strip() else []
+    fts_hits = await search_pages(db, caller, query, spaces=["memory"], limit=10, any_terms=True) if query.strip() else []
     ranked_extra: list[Page] = []
     seen = {p.id for p in core_pages} | ({agent_page.id} if agent_page else set())
     for hit in fts_hits:

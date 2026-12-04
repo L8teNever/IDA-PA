@@ -88,3 +88,11 @@ def test_private_patch_move_folder_and_path_guard(client, wiki):
     out = said(chat(client, text='TOOL wiki_private_save {"path": "memory/kern/ueber-mich", "body": "x"}'))
     assert "Nur Pfade unter privat/" in out
     assert not [r for r in wiki.requests if r["path"] in ("/api/v1/page", "/api/v1/pages")]  # geht gar nicht erst raus
+
+
+def test_memory_context_search_text_is_only_the_new_message():
+    from app.services.wiki_client import QUERY_CHARS, _search_text
+
+    hist = "Bisheriger Gesprächsverlauf (setze das Gespräch nahtlos fort):\n" + "Nutzer: bla\n" * 5000
+    assert _search_text(hist + "\n\nNeue Nachricht des Nutzers:\nWie läuft  Docker?") == "Wie läuft Docker?"
+    assert len(_search_text("x " * 10000)) == QUERY_CHARS

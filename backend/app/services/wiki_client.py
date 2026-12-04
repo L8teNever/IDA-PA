@@ -67,10 +67,24 @@ def invalidate() -> None:
     _ctx_cache.clear()
 
 
+QUERY_CHARS = 300
+_NEW_MSG = "Neue Nachricht des Nutzers:"
+
+
+def _search_text(query: str) -> str:
+    """Nur die aktuelle Frage als Suchtext – nie den ganzen Gesprächsverlauf (siehe chat.py):
+    ein riesiger Suchtext hat die Wiki-Volltextsuche minutenlang auf 100 % CPU gehalten."""
+    q = query or ""
+    if _NEW_MSG in q:
+        q = q.rsplit(_NEW_MSG, 1)[1]
+    return " ".join(q.split())[:QUERY_CHARS]
+
+
 async def memory_context(agent_id: str, query: str = "", *, max_chars: int = 3800) -> str:
     """Kompakter Block aus memory/kern + agenten/<id> + relevante Treffer. Bei Ausfall: leerer String."""
     if not enabled():
         return ""
+    query = _search_text(query)
     key = f"{agent_id}|{query[:80]}|{max_chars}"
     hit = _ctx_cache.get(key)
     if hit and time.time() - hit[0] < TTL:

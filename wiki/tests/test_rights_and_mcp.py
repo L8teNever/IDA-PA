@@ -152,6 +152,22 @@ def test_memory_structure_guard_secret_scanner_and_prompt_context(client, agent_
     assert "memory/kern/ueber-mich" in ctx["text"]
     assert "memory/projekte/ida-stack" in ctx["text"]
 
+    # 7. Ein ganzer Gesprächsverlauf als Suchtext: begrenzt, ODER-Suche, findet trotzdem die Seite
+    long_q = "Bisheriger Gesprächsverlauf: " + " ".join(f"wort{i} und die a b" for i in range(2000)) + " Docker"
+    ctx = ag.get(f"{API}/memory/context", params={"agent_id": "main", "q": "Docker " + long_q}).json()
+    assert "memory/projekte/ida-stack" in ctx["text"]
+
+
+def test_fts_query_is_bounded():
+    from app.services.search import MAX_TERMS, MAX_TERMS_ANY, _fts_query
+
+    text = " ".join(f"wort{i}" for i in range(5000))
+    assert _fts_query(text).count(" AND ") == MAX_TERMS - 1
+    any_q = _fts_query("ich und die a Docker " + text, any_terms=True)
+    assert any_q.count(" OR ") == MAX_TERMS_ANY - 1
+    assert any_q.startswith('"Docker"*')
+    assert _fts_query("miete -alt") == '"miete"* NOT "alt"*'
+
 
 def test_external_mcp_server_strict_read_only_for_privat_and_named_tokens(client, mcp_client, server_env):
     # 1. Ohne Token -> 401
@@ -228,3 +244,14 @@ def test_external_mcp_server_strict_read_only_for_privat_and_named_tokens(client
     # Undo durch denselben MCP-Aufrufer (`mc`) funktioniert
     undo_res = _mcp_rpc(mc, "tools/call", {"name": "wiki_memory_undo", "arguments": {"revision_id": saved_rev}}).json()["result"]
     assert undo_res["isError"] is False
+
+
+def test_search_timeout_returns_no_hits(client, monkeypatch):
+    from app.services import search as search_svc
+
+    assert client.post(f"{API}/pages", json={"path": "privat/notizen/zeitlimit", "title": "Zeitlimit", "body": "Zeitlimit Testseite"}).status_code in (200, 201)
+    assert client.get(f"{API}/search", params={"q": "Zeitlimit"}).json()["results"]
+    monkeypatch.setattr(search_svc, "SEARCH_TIMEOUT_S", -1.0)
+    monkeypatch.setattr(search_svc, "_PROGRESS_STEPS", 1)
+    res = client.get(f"{API}/search", params={"q": "Zeitlimit"})
+    assert res.status_code == 200 and res.json()["results"] == []
