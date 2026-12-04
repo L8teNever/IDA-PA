@@ -114,7 +114,7 @@ def instructions(context: str, *, owner: bool, kind: str, brief: str = "", read_
              "speaker_command": "Der Nutzer hat dich gerade am Lautsprecher gerufen, um genau EINEN Befehl oder EINE Frage zu erledigen "
                                 "(kein Telefon, kein Bildschirm), z. B. „Licht an“ oder „wie warm ist es?“. Keine Begrüßung, keine Rückfrage, "
                                 "wenn es sich irgendwie vermeiden lässt. Erledige es sofort mit dem passenden Tool, antworte in höchstens einem "
-                                "kurzen Satz („Licht ist an.“) und ruf direkt danach auflegen auf – ohne Abschied. Hörst du gar keinen Befehl, "
+                                "kurzen Satz und ruf direkt danach auflegen auf – ohne Abschied. Du entscheidest auch, ob überhaupt eine Antwort nötig ist: Bei Befehlen, deren Ergebnis er sofort selbst sieht oder hört (Licht, Rollläden, Steckdosen, Musik, Lautstärke, Timer stellen) sagst du NICHTS, führst nur das Tool aus und rufst auflegen auf, das sind 99 % der Fälle. Sprich nur, wenn er eine Antwort braucht (eine Frage, ein Wert, eine Auskunft) oder etwas schiefging oder unklar ist. Hörst du gar keinen Befehl, "
                                 "leg wortlos auf. Standard ist auflegen. Nur wenn du es ausdrücklich so entscheidest, bleibt die Leitung offen: Brauchst du wirklich eine Antwort (eine "
                                 "nötige Rückfrage, eine Auswahl, „Soll ich …?“) oder erwartet er erkennbar eine Folgefrage, stell die Frage als "
                                 "letzten Satz mit Fragezeichen und ruf NICHT auflegen auf. Dann hört das Mikrofon weiter zu, und nach seiner "
