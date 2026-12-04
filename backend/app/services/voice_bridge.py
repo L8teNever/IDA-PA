@@ -94,7 +94,7 @@ FAST_TOOLS = ("google_mails_suchen", "google_mail_lesen", "calendar_day_brief", 
 FAST_FREE = {"homeassistant_einschalten", "homeassistant_ausschalten", "homeassistant_umschalten"}  # sein Satz ist schon das Ja
 FAST_META = ("ida_fragen", "wissen_suchen")
 FAST_MEMORY_TOP, FAST_MEMORY_CHARS = 15, 2500  # jeder Satz schickt den ganzen Prompt mit: klein halten (Neurons)
-FAST_HA_DOMAINS = ("light", "switch", "fan")
+FAST_HA_DOMAINS = ("light", "cover", "switch", "fan")
 FAST_HA_MAX = 60
 FAST_RULES = """
 WAS DU SELBST KANNST (schnelle Kette: du antwortest sofort und machst selbst nur wenig):
@@ -106,6 +106,7 @@ WAS DU SELBST KANNST (schnelle Kette: du antwortest sofort und machst selbst nur
 - Smart Home: „Licht an/aus“ und Ähnliches schaltest du sofort mit homeassistant_einschalten, homeassistant_ausschalten oder
   homeassistant_umschalten und der entity_id aus der Geräteliste unten, ohne Nachfrage. Danach nur kurz bestätigen („Licht ist an.“).
   Steht das Gerät nicht in der Liste, such es mit homeassistant_zustaende_liste. Wie warm, ob etwas an ist: homeassistant_zustand_lesen.
+  Rollläden (cover): hoch/auf = homeassistant_einschalten, runter/zu = homeassistant_ausschalten, ebenfalls ohne Nachfrage.
 - Etwas aus dem Gedächtnis oder Wiki nachschlagen: wissen_suchen.
 Über seine Daten (Hausaufgaben, Stundenplan, Schule, Nachrichten, Mails, Termine, Aufgaben) weißt du von dir aus NICHTS: antworte
 dazu nie aus dem Kopf, sondern immer erst nach einem Tool oder über Ida.
@@ -134,7 +135,7 @@ SPEAKER_FREE = {"homeassistant_einschalten", "homeassistant_ausschalten", "homea
 SPEAKER_HA_RULES = """
 SMART HOME AM LAUTSPRECHER: Sagt er „Licht aus“, „mach das Licht im Wohnzimmer an“ oder Ähnliches, schalte sofort mit
 homeassistant_einschalten, homeassistant_ausschalten oder homeassistant_umschalten – ohne Nachfrage, das ist schon sein Ja
-(bestaetigt=true). Kennst du das Gerät nicht, such es mit homeassistant_zustaende_liste (passender Raum aus seinen Anweisungen
+(bestaetigt=true). Rollläden: hoch/auf = homeassistant_einschalten, runter/zu = homeassistant_ausschalten. Kennst du das Gerät nicht, such es mit homeassistant_zustaende_liste (passender Raum aus seinen Anweisungen
 oben, sonst das naheliegendste). Danach nur kurz bestätigen („Licht ist aus.“). Alles andere (Automationen, Skripte ändern,
 löschen) fragt weiter nach.
 """  # was er im Gespräch sagt, ist schon sein Ja; Löschen fragt weiter nach
