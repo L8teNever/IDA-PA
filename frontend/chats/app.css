@@ -1168,6 +1168,14 @@ body.setts .ldock { display: none; }
 .ufach.kl { background: color-mix(in srgb, #fbbc04 20%, var(--surface-high)); }
 .ufach.kl b { color: #fdd663; }
 
+/* Punkt am Filter-Knopf und im Filter-Menü: neue Story (Instagram) oder neuer Status (WhatsApp), noch nicht gesehen */
+#fbtn { position: relative; }
+#fbtn.neu::after { content: ""; position: absolute; top: 10px; right: 9px; width: 8px; height: 8px; border-radius: 50%; background: var(--primary, #a8c7fa); box-shadow: 0 0 0 2px #1f1f1f; }
+#fbtn.neu.on::after { box-shadow: 0 0 0 2px var(--container); }
+body.light #fbtn.neu:not(.on)::after { box-shadow: 0 0 0 2px #ffffff; }
+.fmenu .fneu { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #25d366; }
+.fmenu .fneu.igst { background: #e1306c; }
+
 /* Ida-Knopf unten in der Übersicht: Punkt bei ungelesenen Nachrichten */
 #idabtn { position: relative; }
 #idabtn.unread::after { content: ""; position: absolute; top: 6px; right: 11px; width: 8px; height: 8px; border-radius: 50%; background: var(--primary, #a8c7fa); box-shadow: 0 0 0 2px #1f1f1f; }

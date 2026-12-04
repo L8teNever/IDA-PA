@@ -1797,7 +1797,13 @@ $("#list").addEventListener("click", (e) => {
 // Filter (Alle / Ungelesen / Ausgeblendet / Archiv / eigene Listen) hinter dem Filter-Knopf links in der Leiste unten; das Menü klappt nach oben auf
 const FILTERS = [["all", "forum", "Alle"], ["unread", "mark_chat_unread", "Ungelesen"], ["snap", "photo_camera", "Snapchat"], ["wast", "motion_photos_on", "Status"], ["igst", "auto_stories", "Instagram"], ["hidden", "visibility_off", "Ausgeblendet"], ["archive", "archive", "Archiv"]];
 const filters = () => [...FILTERS, ...ORG.labels.map((l) => [`l:${l.id}`, "label", l.name])];
-function fbtnState() { const b = $("#fbtn"), f = filters().find((x) => x[0] === S.f); b.classList.toggle("on", S.f !== "all"); b.setAttribute("aria-label", `Filter: ${f ? f[2] : "Alle"}`); }
+// Punkt am Filter-Knopf und im Menü: jemand hat eine Story (Instagram) oder einen Status (WhatsApp), den du noch nicht gesehen hast
+const storyNew = (f) => f === "igst" ? !!IG_TRAY.enabled && (IG_TRAY.items || []).some((it) => igtLive(it) && !igtSeen(it)) : f === "wast" && [...WA_CHATS.values()].some((x) => !x.seen);
+function fbtnState() {
+  const b = $("#fbtn"), f = filters().find((x) => x[0] === S.f), neu = storyNew("igst") || storyNew("wast");
+  b.classList.toggle("on", S.f !== "all"); b.classList.toggle("neu", neu);
+  b.setAttribute("aria-label", `Filter: ${f ? f[2] : "Alle"}${neu ? " (neue Storys)" : ""}`);
+}
 function setFilter(f, push = true) {
   if (f === S.f) return;
   if (push && onListUrl()) pushView({ ...(history.state || {}), filt: true }, "", f === "all" ? BASE : `${BASE}filter/${encodeURIComponent(f)}`);
@@ -1816,7 +1822,7 @@ $("#fbtn").onclick = (e) => {
   e.preventDefault(); closeMenu();
   const r = e.currentTarget.getBoundingClientRect(), d = document.createElement("div"), fs = filters();
   d.className = "ctx"; d.id = "ctx";
-  const btn = ([f, ic, t]) => `<button data-f="${esc(f)}" class="${S.f === f ? "on" : ""}"><span class="ms">${ic}</span><span class="fl">${esc(t)}</span>${S.f === f ? '<span class="ms tick">check</span>' : ""}</button>`;
+  const btn = ([f, ic, t]) => `<button data-f="${esc(f)}" class="${S.f === f ? "on" : ""}"><span class="ms">${ic}</span><span class="fl">${esc(t)}</span>${storyNew(f) ? `<span class="fneu ${f}" role="img" aria-label="Neu"></span>` : ""}${S.f === f ? '<span class="ms tick">check</span>' : ""}</button>`;
   d.innerHTML = `<div class="ctx-back clear"></div><div class="ctx-box fmenu" style="bottom:${innerHeight - r.top + 8}px;left:${Math.max(8, r.left)}px">${fs.slice(0, FILTERS.length).map(btn).join("")}
     ${fs.length > FILTERS.length ? `<div class="fsep"></div>${fs.slice(FILTERS.length).map(btn).join("")}` : ""}
     <div class="fsep"></div><button data-f="+"><span class="ms">new_label</span>Neue Liste …</button></div>`;
@@ -3429,6 +3435,7 @@ async function igTrayLoad() {
   igsSeenAdd(its.flatMap((it) => it.viewed || []));   // auf einem anderen Gerät angesehen
   const open = its.flatMap((it) => it.pks.filter((pk) => IGS_SEEN.has(pk) && !it.viewed?.includes(pk)));   // nur hier gemerkt: nachreichen
   if (open.length) igsSeenSend(open);
+  fbtnState();
   if (was !== JSON.stringify(d.items)) { drawList(); igHeadRing(); }
   else if (S.f === "igst" && !$("#list .igtlist")) drawList();
 }
@@ -3495,10 +3502,12 @@ function waRing(c, av, attr = 'data-a="wasview"') {
 async function waChats() {
   let d; try { d = await api("/whatsapp/chats"); } catch { return; }
   WA_CHATS.clear(); for (const x of d.items || []) WA_CHATS.set(x.id, x);
+  fbtnState();
   if (S.f === "wast") drawList();
 }
-setInterval(() => { if (S.f === "wast" && !document.hidden) waChats(); }, 60000);
-if (S.f === "wast") waChats();   // per Link oder Neuladen direkt in „Status“ geöffnet
+setInterval(() => { if (!document.hidden) waChats(); }, 60000);   // auch außerhalb von „Status“: für den Punkt am Filter-Knopf
+setTimeout(waChats, S.f === "wast" ? 0 : 800);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { waChats(); igTrayLoad(); } });   // App wieder offen: Punkt sofort aktuell
 function waOrd(c) {   // kleiner = weiter oben
   const xs = [c, ...(c.merged || [])].map((m) => WA_CHATS.get(m.id) || (waSt(m)?.n ? { seen: waSt(m).seen, at: 0 } : null)).filter(Boolean);
   if (!xs.length) return 9e12;
@@ -4043,8 +4052,8 @@ async function storyView(id, given, start = null) {
     cancelAnimationFrame(raf);
     const m = items[i], f = m.files[0], st = m.story;
     tagBox.hidden = true; d.querySelector("[data-sv=tags]").hidden = !!st.wa;
-    if (igsSeenAdd([st.pk]) && !st.wa) igsSeenSend([st.pk]);
-    if (st.wa && !st.seen) { st.seen = true; api("/whatsapp/seen", { method: "POST", body: JSON.stringify({ ids: [st.wa] }) }).then(() => { if (S.f === "wast") waChats(); }).catch(() => {}); }   // nur IDA Chats merkt sich das, WhatsApp erfährt nichts
+    if (igsSeenAdd([st.pk]) && !st.wa) { igsSeenSend([st.pk]); fbtnState(); }
+    if (st.wa && !st.seen) { st.seen = true; api("/whatsapp/seen", { method: "POST", body: JSON.stringify({ ids: [st.wa] }) }).then(waChats).catch(() => {}); }   // nur IDA Chats merkt sich das, WhatsApp erfährt nichts
     d.querySelector(".sv-who b").textContent = clean(st.name || st.user);
     const mins = Math.max(1, Math.round((Date.now() - new Date(m.at)) / 60000));
     d.querySelector(".sv-who small").textContent = `${st.user ? `@${st.user} · ` : st.wa ? "WhatsApp · " : ""}${mins < 60 ? `${mins} Min.` : `${Math.round(mins / 60)} Std.`}`;
