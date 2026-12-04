@@ -103,6 +103,18 @@ def add(s: dict) -> bool:
         return True
 
 
+def set_tags(pk: str, tags: list[dict]) -> None:
+    """Markierte Personen nachtragen (Markieren geht auch noch nach dem Posten). Nur bei Änderung eine neue Nummer."""
+    with _lock:
+        d = _d()
+        r = d.execute("SELECT data FROM stories WHERE pk=?", (pk,)).fetchone()
+        s = json.loads(r[0]) if r else None
+        if s is None or s.get("tags") == tags:
+            return
+        d.execute("UPDATE stories SET data=?, seq=? WHERE pk=?", (json.dumps({**s, "tags": tags}, ensure_ascii=False), _next_seq(d), pk))
+        d.commit()
+
+
 def live_of(user_pks: list[str]) -> dict[str, list[str]]:
     """Gespeicherte, noch laufende Storys je Nutzer-pk."""
     if not user_pks:

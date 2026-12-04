@@ -75,7 +75,7 @@ def as_message(row: tuple, sender_id: str, seen_ts: float) -> dict:
             "sender": name, "type": "VIDEO" if files[0]["kind"] == "video" else "IMAGE", "sys": False, "poll": False, "text": "",
             "deleted": False, "edited": False, "reply_to": None, "reactions": [], "mentions": [], "at_me": False, "files": files, "links": [],
             "story": {"user": s.get("username") or "", "name": name, "pk": pk, "close": bool(s.get("close")), "state": state, "liked": _liked(pk),
-                      "caption": (s.get("caption") or "")[:500], "expires": _iso(float(s.get("expires_at") or 0)) if s.get("expires_at") else ""}}
+                      "caption": (s.get("caption") or "")[:500], "tags": s.get("tags"), "expires": _iso(float(s.get("expires_at") or 0)) if s.get("expires_at") else ""}}
 
 
 def _mark_saved(m: dict, sv: dict[str, str]) -> dict:

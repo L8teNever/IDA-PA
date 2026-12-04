@@ -409,6 +409,7 @@ class Engine:
             ids = {s["pk"] for s in items}
             for s in sorted(items, key=lambda x: x["taken_at"]):
                 if s["pk"] in db.known([s["pk"]]):
+                    db.set_tags(s["pk"], s["tags"])
                     continue
                 # Sofort herunterladen: die Adressen von Instagram laufen nach Stunden ab
                 s["has_img"] = self._download(s["img_url"], media / f"{s['pk']}.jpg")

@@ -29,6 +29,24 @@ def tray(data: Any) -> list[dict]:
     return out
 
 
+def tags(itm: dict) -> list[dict]:
+    """Wer auf der Story markiert ist – auch Markierungen, die man im Bild nicht sieht (winzig, verdeckt, außerhalb).
+    Instagram liefert sie je nach Art an verschiedenen Stellen; jede Person kommt nur einmal vor."""
+    def dicts(x: Any) -> list[dict]:
+        return [y for y in x if isinstance(y, dict)] if isinstance(x, list) else []
+    found = [m.get("user") for m in dicts(itm.get("reel_mentions"))]
+    for m in dicts(itm.get("story_bloks_stickers")):
+        data = (m.get("bloks_sticker") or {}).get("sticker_data")
+        found.append(data.get("ig_mention") if isinstance(data, dict) else None)
+    found += [m.get("user") for m in dicts((itm.get("usertags") or {}).get("in"))]
+    out: dict[str, dict] = {}
+    for u in found:
+        name = str(u.get("username") or "").lower() if isinstance(u, dict) else ""
+        if name and not (out.get(name) or {}).get("name"):
+            out[name] = {"username": name, "name": str(u.get("full_name") or "")}
+    return list(out.values())
+
+
 def item(itm: dict, user: dict) -> dict | None:
     """Eine Story (Bild oder Video) mit allem, was IDA Chats zeigt."""
     if not isinstance(itm, dict):
@@ -52,6 +70,7 @@ def item(itm: dict, user: dict) -> dict | None:
         "kind": "video" if vid.get("url") else "image",
         "close": itm.get("audience") == "besties" or bool(itm.get("is_bestie")) or bool(itm.get("close_friend_badge")),
         "caption": (cap.get("text") if isinstance(cap, dict) else "") or "",
+        "tags": tags(itm),
         "img_url": img.get("url") or "",
         "vid_url": vid.get("url") or "",
         "w": int(itm.get("original_width") or img.get("width") or 0),

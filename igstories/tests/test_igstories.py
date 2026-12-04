@@ -44,6 +44,25 @@ def test_parse_tray_and_reels():
     assert s2["kind"] == "video" and s2["vid_url"].endswith("/2.mp4") and s2["close"] and s2["duration"] == 5.2
 
 
+def test_tags_visible_hidden_and_added_later(monkeypatch):
+    it = {**_item(1, 50), "reel_mentions": [{"user": {"username": "Anna", "full_name": "Anna A"}, "width": 0.001}, {"user": None}, "kaputt"],
+          "story_bloks_stickers": [{"bloks_sticker": {"sticker_data": {"ig_mention": {"username": "anna"}}}},
+                                   {"bloks_sticker": {"sticker_data": {"ig_mention": {"username": "ben", "full_name": "Ben"}}}}, {"bloks_sticker": None}]}
+    want = [{"username": "anna", "name": "Anna A"}, {"username": "ben", "name": "Ben"}]
+    s = parse.item(it, {"pk": 11, "username": "meli"})
+    assert s["tags"] == want and parse.item(_item(2, 50), {})["tags"] == []
+    # schon gemerkte Story, Markierung kam später dazu: einmal neu melden, danach Ruhe
+    monkeypatch.setattr(eng.Engine, "human_delay", staticmethod(lambda *a, **k: None))
+    db.add({**s, "tags": []})
+    _, seq = db.changes(0)
+    e = eng.Engine()
+    e._store({"11": [s]})
+    items, seq2 = db.changes(seq)
+    assert [i["tags"] for i in items] == [want]
+    e._store({"11": [s]})
+    assert db.changes(seq2)[0] == []
+
+
 def test_states_deleted_vs_expired():
     now = time.time()
     s = {"pk": "1", "user_pk": "11", "username": "meli", "taken_at": int(now) - 100, "expires_at": int(now) + 1000}

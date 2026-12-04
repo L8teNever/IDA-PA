@@ -22,6 +22,8 @@ im Chat**, nur was du im Betrachter **speicherst**. Einen Story-Modus pro Person
     Hinweis stehen. Nochmal antippen nimmt sie wieder heraus, im Chat geht das auch:
     Story gedrückt halten → „Aus dem Chat entfernen“. Speichern geht nur, wenn es in Beeper einen Instagram-Einzelchat mit der
     Person gibt. Auf eine gespeicherte Story kannst du im Chat antworten und sie liken, solange sie online ist.
+  - **Markierte Personen** (i oben rechts): alle, die auf der Story markiert sind, auch im Bild unsichtbare. Kommt ohne eigene Anfrage
+    mit der Story mit (`parse.tags`); Antippen öffnet das Instagram-Profil. Vor dieser Funktion geholte Storys kennen das noch nicht.
 - Die Person sieht nicht, dass du die Story angeschaut hast: `story_seen`/`media_seen` nur beim Liken.
 - Keine Benachrichtigung und nichts ungelesen für neue Storys.
 

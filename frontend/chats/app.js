@@ -4000,6 +4000,10 @@ async function storyDrop(m) {
     toast("Aus dem Chat entfernt – tippen macht es rückgängig", () => save(true).then(() => { if (id === S.id) loadMsgs({ quiet: true }); }, (e) => toast(`Speichern ging nicht: ${e.message}`)));
   } catch (e) { toast(`Entfernen ging nicht: ${e.message}`); }
 }
+function tagRow(t) {   // markierte Person im Betrachter; Antippen öffnet ihr Instagram-Profil
+  const av = (IG_TRAY.items || []).find((x) => x.username === t.username)?.av || "", name = clean(t.name || t.username);
+  return `<a href="https://www.instagram.com/${encodeURIComponent(t.username)}/" target="_blank" rel="noopener noreferrer">${igtAv({ av, name, username: t.username })}<span><b>${esc(name)}</b><small>@${esc(t.username)}</small></span><span class="ms">open_in_new</span></a>`;
+}
 async function storyView(id, given, start = null) {
   const items = given || [];
   if (!items.length) { toast("Gerade keine Story online"); return; }
@@ -4010,12 +4014,13 @@ async function storyView(id, given, start = null) {
   d.innerHTML = `<button class="sv-nav l" data-sv="prev" aria-label="Vorherige Story"><span class="ms">chevron_left</span></button><div class="sv-frame"><div class="sv-bars">${items.map(() => "<i><b></b></i>").join("")}</div>
     <div class="sv-top"><span class="sv-who"><b></b><small></small></span><span class="sv-cf" hidden>Enge Freunde</span>
       <button class="icon-btn" data-sv="save" aria-label="In den Chat speichern" title="In den Chat speichern" hidden><span class="ms">bookmark_add</span></button>
+      <button class="icon-btn" data-sv="tags" aria-label="Markierte Personen" title="Markierte Personen"><span class="ms">info</span></button>
       <button class="icon-btn" data-sv="mute" aria-label="Ton"><span class="ms">volume_up</span></button><button class="icon-btn" data-sv="close" aria-label="Schließen"><span class="ms">close</span></button></div>
     <div class="sv-media"></div><p class="sv-cap" hidden></p>
     <button class="sv-tap l" data-sv="prev" aria-label="Zurück"></button><button class="sv-tap r" data-sv="next" aria-label="Weiter"></button>
-    <form class="sv-reply"><input maxlength="2000" enterkeyhint="send" autocomplete="off" placeholder="Antworten …"><button type="button" class="sv-like" data-sv="like" aria-label="Gefällt mir" title="Gefällt mir"><span class="ms">favorite</span></button><button type="submit" aria-label="Senden"><span class="ms">send</span></button></form></div>
+    <form class="sv-reply"><input maxlength="2000" enterkeyhint="send" autocomplete="off" placeholder="Antworten …"><button type="button" class="sv-like" data-sv="like" aria-label="Gefällt mir" title="Gefällt mir"><span class="ms">favorite</span></button><button type="submit" aria-label="Senden"><span class="ms">send</span></button></form><div class="sv-tags" hidden></div></div>
     <button class="sv-nav r" data-sv="next" aria-label="Nächste Story"><span class="ms">chevron_right</span></button>`;
-  const bars = [...d.querySelectorAll(".sv-bars b")], media = d.querySelector(".sv-media"), inp = d.querySelector(".sv-reply input");
+  const bars = [...d.querySelectorAll(".sv-bars b")], media = d.querySelector(".sv-media"), inp = d.querySelector(".sv-reply input"), tagBox = d.querySelector(".sv-tags");
   let t0 = 0, done = 0, paused = false, raf = 0, vid = null, muted = false;
   const setBars = (p) => bars.forEach((b, n) => { b.style.width = `${n < i ? 100 : n > i ? 0 : Math.min(100, p * 100)}%`; });
   const tickFn = () => {
@@ -4030,6 +4035,7 @@ async function storyView(id, given, start = null) {
   const show = () => {
     cancelAnimationFrame(raf);
     const m = items[i], f = m.files[0], st = m.story;
+    tagBox.hidden = true; d.querySelector("[data-sv=tags]").hidden = !!st.wa;
     if (igsSeenAdd([st.pk]) && !st.wa) igsSeenSend([st.pk]);
     if (st.wa && !st.seen) { st.seen = true; api("/whatsapp/seen", { method: "POST", body: JSON.stringify({ ids: [st.wa] }) }).then(() => { if (S.f === "wast") waChats(); }).catch(() => {}); }   // nur IDA Chats merkt sich das, WhatsApp erfährt nichts
     d.querySelector(".sv-who b").textContent = clean(st.name || st.user);
@@ -4061,10 +4067,14 @@ async function storyView(id, given, start = null) {
   };
   const syncMute = () => { d.querySelector("[data-sv=mute] .ms").textContent = muted ? "volume_off" : "volume_up"; };
   const pause = (on) => {
-    if (on === paused) return;
+    if (on === paused || (!on && !tagBox.hidden)) return;   // solange die Markierten offen sind, steht die Story
     paused = on;
     if (on) done += performance.now() - t0; else t0 = performance.now();
     if (vid) on ? vid.pause() : vid.play().catch(() => {});
+  };
+  const tagsOpen = (on) => {   // i oben rechts: alle Markierten, auch die im Bild unsichtbaren (tags fehlt = vor dieser Funktion geholt)
+    if (on) { const l = items[i].story.tags; inp.blur(); tagBox.innerHTML = `<b>Markiert${l?.length ? ` (${l.length})` : ""}</b>${l?.length ? l.map(tagRow).join("") : `<p>${l ? "Niemand markiert" : "Bei dieser Story noch nicht bekannt"}</p>`}`; }
+    tagBox.hidden = !on; pause(on);
   };
   const next = () => { if (i < items.length - 1) { i++; show(); } else close(); };
   const prev = () => { if (i > 0) i--; show(); };
@@ -4089,6 +4099,9 @@ async function storyView(id, given, start = null) {
     const a = e.target.closest("[data-sv]")?.dataset.sv;
     if ((a === "next" || a === "prev") && held) { held = 0; return; }
     if (document.activeElement === inp && (a === "next" || a === "prev")) { inp.blur(); return; }
+    if (e.target.closest(".sv-tags")) return;
+    if (a === "tags") return tagsOpen(tagBox.hidden);
+    if (!tagBox.hidden && a !== "close") return tagsOpen(false);   // daneben tippen schließt nur die Liste
     if (!a && e.target === d) return close();   // PC: Klick neben die Story schließt
     if (a === "close") close();
     else if (a === "next") next();
@@ -4110,12 +4123,13 @@ async function storyView(id, given, start = null) {
     } catch (err) { inp.value = text; toast(`Nicht gesendet: ${err.message}`); }
   });
   let y0 = null, dy = 0;   // nach unten wischen schließt
-  d.addEventListener("touchstart", (e) => { y0 = e.touches.length === 1 && !e.target.closest(".sv-reply") ? e.touches[0].clientY : null; dy = 0; }, { passive: true });
+  d.addEventListener("touchstart", (e) => { y0 = e.touches.length === 1 && !e.target.closest(".sv-reply, .sv-tags") ? e.touches[0].clientY : null; dy = 0; }, { passive: true });
   d.addEventListener("touchmove", (e) => { if (y0 === null) return; dy = e.touches[0].clientY - y0; if (dy > 0) { clearTimeout(hT); pause(true); d.style.transform = `translateY(${dy}px)`; } }, { passive: true });
   d.addEventListener("touchend", () => { if (y0 === null) return; y0 = null; if (dy > 110) return close(); if (dy > 0) { d.style.transform = ""; pause(false); } });
   addEventListener("keydown", function k(e) {
     if (!d.isConnected) return removeEventListener("keydown", k);
     if (document.activeElement === inp) return;
+    if (e.key === "Escape" && !tagBox.hidden) return tagsOpen(false);
     if (e.key === "Escape") close(); else if (e.key === "ArrowRight") next(); else if (e.key === "ArrowLeft") prev(); else if (e.key === " ") { e.preventDefault(); pause(!paused); }
   });
   document.body.append(d);
