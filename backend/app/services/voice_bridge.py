@@ -1067,7 +1067,8 @@ async def finish(call_id: str, transcript: list[dict], outcome: str = "", status
         if lines and not owner:
             await agent_svc.send(db, from_id=agent.id, to=USER, kind="notice", title=f"{agent.name}: Gespräch mit {number or 'unbekannt'}",
                                  text=f"{outcome or 'Gespräch beendet.'}\nDie Mitschrift steht im Chat „{_title(direction, owner, number)}“.")
-    if lines and owner:
+    # Lautsprecher (ida-speaker): keine Auswertung danach (kein Lernen, nichts an Ida übergeben), Wunsch von Simon 04.12.2026
+    if lines and owner and not (sess and sess.speaker):
         used = sess.used if sess else []
         handover = sess or Session(call_id=call_id, agent_id=agent_id, owner=True, direction=direction, number=number, purpose=purpose)
         history = [{"who": w, "text": " ".join(str(x.get("text") or "").split())} for x in transcript or []
