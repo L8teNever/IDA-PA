@@ -55,6 +55,7 @@ class PipelineSession:
         self.farewell_hangup = farewell_hangup
         self._stt_transport, self._tts_transport = stt_transport, tts_transport
         self._filler_said = False
+        self.quiet = False  # Lautsprecher: keine Floskeln („Moment.“, „Mach ich.“), Stille bis die Antwort da ist
         self.vad = None if client_vad else EnergyVad(config_from_settings(settings))
         self.model = f"{engine.get('stt')} → {engine.get('llm')} → piper:{engine.get('piper_voice')}"
         self.voice = str(engine.get("piper_voice") or "de_DE-thorsten-high")
@@ -114,7 +115,7 @@ class PipelineSession:
 
     async def _filler(self, tool: str, gen: int) -> None:
         """„Mach ich.“ / „Moment.“, solange Claude noch nichts gesagt hat – höchstens einmal pro Zug."""
-        if self._filler_said or self._first_audio or gen != self._gen or self.closed:
+        if self.quiet or self._filler_said or self._first_audio or gen != self._gen or self.closed:
             return
         self._filler_said = True
         text = pick_filler(filler_kind(tool))

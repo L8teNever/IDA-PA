@@ -208,6 +208,11 @@ async def run(ws, settings, ida: Ida | None = None, connect=None, active: set | 
         session = make_session(settings, info, ida=ida, call_id=call_id, instructions=prompt.instructions(info.get("context") or "", owner=True, kind=kind),
                                tools=info.get("tools") or [], sink=sink, kickoff=prompt.kickoff(owner=True, kind=kind, resumed=bool(info.get("resumed"))),
                                client_vad=settings.voice_web_vad, connect=connect, voice=voice, oneshot=oneshot)
+        if mode == "speaker" and hasattr(session, "quiet"):  # Lautsprecher: kein „Moment“ o. Ä. beim Warten, Wunsch von Simon 04.12.2026
+            session.quiet = True
+            session.instructions = session.instructions.replace(
+                "- Bevor du ein Tool aufrufst, das dauern kann, sag höchstens zwei, drei Wörter („Moment.“, „Ich schau nach.“).",
+                "- Sag vor einem Tool nie etwas (kein „Moment“, kein „Ich schau nach“, kein „Mach ich“): schweige, bis die Antwort da ist.")
         mic = BrowserMic(session, sink, settings) if settings.voice_web_vad else None
         await session.open()
         await sink._json({"type": "ready", "rate": 24000, "agent": info.get("agent") or "Stella", "offline": bool(info.get("offline"))})
