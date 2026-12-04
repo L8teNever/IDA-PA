@@ -60,6 +60,10 @@ function topbar(title, { back = false, actions = "", sub = "" } = {}) {
 }
 
 // ---------------- Übersicht ----------------
+// GPUs aus den Messwerten: [Name, Auslastung %, VRAM belegt, VRAM gesamt, °C] – höchste Auslastung oder null
+const gpuList = (m) => (m.gpus || []).filter((g) => Array.isArray(g) && g.length > 1);
+const gpuMax = (m) => { const v = gpuList(m).map((g) => g[1]).filter((x) => typeof x === "number"); return v.length ? Math.max(...v) : null; };
+
 function devCard(d) {
   const m = d.latest || {};
   const mem = m.mem?.[1] ? m.mem[0] / m.mem[1] : null;
@@ -67,6 +71,7 @@ function devCard(d) {
   const temp = Math.max(...(m.temps || []).map((t) => t[1]), -Infinity);
   const rx = (m.net || []).reduce((a, n) => a + n[1], 0), tx = (m.net || []).reduce((a, n) => a + n[2], 0);
   const mesh = d.info?.mesh?.ip;
+  const gpu = gpuMax(m);
   return `<a class="hp-dev ${d.online ? "" : "off"}" href="#/d/${encodeURIComponent(d.id)}" data-dev="${esc(d.id)}">
     <div class="hp-dev-head"><span class="hp-dev-ic"><span class="ms">${DEV_ICON(d)}</span></span>
       <div style="min-width:0;flex:1"><div class="hp-dev-name">${esc(d.name)}</div>
@@ -74,6 +79,7 @@ function devCard(d) {
       <span class="hp-dot ${d.online ? "ok" : ""}" title="${d.online ? "online" : `offline ${fmtAgo(d.last_seen)}`}"></span></div>
     ${d.online || m.cpu != null ? `<div class="hp-kv">
       <span><span class="ms">memory</span>CPU</span>${bar((m.cpu || 0) / 100)}<b>${fmtPct(m.cpu)}</b>
+      ${gpu != null ? `<span><span class="ms">developer_board</span>GPU</span>${bar(gpu / 100)}<b>${fmtPct(gpu)}</b>` : ""}
       <span><span class="ms">memory_alt</span>RAM</span>${bar(mem)}<b>${fmtBytes(m.mem?.[0])}</b>
       <span><span class="ms">hard_drive</span>Platte</span>${bar(disk[1] ? disk[0] / disk[1] : 0)}<b>${disk[1] ? fmtPct((disk[0] / disk[1]) * 100) : "–"}</b>
       <span><span class="ms">thermostat</span>Temp.</span><span></span><b>${isFinite(temp) ? fmtTemp(temp) : "–"}</b>
@@ -125,7 +131,7 @@ function addDevice() {
   const q = (s) => m.el.querySelector(s);
   const HINT = {
     linux: "Auf dem Gerät (Linux, z. B. Raspberry Pi) als root ausführen. Der Befehl installiert ida-connect und koppelt es direkt:",
-    windows: "Auf dem PC in einer normalen PowerShell einfügen (kein Administrator nötig). Der Befehl installiert ida-connect für deinen Benutzer, startet es bei jeder Anmeldung ohne Fenster und verbindet es über die öffentliche Adresse von Health:",
+    windows: "Auf dem PC in einer normalen PowerShell einfügen und die Windows-Abfrage (Administrator) bestätigen. Der Befehl installiert ida-connect für deinen Benutzer, startet es bei jeder Anmeldung ohne Fenster mit Admin-Rechten und verbindet es über die öffentliche Adresse von Health:",
   };
   const setPlat = (p) => {
     plat = p;
@@ -134,7 +140,7 @@ function addDevice() {
     q("#adName").placeholder = p === "windows" ? "z. B. PC Schreibtisch" : "z. B. Raspberry Pi Wohnzimmer";
     if (q("#adMeshRow")) q("#adMeshRow").style.display = p === "windows" ? "none" : "";
     q("#adAlt").innerHTML = p === "windows"
-      ? "Danach kann IDA auf dem PC arbeiten (Terminal, Dateien, IDA Code über „Geräte wählen“). Befehle laufen in PowerShell als dein Benutzer."
+      ? "Danach kann IDA auf dem PC arbeiten (Terminal, Dateien, IDA Code über „Geräte wählen“). Befehle laufen in PowerShell als dein Benutzer mit Admin-Rechten."
       : `Ohne Code geht es auch: <code>curl -fsSL ${esc(S.me.install_url || "")} | sudo sh</code>, dann <code>http://&lt;gerät&gt;:1111</code> öffnen und „Mit IDA verbinden“.`;
     q("#adOut").innerHTML = "";
   };
@@ -186,7 +192,8 @@ async function infoTab(d, body) {
       <section class="card"><div class="card-head"><h3><span class="ms">thermostat</span>Temperatur</h3><span class="legend"><i style="background:${COLORS[3]}"></i>Mittel <i class="dash" style="background:${COLORS[9]}"></i>Spitze</span></div><div class="chart-box" id="chTemp"></div></section>
       <section class="card"><div class="card-head"><h3><span class="ms">swap_vert</span>Netz</h3><span class="legend"><i style="background:${COLORS[2]}"></i>Empfangen <i style="background:${COLORS[1]}"></i>Gesendet</span></div><div class="chart-box" id="chNet"></div></section>
       <section class="card"><div class="card-head"><h3><span class="ms">hard_drive</span>Platten-Durchsatz</h3><span class="legend"><i style="background:${COLORS[4]}"></i>Lesen <i style="background:${COLORS[5]}"></i>Schreiben</span></div><div class="chart-box" id="chIo"></div></section>
-      <section class="card"><div class="card-head"><h3><span class="ms">speed</span>Last</h3><span class="muted small">Load (1 Min)</span></div><div class="chart-box" id="chLoad"></div></section>
+      <section class="card" id="secGpu" hidden><div class="card-head"><h3><span class="ms">developer_board</span>GPU</h3><span class="muted small">Auslastung</span></div><div class="chart-box" id="chGpu"></div></section>
+      <section class="card" id="secLoad"><div class="card-head"><h3><span class="ms">speed</span>Last</h3><span class="muted small">Load (1 Min)</span></div><div class="chart-box" id="chLoad"></div></section>
     </div>
     <div class="hp-cols" id="details"></div>
     <div id="usage"></div>`;
@@ -197,6 +204,7 @@ async function infoTab(d, body) {
     temp: lineChart($("chTemp"), opt((v) => `${Math.round(v)} °`, { min: 50 })),
     net: lineChart($("chNet"), opt((v) => fmtRate(v), { bytes: true })),
     io: lineChart($("chIo"), opt((v) => fmtRate(v), { bytes: true })),
+    gpu: lineChart($("chGpu"), opt((v) => `${Math.round(v)} %`, { max: 100 })),
     load: lineChart($("chLoad"), opt((v) => (Math.round(v * 10) / 10).toString().replace(".", ","))),
   };
   let hist = null;
@@ -211,6 +219,11 @@ async function infoTab(d, body) {
     ch.net.update({ t: hist.t, range: rr, step: hist.step, series: [{ label: "Empfangen", color: COLORS[2], values: hist.rx, fill: true }, { label: "Gesendet", color: COLORS[1], values: hist.tx, fill: true }] });
     ch.io.update({ t: hist.t, range: rr, step: hist.step, series: [{ label: "Lesen", color: COLORS[4], values: hist.rd, fill: true }, { label: "Schreiben", color: COLORS[5], values: hist.wr, fill: true }] });
     ch.load.update({ t: hist.t, range: rr, step: hist.step, series: [{ label: "Load", color: COLORS[6], values: hist.load1, fill: true }] });
+    // GPU nur, wenn das Gerät eine meldet; „Last“ gibt es unter Windows nicht
+    const any = (a) => (a || []).some((v) => v != null);
+    $("secGpu").hidden = !any(hist.gpu) && gpuMax(d.latest || {}) == null;
+    $("secLoad").hidden = !any(hist.load1) && d.info?.platform === "windows";
+    if (!$("secGpu").hidden) ch.gpu.update({ t: hist.t, range: rr, step: hist.step, series: [{ label: "GPU", color: COLORS[8], values: hist.gpu || [], fill: true }] });
     $("rgInfo").textContent = `↓ ${fmtBytes(hist.total_rx)} · ↑ ${fmtBytes(hist.total_tx)} im Zeitraum`;
     const mt = hist.mem_total.find((v) => v);
     $("memTot").textContent = mt ? `von ${fmtBytes(mt)}` : "";
@@ -229,9 +242,12 @@ async function infoTab(d, body) {
     const temps = m.temps || [];
     const tmax = temps.length ? Math.max(...temps.map((t) => t[1])) : null;
     const rx = (m.net || []).reduce((a, n) => a + n[1], 0), tx = (m.net || []).reduce((a, n) => a + n[2], 0);
+    const gpus = gpuList(m), gmax = gpuMax(m);
+    const vram = (g) => (g[3] ? `${fmtBytes(g[2])} / ${fmtBytes(g[3])}` : g[2] != null ? fmtBytes(g[2]) : "");
     const tile = (icon, label, value, sub, frac) => `<div class="tile"><div class="tile-top"><span class="ms">${icon}</span>${label}</div><div class="tile-val">${value}</div><div class="tile-sub">${sub}</div>${frac != null ? bar(frac) : ""}</div>`;
     $("tiles").innerHTML = [
       tile("memory", "CPU", fmtPct(m.cpu), `${i.cores || "?"} Kerne · Load ${(m.load || []).map((x) => String(x).replace(".", ",")).join(" / ") || "–"}`, (m.cpu || 0) / 100),
+      ...(gpus.length ? [tile("developer_board", "GPU", fmtPct(gmax), gpus.length > 1 ? `${gpus.length} Grafikkarten` : esc([gpus[0][0], vram(gpus[0]) && `VRAM ${vram(gpus[0])}`, gpus[0][4] != null && fmtTemp(gpus[0][4])].filter(Boolean).join(" · ")), (gmax || 0) / 100)] : []),
       tile("memory_alt", "RAM", fmtBytes(m.mem?.[0]), `von ${fmtBytes(m.mem?.[1])}${m.swap?.[1] ? ` · Swap ${fmtBytes(m.swap[0])}` : ""}`, m.mem?.[1] ? m.mem[0] / m.mem[1] : 0),
       tile("hard_drive", "Speicher", disk[1] ? fmtBytes(disk[1] - disk[0]) + " frei" : "–", disk[1] ? `${fmtBytes(disk[0])} von ${fmtBytes(disk[1])} belegt` : "", disk[1] ? disk[0] / disk[1] : null),
       tile("thermostat", "Temperatur", fmtTemp(tmax), (m.fans || []).length ? m.fans.map((f) => `${f[1]} U/min`).join(" · ") : temps.length ? `${temps.length} Sensoren` : "keine Sensoren", tmax != null ? tmax / 100 : null),
@@ -242,6 +258,8 @@ async function infoTab(d, body) {
     $("details").innerHTML = `
       <section class="card"><div class="card-head"><h3><span class="ms">memory</span>Kerne</h3></div>
         <div class="hp-cores">${(m.cores || []).map((c, k) => `<div class="hp-core">#${k}<b>${Math.round(c)} %</b>${bar(c / 100)}</div>`).join("")}</div></section>
+      ${gpus.length ? `<section class="card"><div class="card-head"><h3><span class="ms">developer_board</span>Grafikkarten</h3></div>
+        ${rows(gpus.map((g) => `<div class="hp-row"><span class="ms">developer_board</span><span class="grow">${esc(g[0])}${vram(g) ? `<span class="muted small"> · VRAM ${vram(g)}</span>` : ""}${g[4] != null ? `<span class="muted small"> · ${fmtTemp(g[4])}</span>` : ""}</span>${bar((g[1] || 0) / 100)}<span class="num">${fmtPct(g[1])}</span></div>`))}</section>` : ""}
       <section class="card"><div class="card-head"><h3><span class="ms">thermostat</span>Sensoren</h3></div>
         ${rows([...temps.map((t) => `<div class="hp-row"><span class="ms">thermostat</span><span class="grow">${esc(t[0])}</span><span class="num">${fmtTemp(t[1])}</span></div>`),
                 ...(m.fans || []).map((f) => `<div class="hp-row"><span class="ms">mode_fan</span><span class="grow">${esc(f[0])}</span><span class="num">${f[1]} U/min</span></div>`)])}</section>

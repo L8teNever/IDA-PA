@@ -4,9 +4,9 @@ Health ist wie Dashboard und Tasks eine **eigene App** im IDA-Stack (Dienst `hea
 `health.example.com`. Sie zeigt und bedient alle Geräte, auf denen der Agent **ida-connect** läuft
 ([github.com/L8teNever/Ida-connect](https://github.com/L8teNever/Ida-connect), Rust, ~1,2 MB):
 
-* **Übersicht**: alle Geräte als Karten, live: online/offline, CPU, RAM, Platte, Temperatur, Netz, Mesh-IP, CPU-Verlauf der letzten Stunde.
-* **Gerät → Übersicht**: Kacheln (CPU, RAM, Speicher, Temperatur + Lüfter, Netz, Laufzeit) und Verläufe für CPU (Mittel + Spitze),
-  RAM/Swap, Temperatur, Netz, Platten-Durchsatz und Last – 1 Std bis 1 Jahr, Zoom per Ziehen. Darunter je Kern, je Sensor,
+* **Übersicht**: alle Geräte als Karten, live: online/offline, CPU, GPU (falls vorhanden), RAM, Platte, Temperatur, Netz, Mesh-IP, CPU-Verlauf der letzten Stunde.
+* **Gerät → Übersicht**: Kacheln (CPU, GPU, RAM, Speicher, Temperatur + Lüfter, Netz, Laufzeit) und Verläufe für CPU (Mittel + Spitze),
+  RAM/Swap, Temperatur, Netz, Platten-Durchsatz, GPU (nur wenn das Gerät eine meldet) und Last (nicht unter Windows) – 1 Std bis 1 Jahr, Zoom per Ziehen. Darunter je Kern, je Grafikkarte (Auslastung, VRAM, Temperatur), je Sensor,
   je Laufwerk, je Netzwerkkarte. Solange jemand zuschaut, schickt das Gerät alle 2 s, sonst alle 10 s.
 * **Terminal**: Shell als root auf dem Gerät im Browser (xterm.js) – wie SSH, nur über Health.
 * **Dateien**: Ordner durchsehen, Textdateien bearbeiten (Strg+S), hoch- und herunterladen (beliebig groß, in Stücken), umbenennen, löschen.
@@ -34,7 +34,9 @@ Alles läuft über die eine Verbindung, die das Gerät aufbaut: Messwerte, Anfra
 Kein offener Port am Gerät, klappt hinter NAT und Mobilfunk. Protokoll: [HEALTH-PROTOKOLL.md](HEALTH-PROTOKOLL.md).
 
 **Speicher** (`health.db`, SQLite WAL): eine schmale Zeile je Gerät und Zeitpunkt (`samples`, WITHOUT ROWID, Schlüssel Gerät+Auflösung+Zeit)
-mit CPU, CPU-Spitze, RAM, Swap, Last, Temperatur (max. aller Sensoren), Netz, Platten-Durchsatz und -Belegung. Einzelwerte höchstens alle
+mit CPU, CPU-Spitze, RAM, Swap, Last, Temperatur (max. aller Sensoren), Netz, Platten-Durchsatz und -Belegung, GPU (höchste Auslastung aller Grafikkarten; fehlende Spalten werden
+beim Start nachgerüstet). GPU-Quellen im Agenten: `nvidia-smi` (Linux/Windows), amdgpu über `/sys` (Linux), unter Windows die
+Leistungsindikatoren wie im Task-Manager (auch Intel/AMD). Einzelwerte höchstens alle
 10 s, 48 Stunden lang; danach 5-Minuten-Mittel (mit Spitzen) für 400 Tage. Geschrieben wird gesammelt alle 5 s in einer Transaktion.
 Details (je Kern, Sensor, Laufwerk, Netzwerkkarte) gibt es nur als letzten Stand. Auf dem Gerät wird nichts gespeichert.
 
@@ -52,12 +54,12 @@ ida-connect läuft auf dem Gerät als Systemdienst (`ida-connect.service`, syste
 
 ### Windows-PC
 
-In „Gerät hinzufügen“ auf **Windows** umschalten. Der Befehl ist für eine normale PowerShell, Administrator braucht es nicht:
+In „Gerät hinzufügen“ auf **Windows** umschalten. Der Befehl ist für eine normale PowerShell; das Skript fragt einmal per UAC nach Administrator-Rechten:
 `& ([scriptblock]::Create((irm -Headers @{Authorization='Pair <code>'} '<Health>/api/v1/agent/install.ps1'))) -Server '<Health>' -Code '<code>' -Health`
 (ohne GitHub-Token in Health kommt `install.ps1` direkt von GitHub). Verbunden wird über die öffentliche Adresse (`HEALTH_PUBLIC_URL`,
 Bypass für `/api/v1/agent`). Der Einmal-Code wird beim ersten Verbinden gegen Geräte-Id und Secret getauscht, Mesh gibt es unter
 Windows nicht. ida-connect liegt dann in `%LOCALAPPDATA%\Programs\ida-connect`, startet bei der Anmeldung ohne Fenster
-(Aufgabenplanung, Aufgabe „ida-connect“) und läuft **als der Benutzer**. Befehle aus Health und IDA (`geraet_befehl`) laufen in
+(Aufgabenplanung, Aufgabe „ida-connect“, „Mit höchsten Privilegien“) und läuft **als der Benutzer mit Administrator-Rechten** (ohne: `-NoAdmin` anhängen). Befehle aus Health und IDA (`geraet_befehl`) laufen in
 PowerShell, Pfade sind `C:/…`, und im Datei-Browser ist `/` die Liste der Laufwerke. Den Docker-Tab blendet Health bei Windows-Geräten
 aus. Lüfter, SMART und Systemupdates gibt es dort nicht. Programm im Release: `ida-connect-windows-x86_64.exe`
 (Download über Health: `/api/v1/agent/download/windows-x86_64`).

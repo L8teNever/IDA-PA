@@ -36,7 +36,7 @@ def spec() -> list[tuple[str, str, str, dict]]:
         (DEVICES, "geraet_status", pre + "Details eines Geräts: Hardware, System, aktuelle Werte und der Verlauf (CPU/RAM/Temperatur) der letzten Zeit.",
          obj({"geraet": dev, "stunden": {"type": "integer", "minimum": 1, "maximum": 720, "description": "Verlauf über so viele Stunden, Standard 1"}}, ("geraet",))),
         (DEVICES, "geraet_befehl", pre + act + "Führt einen Shell-Befehl (sh -c) als root auf dem Gerät aus – wie SSH. Für Nachsehen, Einrichten, Neustarten von Diensten. "
-                                                  "Windows-Geräte (plattform windows in geraete_liste): PowerShell als der angemeldete Benutzer, Pfade wie C:/Users/…",
+                                                  "Windows-Geräte (plattform windows in geraete_liste): PowerShell als der angemeldete Benutzer mit Administrator-Rechten (kein UAC nötig), Pfade wie C:/Users/…",
          obj({"geraet": dev, "befehl": E, "timeout_s": {"type": "integer", "minimum": 1, "maximum": 3600, "description": "Standard 60"},
               "user": {**E, "description": "optional: als dieser Benutzer statt root"}}, ("geraet", "befehl"))),
         (DEVICES, "geraet_dateien", pre + "Listet einen Ordner auf dem Gerät (Name, Typ d/f/l, Größe, Änderung, Rechte).",
@@ -101,7 +101,7 @@ async def call(me, name: str, a: dict) -> dict:
         stat = lambda k: {"min": min(pick(k)), "mittel": round(sum(pick(k)) / len(pick(k)), 1), "max": max(pick(k))} if pick(k) else None  # noqa: E731
         return {**health_api.summary(d), "info": d.get("info"), "zuletzt_gesehen": d.get("last_seen"),
                 "verlauf": {"stunden": hours, "cpu_prozent": stat("cpu"), "cpu_spitze": stat("cpu_max"), "temperatur_c": stat("temp_max"),
-                            "load1": stat("load1")}, "jetzt": int(time.time())}
+                            "load1": stat("load1"), "gpu_prozent": stat("gpu")}, "jetzt": int(time.time())}
     if name == "geraet_befehl":
         cmd = str(a.get("befehl") or "")
         await _ok(me, mode, f"Gerät: Befehl auf {d['name']}", {"geraet": d["name"], "befehl": cmd})

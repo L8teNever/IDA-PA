@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 AGG = 300
-COLS = ("cpu", "cpu_max", "mem", "mem_total", "swap", "load1", "temp", "temp_max", "rx", "tx", "rd", "wr", "disk_used", "disk_total")
+COLS = ("cpu", "cpu_max", "mem", "mem_total", "swap", "load1", "temp", "temp_max", "rx", "tx", "rd", "wr", "disk_used", "disk_total", "gpu")
 
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, secret_hash TEXT NOT NULL, created INTEGER NOT NULL,
@@ -48,12 +48,14 @@ def row_from_metrics(m: dict) -> dict:
     io = [d for d in m.get("io") or [] if isinstance(d, list) and len(d) > 2]
     load = m.get("load") or [None]
     cpu = m.get("cpu")
+    gpus = [g[1] for g in m.get("gpus") or [] if isinstance(g, list) and len(g) > 1 and isinstance(g[1], (int, float))]
     return {
         "cpu": cpu, "cpu_max": cpu, "mem": mem[0], "mem_total": mem[1], "swap": swap[0], "load1": load[0] if load else None,
         "temp": max(temps) if temps else None, "temp_max": max(temps) if temps else None,
         "rx": sum(n[1] or 0 for n in net) if net else None, "tx": sum(n[2] or 0 for n in net) if net else None,
         "rd": sum(d[1] or 0 for d in io) if io else None, "wr": sum(d[2] or 0 for d in io) if io else None,
         "disk_used": sum(d[1] or 0 for d in disks) if disks else None, "disk_total": sum(d[2] or 0 for d in disks) if disks else None,
+        "gpu": max(gpus) if gpus else None,  # höchste Auslastung, falls mehrere GPUs
     }
 
 
@@ -67,6 +69,10 @@ class Store:
         cols = {r[1] for r in self.db.execute("PRAGMA table_info(pair_codes)")}
         if "mesh_node" not in cols:  # ab „Mesh gleich bei der Installation“: Knoten, den der Code mitbringt
             self.db.execute("ALTER TABLE pair_codes ADD COLUMN mesh_node TEXT NOT NULL DEFAULT ''")
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(samples)")}
+        for c in COLS:  # neue Messwerte (z. B. gpu) in bestehenden Datenbanken nachrüsten
+            if c not in cols:
+                self.db.execute(f"ALTER TABLE samples ADD COLUMN {c} REAL")
         self.lock = threading.Lock()
         self.store_seconds = store_seconds
         self.raw_keep = raw_keep_hours * 3600

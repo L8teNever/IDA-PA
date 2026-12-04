@@ -72,9 +72,11 @@ def summary(d: dict) -> dict:
     return {"id": d["id"], "name": d["name"], "online": d.get("online"), "system": " · ".join(x for x in (i.get("os"), i.get("arch")) if x),
             "cpu_prozent": m.get("cpu"), "ram_gb": [gb(mem[0]), gb(mem[1])], "temperatur_c": max(temps) if temps else None,
             "platten": [{"mount": x[0], "belegt_gb": gb(x[1]), "gesamt_gb": gb(x[2])} for x in disks],
+            **({"gpus": [{"name": g[0], "auslastung_prozent": g[1], "vram_gb": [gb(g[2]), gb(g[3])], "temperatur_c": g[4]}
+                         for g in m["gpus"] if isinstance(g, list) and len(g) > 4]} if m.get("gpus") else {}),
             "mesh_ip": (i.get("mesh") or {}).get("ip") or None, "notizen": d.get("notes") or None,
             **({"plattform": "windows", "benutzer": i.get("user"), "home": i.get("home"),
-                "hinweis": "Windows: Befehle laufen in PowerShell als dieser Benutzer, Pfade wie C:/Users/…"} if i.get("platform") == "windows" else {})}
+                "hinweis": "Windows: Befehle laufen in PowerShell als dieser Benutzer mit Administrator-Rechten, Pfade wie C:/Users/…"} if i.get("platform") == "windows" else {})}
 
 
 async def devices() -> list[dict]:

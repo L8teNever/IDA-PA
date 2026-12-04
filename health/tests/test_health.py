@@ -38,6 +38,25 @@ def test_row_from_metrics():
     assert r["rx"] == 1010 and r["tx"] == 220 and r["disk_used"] == 15 and r["disk_total"] == 150 and r["wr"] == 8192
 
 
+def test_gpu_column_and_migration(tmp_path):
+    assert row_from_metrics(M)["gpu"] is None
+    assert row_from_metrics({**M, "gpus": [["RTX", 30.0, 1, 2, 50.0], ["iGPU", 75.5, None, None, None], ["kaputt"]]})["gpu"] == 75.5
+    # alte Datenbank ohne gpu-Spalte -> wird beim Öffnen nachgerüstet
+    import sqlite3
+    db = sqlite3.connect(tmp_path / "alt.db")
+    db.execute("CREATE TABLE samples (dev TEXT NOT NULL, res INTEGER NOT NULL, ts INTEGER NOT NULL, n INTEGER NOT NULL DEFAULT 1, cpu REAL, "
+               "cpu_max REAL, mem REAL, mem_total REAL, swap REAL, load1 REAL, temp REAL, temp_max REAL, rx REAL, tx REAL, rd REAL, wr REAL, "
+               "disk_used REAL, disk_total REAL, PRIMARY KEY (dev, res, ts)) WITHOUT ROWID")
+    db.commit()
+    db.close()
+    s = Store(tmp_path / "alt.db", store_seconds=10)
+    dev = s.redeem(s.create_pair_code("pc", False, "t"))["id"]
+    now = int(time.time())
+    s.add(dev, {**M, "ts": now, "gpus": [["RTX", 42.0, None, None, None]]})
+    s.flush()
+    assert s.series(dev, now - 60, now + 60, now=now)["gpu"] == [42.0]
+
+
 def test_store_rollup(tmp_path):
     s = Store(tmp_path / "h.db", store_seconds=10)
     now = int(time.time()) // 300 * 300

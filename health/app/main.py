@@ -314,7 +314,7 @@ def _ps(v: str) -> str:
 
 
 def windows_command(server: str, code: str, via_health: bool, install_url: str) -> str:
-    """Befehl für PowerShell (ohne Administrator): lädt install.ps1 und koppelt mit dem Einmal-Code über die öffentliche Adresse.
+    """Befehl für eine normale PowerShell (install.ps1 fragt selbst per UAC nach Administrator): lädt install.ps1 und koppelt mit dem Einmal-Code über die öffentliche Adresse.
     `irm | iex` kann keine Parameter übergeben – deshalb als Scriptblock."""
     tls = "[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072; "
     if via_health:
