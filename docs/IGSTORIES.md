@@ -7,7 +7,8 @@ im Chat**, nur was du im Betrachter **speicherst**. Einen Story-Modus pro Person
 - **Instagram-Liste** (Filter „Instagram“): alle aus der Story-Leiste der Instagram-App, ungesehene zuerst, darunter „Angesehen“.
   Profilbilder lädt der Dienst einmal herunter. Pro Zeile ein Knopf, der den Chat mit der Person öffnet (wenn es einen gibt).
 - **Ring ums Profilbild** in der Chatliste und im Chat-Kopf, solange die Person laut Leiste eine Story hat: bunt = neu, grün = Enge
-  Freunde, grau = angesehen (in IDA auf diesem Gerät oder schon in der Instagram-App). Antippen öffnet den Betrachter.
+  Freunde, grau = angesehen (in IDA Chats oder schon in der Instagram-App). Antippen öffnet den Betrachter.
+  Angesehen gilt auf allen Geräten: gemerkt in chats.db (`ig_viewed`), abgeglichen beim Öffnen der App und der Instagram-Liste (nicht live).
 - **Betrachter:** Balken oben, tippen rechts/links = weiter/zurück, gedrückt halten = Pause, nach unten wischen = zu. Die Storys
   lädt der Dienst bei jeder Runde vor (alle mit neuer Story in der Leiste), Antippen zeigt sie dann sofort aus dem Gemerkten –
   auch angesehene lassen sich beliebig oft wieder öffnen. Nur wenn die Leiste etwas Neueres kennt als das Vorgeladene, holt er beim

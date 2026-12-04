@@ -3397,15 +3397,18 @@ function gallery(src) {   // alle Bilder des geladenen Chats, beim angetippten a
   lightbox(null, pics, i);
 }
 // ---------------- Instagram-Storys: Ring ums Profilbild + Betrachter wie in der App (igstories.py) ----------------
-// Bunter Ring = noch nicht angeschaut (merkt sich dieses Gerät), grau = alle gesehen, grün = Enge Freunde dabei.
+// Bunter Ring = noch nicht angeschaut (gilt auf allen Geräten, ig_viewed), grau = alle gesehen, grün = Enge Freunde dabei.
 // Die Person sieht nichts davon – Instagram erfährt nur von Antworten und Likes.
 const IGS_SEEN_KEY = "chats-igs-seen";
 const IGS_SEEN = (() => { try { return new Set(JSON.parse(localStorage.getItem(IGS_SEEN_KEY) || "[]")); } catch { return new Set(); } })();
-function igsSeenAdd(pk) {
-  if (IGS_SEEN.has(pk)) return;
-  IGS_SEEN.add(pk);
+function igsSeenAdd(pks) {   // true = etwas davon war hier noch nicht als angesehen gemerkt
+  const neu = pks.filter((pk) => !IGS_SEEN.has(pk)); if (!neu.length) return false;
+  for (const pk of neu) IGS_SEEN.add(pk);
   try { localStorage.setItem(IGS_SEEN_KEY, JSON.stringify([...IGS_SEEN].slice(-400))); } catch { /* voll */ }
+  return true;
 }
+// Dem Server sagen, damit es auf den anderen Geräten auch grau wird. Geht das schief, holt igTrayLoad es nach.
+const igsSeenSend = (pks) => api("/igstories/viewed", { method: "POST", body: JSON.stringify({ pks }) }).catch(() => {});
 function igRing(c, av) {   // Ring ums Profilbild, solange die Person laut Instagram-Liste eine Story hat
   const it = c && igtFor(c.id); if (!it) return waRing(c, av);
   return `<span class="igring ${igtSeen(it) ? "seen" : ""} ${it.close ? "close" : ""}" data-a="igsview" data-igt="${esc(it.user_pk)}" role="button" aria-label="Story ansehen" title="Story ansehen">${av}</span>`;
@@ -3417,6 +3420,10 @@ async function igTrayLoad() {
   let d; try { d = await api("/igstories/tray"); } catch { return; }
   const was = JSON.stringify(IG_TRAY.items);
   IG_TRAY = { ...d, loaded: true };
+  const its = d.items || [];
+  igsSeenAdd(its.flatMap((it) => it.viewed || []));   // auf einem anderen Gerät angesehen
+  const open = its.flatMap((it) => it.pks.filter((pk) => IGS_SEEN.has(pk) && !it.viewed?.includes(pk)));   // nur hier gemerkt: nachreichen
+  if (open.length) igsSeenSend(open);
   if (was !== JSON.stringify(d.items)) { drawList(); igHeadRing(); }
   else if (S.f === "igst" && !$("#list .igtlist")) drawList();
 }
@@ -4008,7 +4015,7 @@ async function storyView(id, given, start = null) {
   const show = () => {
     cancelAnimationFrame(raf);
     const m = items[i], f = m.files[0], st = m.story;
-    igsSeenAdd(st.pk);
+    if (igsSeenAdd([st.pk]) && !st.wa) igsSeenSend([st.pk]);
     if (st.wa && !st.seen) { st.seen = true; api("/whatsapp/seen", { method: "POST", body: JSON.stringify({ ids: [st.wa] }) }).then(() => { if (S.f === "wast") waChats(); }).catch(() => {}); }   // nur IDA Chats merkt sich das, WhatsApp erfährt nichts
     d.querySelector(".sv-who b").textContent = clean(st.name || st.user);
     const mins = Math.max(1, Math.round((Date.now() - new Date(m.at)) / 60000));
@@ -5618,7 +5625,7 @@ function live(on) {
     if (d.type === "presence" && d.items) { waApplyPres(d.items); return; }   // WhatsApp „online“/offline live nachziehen
     if (d.type === "delivered" && d.items) { waDlvSet(d.items); return; }   // WhatsApp: Nachricht angekommen → Kreis neben der Uhrzeit
     if (d.type === "typing" && d.items) { waApplyTyping(d.items, d.ttl); return; }
-    if (d.type === "igtray") { igTrayLoad(); return; }   // Instagram-Liste: neue Storys (Ring, Filter „Instagram“)   // WhatsApp „schreibt …“ / „nimmt Audio auf …“
+    if (d.type === "igtray") { igTrayLoad(); return; }   // Instagram-Liste: neue Storys (Ring, Filter „Instagram“)
     if (d.type === "sched") { loadSched(); setTimeout(() => { if (S.id) loadMsgs({ quiet: true }); }, 500); return; }   // Geplantes wurde gesendet/geändert
     const gid = d.id && (grpOf(d.id)?.id || d.id);
     if (d.type === "stt") { if (S.id && gid === S.id) loadMsgs({ quiet: true }); return; }   // eine Sprachnachricht wurde umgewandelt: Text laden
@@ -5689,7 +5696,7 @@ document.addEventListener("visibilitychange", () => {
   poll(!document.hidden);
   if (document.hidden) { flushDrafts(); return live(false); }
   loadChats({ quiet: true }); loadPins(); if (S.id) { loadMsgs({ quiet: true }); clearNotes(S.id); }
-  loadMutes(); loadOrg(); loadNames(); loadOwnAv(); loadMerges(); loadComms(); loadSched(); loadDrafts(); loadBm(); loadCodes(); uiLoad(); live(true); checkVersion();
+  loadMutes(); loadOrg(); loadNames(); loadOwnAv(); loadMerges(); loadComms(); loadSched(); loadDrafts(); loadBm(); loadCodes(); igTrayLoad(); uiLoad(); live(true); checkVersion();
 });
 // Nach einem Update: ein offener Tab hätte sonst noch den alten Code im Speicher. Beim Zurückholen (höchstens einmal pro Minute)
 // kurz die Version abfragen und neu laden, wenn sie sich geändert hat und gerade nichts getippt wird.

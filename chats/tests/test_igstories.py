@@ -1,6 +1,7 @@
 """Instagram-Storys (igstories.py): Instagram-Liste, gespeicherte Storys im Verlauf, Abgleich mit dem Dienst igstories."""
 import asyncio
 import json
+import time
 
 import httpx
 import pytest
@@ -14,7 +15,7 @@ API = "/api/v1"
 def clean_tables():
     with store._lock:
         d = igstories._db()
-        for t in ("ig_watch", "ig_stories", "ig_seen", "ig_meta", "ig_likes", "ig_saved"):
+        for t in ("ig_watch", "ig_stories", "ig_seen", "ig_meta", "ig_likes", "ig_saved", "ig_viewed"):
             d.execute(f"DELETE FROM {t}")
         d.commit()
     yield
@@ -297,3 +298,24 @@ def test_instagram_list_view_like_and_save(client, monkeypatch):
         return {}
     monkeypatch.setattr(igstories, "chat_index", none)
     assert client.post(f"{API}/igstories/story/601/save", json={"on": True}).status_code == 409
+
+
+def test_viewed_on_all_devices(client, monkeypatch):
+    """Am Handy angesehen: der Server merkt es und liefert es in der Instagram-Liste mit."""
+    now = int(time.time())
+    base, _ = _fake_service([_story("301", now - 600), _story("302", now - 300)], 2)
+
+    def handler(req):
+        if req.url.path == "/api/v1/tray":
+            return httpx.Response(200, json={"at": now, "items": [{"pk": "7", "username": "melwiesel80", "latest": now - 300}]})
+        return base(req)
+    _patch_service(monkeypatch, handler)
+
+    async def no_chats(fresh=False):
+        return {}
+    monkeypatch.setattr(igstories, "chat_index", no_chats)
+    asyncio.run(igstories.sync())
+    for _ in range(2):   # zweites Mal: nichts Neues
+        assert client.post(f"{API}/igstories/viewed", json={"pks": ["301", "wa:x"]}).status_code == 200
+    it = client.get(f"{API}/igstories/tray").json()["items"][0]
+    assert it["pks"] == ["301", "302"] and it["viewed"] == ["301"]

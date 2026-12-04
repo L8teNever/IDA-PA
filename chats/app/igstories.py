@@ -35,6 +35,7 @@ def _db():
     d.execute("CREATE TABLE IF NOT EXISTS ig_seen (chat TEXT PRIMARY KEY, ts REAL NOT NULL)")
     d.execute("CREATE TABLE IF NOT EXISTS ig_meta (k TEXT PRIMARY KEY, v TEXT)")
     d.execute("CREATE TABLE IF NOT EXISTS ig_likes (pk TEXT PRIMARY KEY, ts REAL NOT NULL)")   # von dir gelikte Storys
+    d.execute("CREATE TABLE IF NOT EXISTS ig_viewed (pk TEXT PRIMARY KEY, ts REAL NOT NULL)")   # hier angesehene Storys, gilt auf allen Geräten
     # gespeicherte Storys (Knopf im Story-Betrachter): erscheinen im Chat mit der Person, nur hier in IDA Chats
     d.execute("CREATE TABLE IF NOT EXISTS ig_saved (pk TEXT PRIMARY KEY, chat TEXT NOT NULL, ts REAL NOT NULL)")
     return d
@@ -128,6 +129,11 @@ def inject(chat_id: str, page: dict, first: bool) -> dict:
     if not extra:
         return page
     return {**page, "items": sorted([*items, *extra], key=lambda m: m.get("at") or "")}
+
+
+def viewed_pks() -> set[str]:
+    with store._lock:
+        return {r[0] for r in _db().execute("SELECT pk FROM ig_viewed").fetchall()}
 
 
 def _live(username: str) -> list[tuple]:
@@ -457,7 +463,7 @@ async def _svc_get(path: str) -> dict:
 @router.get("/igstories/tray")
 async def tray():
     """Wer gerade Storys hat (die Story-Leiste wie in der Instagram-App, vom Dienst gemerkt): neue (noch nicht angesehen) zuerst,
-    dann die neuesten. pks = schon geholte, laufende Storys der Person; known = die neueste davon (ist latest neuer, fehlt eine)."""
+    dann die neuesten. pks = schon geholte, laufende Storys der Person, viewed = davon in IDA Chats angesehen; known = die neueste davon (ist latest neuer, fehlt eine)."""
     svc: dict = {}
     if enabled():
         try:
@@ -465,6 +471,7 @@ async def tray():
         except (httpx.HTTPError, ValueError) as e:
             log.info("Story-Leiste: %s", e)
     items: dict[str, dict] = {}
+    viewed = viewed_pks()
     for t in svc.get("items") or []:
         u = str(t.get("username") or "").lower()
         if not u or not str(t.get("pk") or "").isdigit():
@@ -474,7 +481,7 @@ async def tray():
         items[u] = {"user_pk": str(t["pk"]), "username": u, "name": t.get("full_name") or u, "latest": int(t.get("latest") or 0),
                     "close": bool(t.get("close")) or any(x.get("close") for x in data), "seen_ig": bool(t.get("seen")),
                     "av": f"/api/v1/igstories/avatar/{t['pk']}" if t.get("has_pic") else "",
-                    "pks": [r[0] for r in rows], "known": max((int(x.get("taken_at") or 0) for x in data), default=0)}
+                    "pks": [r[0] for r in rows], "viewed": [r[0] for r in rows if r[0] in viewed], "known": max((int(x.get("taken_at") or 0) for x in data), default=0)}
     idx: dict[str, str] = {}
     if items:
         try:
@@ -486,6 +493,25 @@ async def tray():
         it["chat"], it["list_id"] = chat, _list_id(chat) if chat else ""
     out = sorted(items.values(), key=lambda x: (x["seen_ig"], -x["latest"]))
     return {"enabled": enabled(), "at": int(svc.get("at") or 0), "items": out}
+
+
+class ViewedIn(BaseModel):
+    pks: list[str] = Field(default_factory=list, max_length=1000)
+
+
+@router.post("/igstories/viewed")
+async def mark_viewed(body: ViewedIn):
+    """Storys als angesehen merken – auf allen Geräten. Instagram und die Person erfahren davon nichts."""
+    pks = {p for p in body.pks if p.isdigit() and len(p) <= 30}
+    new = sorted(pks - viewed_pks())
+    if new:
+        now = time.time()
+        with store._lock:
+            d = _db()
+            d.executemany("INSERT OR IGNORE INTO ig_viewed (pk, ts) VALUES (?, ?)", [(p, now) for p in new])
+            d.execute("DELETE FROM ig_viewed WHERE ts < ?", (now - 3 * 86400,))   # Storys laufen nach 24 Std. ab
+            d.commit()
+    return {"ok": True}
 
 
 @router.get("/igstories/avatar/{pk}")
