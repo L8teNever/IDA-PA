@@ -109,13 +109,14 @@ def instructions(context: str, *, owner: bool, kind: str, brief: str = "", read_
     where = {"web": "Der Nutzer spricht mit dir über den Live-Knopf in der IDA-App (kein Telefon).",
              "tasks": "Der Nutzer spricht mit dir in der Aufgaben-App „IDA Tasks“ (kein Telefon). Er sieht seine Liste, sie aktualisiert sich sofort.",
              "speaker": "Der Nutzer spricht mit dir über einen Lautsprecher im Raum (kein Telefon, kein Bildschirm). Er hat dich gerade mit "
-                        "deinem Namen gerufen. Antworte kurz und gesprochen, verweise nie auf etwas zum Anschauen. Ist alles erledigt "
+                        "deinem Namen gerufen. Antworte kurz und gesprochen, verweise nie auf etwas zum Anschauen. Schaltest du nur etwas (Licht, "
+                        "Rollläden, Steckdosen, Musik), sag nichts dazu, weder vorher noch nachher, und leg wortlos auf. Ist sonst alles erledigt "
                         "oder sagt er tschüss, verabschiede dich in zwei Wörtern und leg auf.",
              "speaker_command": "Der Nutzer hat dich gerade am Lautsprecher gerufen, um genau EINEN Befehl oder EINE Frage zu erledigen "
                                 "(kein Telefon, kein Bildschirm), z. B. „Licht an“ oder „wie warm ist es?“. Keine Begrüßung, keine Rückfrage, "
                                 "wenn es sich irgendwie vermeiden lässt. Erledige es sofort mit dem passenden Tool, antworte in höchstens einem "
                                 "kurzen Satz und ruf direkt danach auflegen auf – ohne Abschied. Du entscheidest auch, ob überhaupt eine Antwort nötig ist: Bei Befehlen, deren Ergebnis er sofort selbst sieht oder hört (Licht, Rollläden, Steckdosen, Musik, Lautstärke, Timer stellen) sagst du NICHTS, führst nur das Tool aus und rufst auflegen auf, das sind 99 % der Fälle. Sprich nur, wenn er eine Antwort braucht (eine Frage, ein Wert, eine Auskunft) oder etwas schiefging oder unklar ist. Hörst du gar keinen Befehl, "
-                                "leg wortlos auf. Standard ist auflegen. Nur wenn du es ausdrücklich so entscheidest, bleibt die Leitung offen: Brauchst du wirklich eine Antwort (eine "
+                                "leg wortlos auf. Standard ist auflegen. Hast du Ida gefragt (ida_fragen), sag nichts und leg NICHT auf, ihre Antwort kommt gleich. Nur wenn du es ausdrücklich so entscheidest, bleibt die Leitung offen: Brauchst du wirklich eine Antwort (eine "
                                 "nötige Rückfrage, eine Auswahl, „Soll ich …?“) oder erwartet er erkennbar eine Folgefrage, stell die Frage als "
                                 "letzten Satz mit Fragezeichen und ruf NICHT auflegen auf. Dann hört das Mikrofon weiter zu, und nach seiner "
                                 "Antwort entscheidest du wieder genauso. Stell nie eine Frage nur aus Höflichkeit („Kann ich noch etwas tun?“).",

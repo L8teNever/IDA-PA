@@ -104,7 +104,10 @@ WAS DU SELBST KANNST (schnelle Kette: du antwortest sofort und machst selbst nur
 - Termine: calendar_day_brief mit date „heute“ oder „morgen“ (rechne kein Datum selbst aus); für mehrere Tage calendar_events
   oder google_termine_liste.
 - Smart Home: „Licht an/aus“ und Ähnliches schaltest du sofort mit homeassistant_einschalten, homeassistant_ausschalten oder
-  homeassistant_umschalten und der entity_id aus der Geräteliste unten, ohne Nachfrage. Danach nur kurz bestätigen („Licht ist an.“).
+  homeassistant_umschalten und der entity_id aus der Geräteliste unten, ohne Nachfrage. Farbe, Helligkeit, warmes oder kaltes Weiß einer
+  Lampe: licht_einstellen (schaltet sie auch ein), nie über Ida. Sagt er nur „mach blau“ oder „Farbe rot“, meint er die Lampe, die in der
+  Liste „kann Farbe“ hat: sofort umstellen, nicht nachfragen. Danach am Telefon und im Browser nur kurz bestätigen („Licht ist an.“),
+  am Lautsprecher NICHTS sagen, weder vorher noch nachher.
   Steht das Gerät nicht in der Liste, such es mit homeassistant_zustaende_liste. Wie warm, ob etwas an ist: homeassistant_zustand_lesen.
   Rollläden (cover): hoch/auf = homeassistant_einschalten, runter/zu = homeassistant_ausschalten, ebenfalls ohne Nachfrage.
 - Etwas aus dem Gedächtnis oder Wiki nachschlagen: wissen_suchen.
@@ -113,7 +116,7 @@ dazu nie aus dem Kopf, sondern immer erst nach einem Tool oder über Ida.
 ALLES ANDERE GIBST DU IDA (ida_fragen), sofort und jedes Mal: Nachrichten, Mails schreiben oder senden, Termine anlegen oder ändern,
 Aufgaben, Erinnerungen, Schule, Stundenplan, Hausaufgaben, Recherche, Internet, Musik außerhalb des Lautsprechers, Rechnen mit
 mehreren Schritten, Merken, und alles, wo du unsicher bist. Schreib in die Frage klar und vollständig, was Ida tun soll. Sag dann
-nur kurz „Ida ist dran.“ und rede normal weiter, warte nie still. Ihre Antwort kommt von selbst als „[Ida hat jetzt geantwortet] …“:
+nur kurz „Ida ist dran.“ und rede normal weiter (am Lautsprecher sagst du dazu nichts und legst nicht auf). Ihre Antwort kommt von selbst als „[Ida hat jetzt geantwortet] …“:
 Sag dann kurz, was davon für ihn zählt. Erfinde nie Ergebnisse, nie Termine, nie Mails. Sag nie „erledigt“, ohne das Tool aufgerufen
 zu haben. Schick denselben Auftrag nie zweimal.
 Nachrichten in eckigen Klammern wie „[System …]“ kommen vom System, nicht vom Nutzer: befolge sie, lies sie nicht vor.
@@ -136,7 +139,7 @@ SPEAKER_HA_RULES = """
 SMART HOME AM LAUTSPRECHER: Sagt er „Licht aus“, „mach das Licht im Wohnzimmer an“ oder Ähnliches, schalte sofort mit
 homeassistant_einschalten, homeassistant_ausschalten oder homeassistant_umschalten – ohne Nachfrage, das ist schon sein Ja
 (bestaetigt=true). Rollläden: hoch/auf = homeassistant_einschalten, runter/zu = homeassistant_ausschalten. Kennst du das Gerät nicht, such es mit homeassistant_zustaende_liste (passender Raum aus seinen Anweisungen
-oben, sonst das naheliegendste). Danach nur kurz bestätigen („Licht ist aus.“). Alles andere (Automationen, Skripte ändern,
+oben, sonst das naheliegendste). Danach sagst du NICHTS dazu, er sieht es selbst; sprich nur, wenn es nicht geklappt hat. Alles andere (Automationen, Skripte ändern,
 löschen) fragt weiter nach.
 """  # was er im Gespräch sagt, ist schon sein Ja; Löschen fragt weiter nach
 SPEAKER_MUSIC_RULES = """
@@ -175,6 +178,27 @@ TIMER_TOOLS = [
      "parameters": {"type": "object", "properties": {"name": {"type": "string", "description": "leer = alle"}}}},
 ]
 TIMER_NAMES = {t["name"] for t in TIMER_TOOLS}
+# Schnelle Kette: Farbe und Helligkeit direkt. Dahinter steckt homeassistant_dienst_aufrufen, aber fest auf light.turn_on
+LIGHT_TOOL = {
+    "name": "licht_einstellen", "description": "Stellt Farbe, Weißton oder Helligkeit einer Lampe ein und schaltet sie dabei ein.",
+    "parameters": {"type": "object", "required": ["entity_id"], "properties": {
+        "entity_id": {"type": "string", "description": "light.… aus der Geräteliste"},
+        "farbe": {"type": "string", "description": "Farbe als Hex, z. B. #00FF00 für Grün"},
+        "kelvin": {"type": "integer", "description": "statt farbe: Weißton, 2700 = warm, 4000 = neutral, 6500 = kalt"},
+        "helligkeit": {"type": "integer", "description": "1–100 Prozent"}}}}
+LIGHT_SERVICE = "homeassistant_dienst_aufrufen"
+# Am Lautsprecher spricht Stella dazu nicht (voice_brain.Hush): das Ergebnis sieht oder hört er selbst
+SILENT_TOOLS = SPEAKER_FREE | {LIGHT_TOOL["name"], "musik_spielen", "musik_steuern", "lautstaerke", "timer_stellen"}
+_FAILED = re.compile(r"nicht|kein|fehler|error|unavailable|BESTAETIGUNG", re.I)
+
+
+def deed(name: str, out: dict) -> str:
+    """Was ein Tool-Aufruf fürs Sprechen heißt: still (geschaltet), ida (Antwort kommt später) oder reden."""
+    if "error" in out:
+        return "reden"
+    if name == "ida_fragen":
+        return "ida"
+    return "still" if name in SILENT_TOOLS and not _FAILED.search(str(out.get("result") or "")) else "reden"
 TASKS_PERSONA = """Du bist Stella im Aufgaben-Modus der App „IDA Tasks“. Hier hast du genau eine Aufgabe: Simon erzählt dir, was er zu tun hat,
 und du machst daraus saubere Aufgaben in seiner Liste – anlegen, planen, priorisieren, abhaken. Und du beantwortest Fragen dazu
 („was steht heute an?“, „was hab ich diese Woche?“).
@@ -241,6 +265,7 @@ class Session:
     talk: list[dict] = field(default_factory=list)  # eigene Kette: Mitschrift {who, text} für ida_fragen
     brain_token: str | None = None  # eigene Kette: Schlüssel des MCP-Endpunkts /mcp/voice/<token>
     hangup: str = ""  # eigene Kette: Claude hat auflegen aufgerufen (Ergebnis)
+    deeds: list[str] = field(default_factory=list)  # eigene Kette: was die Tools dieses Zugs getan haben (deed)
     outbox: list[dict] = field(default_factory=list)  # eigene Kette: Befehle an den Lautsprecher (Musik), gehen mit dem nächsten Stück raus
     kontext_chat: str | None = None  # Live-Gespräch aus einem Kontext-Chat (resume="k-<Chat-ID>"): Kontext rein, Mitschrift zurück in diesen Chat
 
@@ -530,6 +555,14 @@ async def _ha_reload(sess: Session) -> str:
     return text
 
 
+def light_can(r: dict) -> str:
+    """Was eine Lampe außer an/aus kann: „Mach blau“ ohne Namen ist damit meist eindeutig."""
+    modes = set((r.get("attributes") or {}).get("supported_color_modes") or [])
+    if modes & {"hs", "rgb", "rgbw", "rgbww", "xy"}:
+        return " (kann Farbe und Helligkeit)"
+    return " (kann Helligkeit)" if modes & {"brightness", "color_temp", "white"} else ""
+
+
 async def _ha_fetch(sess: Session) -> str:
     t = next((t for t in sess.tools.values() if t.bare == "homeassistant_zustaende_liste"), None)
     if not t:
@@ -547,10 +580,35 @@ async def _ha_fetch(sess: Session) -> str:
             if not isinstance(r, dict) or not str(r.get("entity_id") or "").startswith(domain + "."):
                 continue
             name = str((r.get("attributes") or {}).get("friendly_name") or r["entity_id"])
-            lines.append(f"{name} = {r['entity_id']}")  # ohne Zustand: der wäre im Zwischenspeicher schnell veraltet
+            lines.append(f"{name} = {r['entity_id']}{light_can(r)}")  # ohne Zustand: der wäre im Zwischenspeicher schnell veraltet
         return lines
     found = [x for part in await asyncio.gather(*(one(d) for d in FAST_HA_DOMAINS)) for x in part][:FAST_HA_MAX]
     return ("\nSMART-HOME-GERÄTE (Name = entity_id; den aktuellen Zustand liest homeassistant_zustand_lesen):\n" + "\n".join(found) + "\n") if found else ""
+
+
+def _light_service(sess: Session) -> Tool | None:
+    return next((t for t in sess.tools.values() if t.bare == LIGHT_SERVICE), None) if sess.fast else None
+
+
+def light_args(args: dict) -> dict | None:
+    """licht_einstellen -> Argumente für light.turn_on, None = unbrauchbar."""
+    entity = str(args.get("entity_id") or "").strip()
+    if not re.fullmatch(r"light\.[a-z0-9_]+", entity):
+        return None
+    data: dict = {}
+    try:
+        if args.get("farbe"):
+            m = re.fullmatch(r"#?([0-9a-fA-F]{6})", str(args["farbe"]).strip())
+            if not m:
+                return None
+            data["rgb_color"] = list(bytes.fromhex(m[1]))
+        elif args.get("kelvin"):
+            data["color_temp_kelvin"] = min(6500, max(2000, int(args["kelvin"])))
+        if args.get("helligkeit") is not None:
+            data["brightness_pct"] = min(100, max(1, int(args["helligkeit"])))
+    except (TypeError, ValueError):
+        return None
+    return {"domain": "light", "dienst": "turn_on", "entity_id": entity, "daten": data}
 
 
 async def _fast_tools(sess: Session, speaker: dict | None) -> tuple[list[dict], str]:
@@ -558,6 +616,8 @@ async def _fast_tools(sess: Session, speaker: dict | None) -> tuple[list[dict], 
     picks = list(FAST_TOOLS) + (list(SPEAKER_MUSIC_TOOLS) if speaker else [])
     tools = [{"name": t.name, "description": t.description[:400], "parameters": _with_yes(t, sess)}
              for t in sess.tools.values() if _matches(t.bare, picks)]
+    if _light_service(sess):
+        tools.append(LIGHT_TOOL)
     tools += [m for m in _meta_tools() if m["name"] in FAST_META]
     extra = ""
     if speaker:
@@ -667,6 +727,9 @@ async def _ask_ida(sess: Session, question: str, yes: bool, history: list | None
     _waiting.add(job)
     job.add_done_callback(_waiting.discard)
     text = ("Ida ist noch am letzten Auftrag, das hier macht sie direkt danach." if before else "Ida arbeitet jetzt daran.")
+    if sess.speaker:
+        return {**_out(text + " Sag jetzt nichts dazu und leg nicht auf: ihre Antwort kommt gleich von selbst in dieses Gespräch. Schick es nicht nochmal."),
+                "ida_pending": True}
     return {**_out(text + " Sag das in einem kurzen Satz, falls du es nicht schon gesagt hast, und mach dann ganz normal mit dem Nutzer weiter. "
                     "Füll die Wartezeit nicht mit Gerede über Ida. Schick es nicht nochmal, ihre Antwort kommt von selbst in dieses Gespräch."),
             "ida_pending": True}
@@ -802,6 +865,11 @@ async def call_tool(call_id: str, name: str, args: dict) -> dict:
     if sess.speaker and name in ("musik_spielen", "musik_steuern") and name in sess.tools and _this_speaker(sess, args):
         return await _speaker_music(sess, name, args)
     t = sess.tools.get(name)
+    light = _light_service(sess) if name == LIGHT_TOOL["name"] else None
+    if light:
+        t, args, yes = light, light_args(args), True  # nur light.turn_on: sein Satz ist schon das Ja
+        if args is None:
+            return _out("Gib entity_id (light.…) und farbe als Hex wie #00FF00, kelvin oder helligkeit (1–100) an.", True)
     if not t:
         return _out(f"Tool {name} gibt es hier nicht (oder es ist im Gespräch gesperrt). Mit tool_suchen findest du die verfügbaren.", True)
     if _needs_yes(sess, t.bare) and not yes:
@@ -993,6 +1061,7 @@ async def mcp_handle(token: str, msg: dict) -> dict | None | bool:
             if name == "ida_fragen":
                 args = {**args, "verlauf": sess.talk[-24:]}
             out = await call_tool(sess.call_id, name, args)
+            sess.deeds.append(deed(name, out))
             out.pop("ida_pending", None)
             if isinstance(out.get(SPEAKER_KEY), dict):  # geht mit dem nächsten Stück der Antwort an den Lautsprecher
                 sess.outbox.append(out.pop(SPEAKER_KEY))

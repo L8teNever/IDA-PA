@@ -155,8 +155,8 @@ class Settings(BaseSettings):
     # unfertig, gilt er erst nach der längeren Pause als fertig. Schwelle: ab dieser Wahrscheinlichkeit „fertig“.
     voice_fast_vad_silence_ms: int = 200  # Server-VAD (Lautsprecher, Browser): so kurz, weil smart-turn danach entscheidet
     voice_fast_pause_ms: int = 250
-    voice_fast_fallback_ms: int = 1200
-    voice_fast_turn_threshold: float = 0.5
+    voice_fast_fallback_ms: int = 1800  # klingt der Satz unfertig: so lange Stille, bis er trotzdem gilt
+    voice_fast_turn_threshold: float = 0.65  # ab so sicher gilt der Satz sofort als fertig
     voice_fast_max_tokens: int = 220  # Deckel pro Antwort (Kosten)
     voice_brain_idle_min: int = 20  # Claude-Prozess eines Gesprächs, das nichts mehr tut, wird danach beendet
 

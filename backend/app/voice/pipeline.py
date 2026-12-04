@@ -37,6 +37,10 @@ Spracherkennung (kann Hörfehler enthalten – deute sie sinnvoll, frag nur bei 
 """.strip()
 
 
+ONESHOT_IDA_S = 50  # Befehls-Modus: so lange bleibt die Leitung für Idas Antwort offen
+KEEP_LINE_S = 3
+
+
 class PipelineSession:
     def __init__(self, settings, *, instructions: str, ida: Ida, call_id: str, engine: dict, sink: live.Sink, kickoff: str,
                  client_vad: bool, farewell_hangup: bool = True, oneshot: bool = False, stt_transport: Any = None, tts_transport: Any = None,
@@ -76,12 +80,17 @@ class PipelineSession:
         self._gen = 0  # zählt Unterbrechungen: Sätze einer älteren Antwort werden nicht mehr gesprochen
         self._in_turn = False
         self._cut = ""  # was Stella gesagt hatte, als sie unterbrochen wurde
+        self._turn_gen = 0  # _gen des laufenden Zugs
+        self._held: list[str] = []  # Sätze, die wegen einer Unterbrechung nicht gesprochen wurden (war es nur ein Geräusch: nachholen)
+        self._late: tuple[str, str, bool, str] | None = None  # (who, gesagt, ok, hangup) eines unterbrochenen Zugs, der inzwischen fertig ist
+        self._unheard = ""  # was der Nutzer gesagt hat, worauf er noch keine Antwort gehört hat, weil er weitergeredet hat
         self._turn_said = ""
         self._hung = False
         self._last_user = 0.0
         self._ida_waiting: asyncio.Task | None = None
         self._ida_again = False
         self._stt_errors = 0
+        self._said_by_user = ""
         # Zeiten des laufenden Befehls (für die Anzeige am Lautsprecher)
         self._speech_end = 0.0  # Nutzer hat aufgehört zu reden
         self._heard: dict = {}  # Satz abgeschlossen, Erkennung fertig
@@ -189,6 +198,7 @@ class PipelineSession:
         if rec is None or len(rec) < MIN_UTTERANCE_MS * IN_RATE * 2 // 1000:
             if stt:
                 stt.cancel()
+            await self._false_alarm()
             return
         await self._audio_q.put((bytes(rec), self._speech_end or time.monotonic(), time.monotonic(), stt))
 
@@ -200,6 +210,24 @@ class PipelineSession:
         if self._turn_said.strip():
             self._cut = self._turn_said.strip()
         await self.sink.interrupted()
+
+    async def _false_alarm(self) -> None:
+        """Was Stella unterbrochen hat, war nur ein Geräusch: ihre Antwort gilt doch, sonst bliebe es still und die Leitung offen."""
+        if self._rec is not None or not self._inbox.empty() or not self._audio_q.empty() or self._hung:
+            return
+        if self._in_turn:
+            self._gen = self._turn_gen
+        elif self._late:
+            (who, before, ok, hangup), self._late, self._unheard = self._late, None, ""
+            self._turn_said = ""
+            await self._speak_held(self._gen)
+            said, self._turn_said = self._turn_said, ""
+            self._after(who, before + said, ok, hangup)
+
+    async def _speak_held(self, gen: int) -> None:
+        held, self._held = self._held, []
+        for sentence in held:
+            await self._speak(sentence, gen)
 
     def _playing(self) -> bool:
         try:
@@ -223,6 +251,7 @@ class PipelineSession:
                 continue
             log.info("voice stt ms=%d chars=%d", (time.monotonic() - t0) * 1000, len(text))
             if not text:
+                await self._false_alarm()
                 continue
             self._heard = {"spoke_end": spoke_end, "closed": t0, "text_at": time.monotonic()}
             self._note("user", text)
@@ -241,6 +270,12 @@ class PipelineSession:
                 if self._cut:
                     text = f"[System: Du wurdest unterbrochen, gesagt hattest du bis dahin nur: „{self._cut[-300:]}“]\n{text}"
                     self._cut = ""
+                if self._unheard:
+                    text, before = (f"[System: Er hat weitergeredet, bevor du antworten konntest, deine letzte Antwort hat er nicht gehört. Davor sagte er: "
+                                    f"„{self._unheard[-500:]}“. Beides gehört zusammen, antworte auf das Ganze und wiederhole keine schon erledigte Aktion.]\n{text}"), f"{self._unheard} {text}"
+                else:
+                    before = text
+                self._unheard, self._said_by_user = "", before
             else:
                 text = SYSTEM + text
             try:
@@ -251,15 +286,16 @@ class PipelineSession:
                 await self._speak("Da ist gerade etwas schiefgelaufen. Sag es bitte nochmal.", self._gen)
 
     async def _turn(self, who: str, text: str) -> None:
-        gen = self._gen
+        gen = self._turn_gen = self._gen
         self._in_turn = True
         self._turn_said = ""
-        buf, hangup, ok, error = "", "", True, ""
+        self._held, self._late = [], None
+        buf, hangup, ok, error, asked_ida = "", "", True, "", False
         t0, first = time.monotonic(), None
         heard, self._heard = (self._heard if who == "user" else {}), {}
         self._first_audio, self._tts_ms = 0.0, 0
         self._filler_said = False
-        async for ev in self.brain.turn(text, "system" if who == "system" else "user", alive=lambda: gen == self._gen and not self.closed):
+        async for ev in self.brain.turn(text, "user" if who == "user" else "system", alive=lambda: gen == self._gen and not self.closed):
             t = ev.get("t")
             if t == "text":
                 first = first or time.monotonic() - t0
@@ -272,7 +308,8 @@ class PipelineSession:
                 await self.sink.tool(name, bool(ev.get("running")))
                 if ev.get("running") and not buf.strip():
                     await self._filler(name, gen)
-                if ev.get("running") and name == "ida_fragen":
+                if not ev.get("running") and name == "ida_fragen":  # erst jetzt läuft der Auftrag bei IDA – vorher hieße es „nichts offen“
+                    asked_ida = True
                     self._ida_pending()
             elif t == "music":
                 await live.send_music(self.sink, ev)
@@ -283,6 +320,8 @@ class PipelineSession:
                 ok, error, hangup = bool(ev.get("ok")), str(ev.get("error") or ""), str(ev.get("hangup") or "")
         if buf.strip():
             await self._speak(buf, gen)
+        if gen == self._gen:
+            await self._speak_held(gen)
         log.info("voice turn first_text_ms=%s total_ms=%d ok=%s", int(first * 1000) if first else "-", (time.monotonic() - t0) * 1000, ok)
         said, self._turn_said = self._turn_said, ""
         self._in_turn = False
@@ -292,24 +331,45 @@ class PipelineSession:
         if not ok and not said.strip() and gen == self._gen:
             log.warning("Claude: %s", error)
             await self._speak("Ich komme gerade nicht an mein Gehirn. Versuch es gleich nochmal.", gen)
+            said = "?"  # Leitung bleibt offen, er soll es nochmal sagen können
+        if asked_ida and self.oneshot:  # Idas Antwort soll noch aus dem Lautsprecher kommen, danach wird aufgelegt
+            hangup = ""
+        if gen == self._gen:
+            self._after(who, said, ok, hangup)
+            return
+        # Er redet weiter: nicht mitten in seinem Satz auflegen. Was er jetzt sagt, entscheidet (oder _false_alarm, wenn es nur ein Geräusch war).
+        self._late = (who, said, ok, hangup)
+        if who == "user" and not said.strip():
+            self._unheard = self._said_by_user
+
+    def _after(self, who: str, said: str, ok: bool, hangup: str) -> None:
+        """Zug zu Ende: auflegen oder offen bleiben?"""
         if hangup:
             self._hang_up(hangup)
-        elif self.oneshot and who == "user" and said.strip() and gen == self._gen and not live.asks_back(said) and not (self._ida_waiting and not self._ida_waiting.done()):
-            self._hang_up("Befehl erledigt.")
-        elif self.farewell_hangup and gen == self._gen and live.FAREWELL.search(said):
+        elif self.oneshot and ok and who in ("user", "ida") and not live.asks_back(said) and not (self._ida_waiting and not self._ida_waiting.done()):
+            self._hang_up("Befehl erledigt.")  # auch ohne ein Wort: bei Licht & Co. sagt sie nichts
+        elif self.farewell_hangup and live.FAREWELL.search(said):
             self._spawn(self._farewell(time.monotonic()))
 
     async def _speak(self, text: str, gen: int) -> None:
         text = speech.speakable(text)
-        if not text or gen != self._gen or self.closed:
+        if not text or self.closed:
             return
+        if gen != self._gen:
+            self._held.append(text)
+            return
+        if self._held:  # vor einem Geräusch zurückgehalten: zuerst
+            await self._speak_held(gen)
         t_tts = time.monotonic()
         try:
             pcm = await speech.synthesize(self.s, text, self.voice, self.speed, transport=self._tts_transport)
         except Exception as e:  # noqa: BLE001 – dann wenigstens als Text
             log.warning("Sprachausgabe fehlgeschlagen: %s", e)
             pcm = b""
-        if gen != self._gen or self.closed:
+        if self.closed:
+            return
+        if gen != self._gen:
+            self._held.append(text)
             return
         if pcm:
             self.heard_audio = True
@@ -341,6 +401,20 @@ class PipelineSession:
         self._ida_again = True
         if not (self._ida_waiting and not self._ida_waiting.done()):
             self._ida_waiting = self._spawn(self._await_ida())
+            if self.quiet:
+                self._spawn(self._keep_line(self._ida_waiting))
+
+    async def _keep_line(self, waiting: asyncio.Task) -> None:
+        """Der Lautsprecher legt nach ein paar Sekunden Stille selbst auf: bis Idas Antwort zu hören ist, ab und zu ein Lebenszeichen.
+        Dauert es länger, endet das Gespräch, und ihre Antwort kommt als Nachricht."""
+        end = time.monotonic() + ONESHOT_IDA_S
+        while not self.closed and not self._hung and (not waiting.done() or self._in_turn or not self._inbox.empty()):
+            if time.monotonic() > end and not (self._in_turn or not self._inbox.empty()):
+                if self.oneshot:
+                    self._hang_up("Ida arbeitet noch daran, die Antwort kommt als Nachricht.")
+                return
+            await self.sink.tool("ida_fragen", True)
+            await asyncio.sleep(KEEP_LINE_S)
 
     async def _await_ida(self) -> None:
         misses = 0
@@ -358,7 +432,7 @@ class PipelineSession:
                 self._note("ida", answer)
                 await self.sink.text("ida", answer)
                 await self._quiet()
-                await self._inbox.put(("system", live.LiveSession._ida_turn(self, answer, bool(r.get("ok")))))  # type: ignore[arg-type]
+                await self._inbox.put(("ida", live.LiveSession._ida_turn(self, answer, bool(r.get("ok")))))  # type: ignore[arg-type]
             elif r.get("gone"):
                 if not self._ida_again:
                     return

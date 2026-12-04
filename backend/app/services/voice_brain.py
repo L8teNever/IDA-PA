@@ -7,6 +7,7 @@ Die Tools sind dieselben wie bei Gemini Live: Claude bekommt sie über den MCP-E
 """
 import asyncio
 import logging
+import re
 import secrets
 import time
 from collections.abc import AsyncIterator
@@ -102,6 +103,68 @@ def _note(sess, who: str, text: str) -> None:
         sess.talk = (sess.talk + [{"who": who, "text": text[:1200]}])[-40:]
 
 
+QUESTION = re.compile(r"\?|^\W*(wie|was|wann|wer|wo|warum|wieso|welche\w*|wieviel|sag|erzähl\w*|erklär\w*)\b", re.I)
+
+
+class Hush:
+    """Am Lautsprecher sagt Stella zu bloßem Schalten nichts („Licht ist an.“) und zu ida_fragen auch nicht. Im Prompt steht das
+    auch, aber die Modelle halten sich nicht daran. Gesprochen wird trotzdem bei Fehlern, Rückfragen und wenn er etwas gefragt hat."""
+    HOLD = 120  # so viele Zeichen warten höchstens ab, ob noch ein Tool kommt
+
+    def __init__(self, sess, text: str):
+        self.sess = sess if sess is not None and sess.speaker else None
+        self.asked = bool(QUESTION.search(text))
+        self.waiting = True  # noch kein Tool in diesem Zug: „Das Licht geht gleich an.“ käme sonst vor dem Schalten durch
+        self.pre = self.held = ""
+        self.said = False
+        if sess is not None:
+            sess.deeds.clear()
+
+    def _quiet(self) -> bool:
+        d = set(self.sess.deeds)
+        return bool(d) and "reden" not in d and ("ida" in d or not self.asked)
+
+    def _speak(self, piece: str) -> str:
+        self.said = self.said or bool(piece)
+        return piece
+
+    def text(self, piece: str) -> str:
+        """Was davon jetzt gesprochen wird."""
+        if self.sess is None:
+            return piece
+        if self.waiting:
+            self.pre += piece
+            return self._release() if len(self.pre) > self.HOLD else ""
+        if self._quiet() or (self.sess.hangup and self.said):  # nach auflegen wiederholen die Modelle gern ihren Satz
+            self.held += piece
+            return ""
+        return self._speak(piece)
+
+    def _release(self) -> str:
+        self.waiting, out, self.pre = False, self.pre, ""
+        return self._speak(out)
+
+    def tool(self, name: str) -> str:
+        """Ein Tool startet: was davor kam, war Ankündigung – außer vor auflegen, da war es die Antwort."""
+        if self.sess is None or not self.waiting:
+            return ""
+        if name == "auflegen":
+            return self._release()
+        self.waiting = False
+        return ""
+
+    def rest(self) -> str:
+        """Am Ende: Antworten ohne Tool, Rückfragen und alles, was sonst ganz unter den Tisch fiele."""
+        if self.sess is None or self.said:
+            return ""
+        if self.waiting:
+            return self._release()
+        for part in (self.held, self.pre):
+            if part.rstrip(' "“”').endswith("?"):
+                return part
+        return "" if self._quiet() else self.pre
+
+
 async def turn(call_id: str, text: str, who: str = "user") -> AsyncIterator[dict]:
     """Ein Zug: {"t": "text", "text"} während Claude schreibt, {"t": "tool", "name", "running"} um Tool-Aufrufe,
     am Ende {"t": "done", "ok", "error"?, "hangup"?}. who="system": Hinweis vom System (Ida ist fertig, Begrüßung …), nicht vom Nutzer."""
@@ -116,13 +179,18 @@ async def turn(call_id: str, text: str, who: str = "user") -> AsyncIterator[dict
     names: dict[str, str] = {}
     said: list[str] = []
     result: dict = {"ok": False, "result": "Keine Antwort"}
+    hush = Hush(sess, text if who == "user" else "")
     async for ev in b.conv.send(text):
         b.last = time.monotonic()
         if ev["type"] == "text":
-            said.append(ev["text"])
-            yield {"t": "text", "text": ev["text"]}
+            if piece := hush.text(ev["text"]):
+                said.append(piece)
+                yield {"t": "text", "text": piece}
         elif ev["type"] == "tool":
             names[ev["id"]] = ev["name"]
+            if piece := hush.tool(ev["name"]):
+                said.append(piece)
+                yield {"t": "text", "text": piece}
             yield {"t": "tool", "name": ev["name"], "running": True}
         elif ev["type"] == "tool_result":
             yield {"t": "tool", "name": names.get(ev["id"], ""), "running": False}
@@ -130,6 +198,9 @@ async def turn(call_id: str, text: str, who: str = "user") -> AsyncIterator[dict
                 yield {"t": "music", **sess.outbox.pop(0)}
         elif ev["type"] == "done":
             result = ev
+    if piece := hush.rest():
+        said.append(piece)
+        yield {"t": "text", "text": piece}
     _note(sess, "stella", "".join(said))
     while sess is not None and sess.outbox:  # falls kein tool_result kam
         yield {"t": "music", **sess.outbox.pop(0)}

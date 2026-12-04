@@ -157,6 +157,12 @@ Mikro ─► VAD ─► nach VOICE_FAST_PAUSE_MS: smart-turn-v2 (Cloudflare) pr�
   Ida arbeitet im Hintergrund, ihre Antwort kommt wie bei den anderen Modi von selbst ins Gespräch.
 - **Gehirn (Standard Claude):** Claude sieht über `/mcp/voice/<token>` nur die schnellen Tools oben. Gemessen (23.11.2026): Haiku
   ~0,9 s bis zum ersten Wort – der Großteil der Wartezeit sind Pause und Erkennen, nicht das Modell. Darum ist Haiku Standard.
+- **Lampenfarbe und Helligkeit** schaltet Stella selbst (`licht_einstellen`, fest auf `light.turn_on`), ohne Ida.
+- **Schweigen am Lautsprecher:** Zu bloßem Schalten und zu `ida_fragen` sagt sie nichts. Das regelt `voice_brain.Hush`, weil sich die Modelle
+  nicht an den Prompt halten. Fehler, Rückfragen und Antworten auf Fragen spricht sie weiter.
+- **Ausreden lassen:** Klingt der Satz unfertig, gilt er erst nach 1,8 s Stille (`VOICE_FAST_FALLBACK_MS`). Redet der Nutzer weiter, während sie
+  denkt, legt sie nicht auf und bekommt beide Teile zusammen. War es nur ein Geräusch, gilt ihre Antwort.
+- **Idas Antwort:** Im Befehls-Modus bleibt die Leitung bis zu 50 s dafür offen, danach kommt sie als Nachricht.
 - **Workers AI (wählbar):** phonellm ~0,3–0,5 s, grob 25 Neurons pro Satz; Llama 4 Scout und Llama 3.3 70B langsamer und teurer.
   Im Test hat phonellm bei Schule, Uhrzeit und „Merken“ Antworten erfunden statt Ida zu fragen – nur zum Ausprobieren.
 - **Prompt klein:** nur Persona, Gedächtnis (15 Einträge, 2.500 Zeichen), Sprech-Regeln, kein Wiki und keine Liste aller Apps.

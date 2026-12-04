@@ -284,6 +284,200 @@ def test_pipeline_oneshot_stays_open_when_stella_asks():
     asyncio.run(go())
 
 
+async def _say(s, n=8000):
+    await s.activity_start()
+    await s.send_audio(b"\x00\x01" * n)
+    await s.activity_end()
+
+
+class SlowIda(FakeIda):
+    """Denkt nach, bis go gesetzt ist."""
+    def __init__(self, answers):
+        super().__init__(answers)
+        self.go = asyncio.Event()
+
+    async def brain_turn(self, call_id, text, who="user"):
+        if not self.turns:
+            self.turns.append((who, text))
+            await self.go.wait()
+            for ev in next(v for k, v in self.answers.items() if k in text):
+                yield ev
+            return
+        async for ev in super().brain_turn(call_id, text, who):
+            yield ev
+
+
+def test_pipeline_oneshot_hangs_up_without_a_word():
+    """„Licht an“: nur schalten, nichts sagen – und trotzdem auflegen."""
+    async def go():
+        ida = FakeIda({"Licht": [{"t": "tool", "name": "homeassistant_einschalten", "running": True},
+                                 {"t": "tool", "name": "homeassistant_einschalten", "running": False}, {"t": "done", "ok": True}]})
+        sink = Sink()
+        s = _session(ida, sink, ["Licht an."], oneshot=True)
+        s.quiet = True
+        await s.open()
+        await _say(s)
+        await _until(lambda: sink.hung)
+        assert not sink.chunks
+        await s.close()
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_pipeline_noise_does_not_swallow_the_answer(late):
+    """Ein Geräusch, während Stella denkt: die Antwort kommt trotzdem, auch wenn sie mitten ins Geräusch fällt."""
+    async def go():
+        ida = SlowIda({"warm": [{"t": "text", "text": "Es sind 21 Grad."}, {"t": "done", "ok": True}]})
+        sink = Sink()
+        s = _session(ida, sink, ["Wie warm ist es?", ""], oneshot=True)
+        await s.open()
+        await _say(s)
+        await _until(lambda: ida.turns)
+        await s.activity_start()
+        await s.send_audio(b"\x00\x01" * 8000)
+        if late:
+            ida.go.set()
+            await _until(lambda: not s._in_turn)
+            assert not sink.hung and not sink.chunks
+        await s.activity_end()
+        await asyncio.sleep(0.6)
+        ida.go.set()
+        await _until(lambda: sink.hung)
+        assert [t for w, t in sink.texts if w == "stella"] == ["Es sind 21 Grad. "]
+        await s.close()
+    asyncio.run(go())
+
+
+def test_pipeline_user_goes_on_while_stella_thinks():
+    """Redet er weiter, wird nicht aufgelegt, und Stella bekommt beide Teile."""
+    async def go():
+        ida = SlowIda({"PC": [{"t": "text", "text": "An oder aus?"}, {"t": "done", "ok": True, "hangup": "Fertig."}],
+                       "Rot": [{"t": "done", "ok": True, "hangup": "Licht rot."}]})
+        sink = Sink()
+        s = _session(ida, sink, ["Das PC-Licht", "soll Rot werden."], oneshot=True)
+        await s.open()
+        await _say(s)
+        await _until(lambda: ida.turns)
+        await s.activity_start()
+        await s.send_audio(b"\x00\x01" * 8000)
+        ida.go.set()
+        await _until(lambda: not s._in_turn)
+        assert not sink.hung
+        ida.answers.pop("PC")
+        await s.activity_end()
+        await _until(lambda: sink.hung)
+        assert sink.hung == "Licht rot." and "Das PC-Licht" in ida.turns[1][1] and ida.turns[1][1].endswith("soll Rot werden.") and not sink.chunks
+        await s.close()
+    asyncio.run(go())
+
+
+def test_pipeline_oneshot_waits_for_ida(monkeypatch):
+    """Nach ida_fragen bleibt die Leitung offen, Idas Antwort wird gesprochen, dann aufgelegt."""
+    from types import SimpleNamespace
+    monkeypatch.setattr("app.voice.pipeline.KEEP_LINE_S", 0.1)
+
+    async def go():
+        ida = FakeIda({"acht Uhr": [{"t": "text", "text": "Um acht."}, {"t": "done", "ok": True}],
+                       "Schule": [{"t": "tool", "name": "ida_fragen", "running": True}, {"t": "tool", "name": "ida_fragen", "running": False},
+                                  {"t": "done", "ok": True, "hangup": "An Ida gegeben."}]})
+
+        async def tool(call_id, name, args):
+            ida.tools.append(name)
+            if len(ida.tools) > 1:
+                return {"gone": True}
+            await asyncio.sleep(0.4)
+            return {"answer": "Um acht Uhr.", "ok": True}
+        ida.tool = tool
+        sink = Sink()
+        slow = SimpleNamespace(pings=0)
+        turn = ida.brain_turn
+
+        async def brain_turn(call_id, text, who="user"):
+            if "geantwortet" in text:
+                n = len(sink.tools)
+                await asyncio.sleep(0.5)
+                slow.pings = len(sink.tools) - n
+            async for ev in turn(call_id, text, who):
+                yield ev
+        ida.brain_turn = brain_turn
+        s = _session(ida, sink, ["Wann ist Schule?"], oneshot=True)
+        s.quiet = True
+        await s.open()
+        await _say(s)
+        await _until(lambda: ida.tools)
+        await asyncio.sleep(0.2)
+        assert not sink.hung and sink.tools.count(("ida_fragen", True)) >= 2
+        await _until(lambda: sink.hung, 10)
+        assert ("stella", "Um acht. ") in sink.texts
+        assert slow.pings  # auch während Stella über Idas Antwort nachdenkt, bleibt die Leitung wach
+        await s.close()
+    asyncio.run(go())
+
+
+def test_light_colour_goes_straight_to_home_assistant():
+    from app.services import voice_bridge as vb
+    assert vb.light_args({"entity_id": "light.pc_licht", "farbe": "#00ff00", "helligkeit": 150}) == {
+        "domain": "light", "dienst": "turn_on", "entity_id": "light.pc_licht", "daten": {"rgb_color": [0, 255, 0], "brightness_pct": 100}}
+    assert vb.light_args({"entity_id": "light.x", "kelvin": 2700})["daten"] == {"color_temp_kelvin": 2700}
+    assert "Farbe" in vb.light_can({"attributes": {"supported_color_modes": ["color_temp", "hs"]}})
+    assert vb.light_can({"attributes": {"supported_color_modes": ["onoff"]}}) == "" == vb.light_can({"attributes": None})
+    assert vb.light_args({"entity_id": "lock.haustuer"}) is None and vb.light_args({"entity_id": "light.x", "farbe": "grün"}) is None
+
+    async def go(monkey):
+        sess = vb.Session(call_id="wl", agent_id="stella", owner=True, direction="web", number="", purpose="", speaker={"device": "x"})
+        sess.token, sess.fast = "t", True
+        sess.tools["homeassistant_dienst_aufrufen"] = vb.Tool(name="homeassistant_dienst_aufrufen", bare="homeassistant_dienst_aufrufen", description="", schema={})
+        calls = []
+
+        async def run(_s, t, args):
+            calls.append((t.bare, args["domain"], args["dienst"]))
+            return {"result": "ok"}
+        monkey.setattr(vb, "_run", run)
+        monkey.setitem(vb._sessions, "wl", sess)
+        out = await vb.call_tool("wl", "licht_einstellen", {"entity_id": "light.x", "farbe": "#FF0000"})
+        assert calls == [("homeassistant_dienst_aufrufen", "light", "turn_on")] and out == {"result": "ok"}
+        assert "error" in await vb.call_tool("wl", "licht_einstellen", {"entity_id": "lock.x"}) and len(calls) == 1
+        sess.fast = False  # sonst gibt es das Tool nicht
+        assert "error" in await vb.call_tool("wl", "licht_einstellen", {"entity_id": "light.x"}) and len(calls) == 1
+    with pytest.MonkeyPatch.context() as m:
+        asyncio.run(go(m))
+
+
+def test_speaker_is_silent_after_switching():
+    from types import SimpleNamespace
+    from app.services import voice_bridge as vb
+    from app.services.voice_brain import Hush
+
+    def say(user, *steps, speaker=True):
+        """steps: Text, oder (Tool, Ergebnis) wie im echten Zug"""
+        sess = SimpleNamespace(speaker={"device": "x"} if speaker else None, deeds=["reden"], hangup="")
+        h, out = Hush(sess, user), ""
+        for x in steps:
+            if isinstance(x, str):
+                out += h.text(x)
+                continue
+            out += h.tool(x[0])
+            if x[0] == "auflegen":
+                sess.hangup = "x"
+            else:
+                sess.deeds.append(x[1])
+        return out + h.rest()
+    on, off, ida, read = ("homeassistant_einschalten", "still"), ("auflegen", ""), ("ida_fragen", "ida"), ("homeassistant_zustand_lesen", "reden")
+    assert say("Mach das Licht an.", on, "Licht ", "ist an.", off) == ""
+    assert say("Mach das Licht an.", "Das Licht geht gleich an.", on, off, "Licht ist an.") == ""
+    assert say("Mach das Licht an.", on, "Licht ist an.", speaker=False) == "Licht ist an."
+    assert say("Mach das Licht an.", ("homeassistant_einschalten", "reden"), "Das ging nicht.") == "Das ging nicht."
+    assert say("Mach das Licht an.", on, "Welches ", "Licht?") == "Welches Licht?"
+    assert say("Licht an und wie spät ist es?", on, "Acht Uhr.") == "Acht Uhr."
+    assert say("Spiel mal was Ruhiges.", ("musik_spielen", "still"), "Läuft.") == ""
+    assert say("Wann ist Schule?", "Einen Moment.", ida, "Ida ist dran.") == ""
+    assert say("Wie warm ist es?", "Moment.", read, "21 Grad.", off, "21 Grad.") == "21 Grad."
+    assert say("Hauptstadt von Australien?", "Canberra.", off, "Canberra.") == "Canberra."
+    assert say("Hallo", "Hi.") == "Hi." and say("Erzähl was.", "x" * 130, "y") == "x" * 130 + "y"
+    assert vb.deed("homeassistant_einschalten", {"result": "[]"}) == "still" and vb.deed("homeassistant_einschalten", {"error": "x"}) == "reden"
+    assert vb.deed("musik_spielen", {"result": "Nichts gefunden"}) == "reden" and vb.deed("ida_fragen", {"result": "…nicht…"}) == "ida"
+
+
 def test_asks_back():
     from app.voice.live import asks_back
     assert asks_back("Welches Licht meinst du?") and asks_back("Soll ich das machen? ") and asks_back("Wirklich „aus“?\"")
