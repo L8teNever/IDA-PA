@@ -2281,7 +2281,12 @@ function staleTest(items, older) {
     const r = rng.get(m.chat || "");
     if (!r) rng.set(m.chat || "", [m.at, m.at]); else { if (m.at < r[0]) r[0] = m.at; if (m.at > r[1]) r[1] = m.at; }
   }
-  return (m) => { const r = !older && !m.pending && m.at && rng.get(m.chat || ""); return !!r && m.at >= r[0] && m.at <= r[1] && !got.has(m.id); };
+  // Gespeicherte Story: kann auch die allerneueste Zeile sein – woanders aus dem Chat entfernt, fehlt sie dann hinter der letzten Nachricht
+  return (m) => {
+    if (older || m.pending || !m.at || got.has(m.id)) return false;
+    const r = rng.get(m.chat || "");
+    return r ? m.at >= r[0] && (m.at <= r[1] || !!m.story) : !!m.story && !items.length;
+  };
 }
 async function loadMsgs({ first = false, quiet = false, older = false } = {}) {
   if (older) { if (olderBusy) return; olderBusy = true; }
@@ -3985,6 +3990,16 @@ async function storySave(m) {
   } catch (e) { toast(`Speichern ging nicht: ${e.message}`); }
   finally { st.saveBusy = false; }
 }
+// Gespeicherte Story im Chat (gedrückt halten → „Aus dem Chat entfernen“); Antippen der Meldung legt sie wieder hinein
+async function storyDrop(m) {
+  const id = S.id, chat = cid(m), path = `/igstories/story/${encodeURIComponent(m.story.pk)}/save`;
+  const save = (on) => api(path, { method: "POST", body: JSON.stringify({ on, chat }) });
+  try {
+    await save(false);
+    if (id === S.id) { S.msgs = S.msgs.filter((x) => x.id !== m.id); cacheMsgs(); drawMsgs({ keepTop: true }); }
+    toast("Aus dem Chat entfernt – tippen macht es rückgängig", () => save(true).then(() => { if (id === S.id) loadMsgs({ quiet: true }); }, (e) => toast(`Speichern ging nicht: ${e.message}`)));
+  } catch (e) { toast(`Entfernen ging nicht: ${e.message}`); }
+}
 async function storyView(id, given, start = null) {
   const items = given || [];
   if (!items.length) { toast("Gerade keine Story online"); return; }
@@ -4152,7 +4167,8 @@ function menu(m) {
       ${m.text ? '<button data-c="copy" title="Gedrückt halten: Smart Copy"><span class="ms">content_copy</span>Text kopieren<span class="ms sc-hint" aria-hidden="true">auto_awesome</span></button>' : ""}
       ${!m.pending && !m.typing ? (isBm(m) ? '<button data-c="bmnote"><span class="ms">edit_note</span>' + (BM.get(bmKey(m))?.note ? "Notiz bearbeiten" : "Notiz hinzufügen") + '</button><button data-c="bm"><span class="ms">bookmark_remove</span>Nicht mehr merken</button>' : '<button data-c="bm"><span class="ms">bookmark_add</span>Merken</button>') : ""}
       ${un && IDA ? '<button data-c="ida"><span class="ms">auto_awesome</span>An Ida schicken</button>' : ""}
-      ${m.files[0] ? '<button data-c="open"><span class="ms">open_in_new</span>Datei öffnen</button>' : ""}</div></div>`;
+      ${m.files[0] ? '<button data-c="open"><span class="ms">open_in_new</span>Datei öffnen</button>' : ""}
+      ${m.story?.saved ? '<button class="danger" data-c="igdrop"><span class="ms">delete</span>Aus dem Chat entfernen</button>' : ""}</div></div>`;
   } else d.innerHTML = `<div class="ctx-back"></div><div class="ctx-stack ${m.mine ? "me" : ""}">
     ${m.pending || m.deleted ? "" : `<div class="ctx-rx">${QUICK.map(emo).join("")}<button class="emo plus" data-c="more" aria-label="Mehr"><span class="ms">add</span></button></div>
     <div class="ctx-more" hidden>${MORE.map(emo).join("")}</div>`}
@@ -4201,6 +4217,7 @@ function menu(m) {
     if (c === "unread") markUnread(m.chat ? { ...(known(m.chat) || { id: m.chat }), id: m.chat } : cur(), mid(m));
     if (c === "copywas") navigator.clipboard?.writeText(m.was.text).then(() => toast("Kopiert"), () => toast("Kopieren nicht möglich"));
     if (c === "del") delSheet(m);
+    if (c === "igdrop") storyDrop(m);
     if (c === "open") window.open(mediaUrl(m.files[0]), "_blank", "noopener");
     if (c === "stkfav") stkAdd(sf);
     if (c === "stkdel") stkRemove(stkFavId(sf));

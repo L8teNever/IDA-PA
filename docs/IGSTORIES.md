@@ -19,7 +19,8 @@ im Chat**, nur was du im Betrachter **speicherst**. Einen Story-Modus pro Person
     steht sie wie aus der App mit der Story darüber, über Beeper kommt sie dann normal in den Chat. Nur Text, nur solange online.
   - **Speichern** (Lesezeichen oben): legt die Story in den Chat mit der Person – nur in IDA Chats (`ig_saved`), Beeper und
     Instagram merken davon nichts. Darüber steht „📖 Story von …“, bei Enge Freunde grün. Gelöscht/abgelaufen bleibt sie mit
-    Hinweis stehen. Nochmal antippen nimmt sie wieder heraus. Geht nur, wenn es in Beeper einen Instagram-Einzelchat mit der
+    Hinweis stehen. Nochmal antippen nimmt sie wieder heraus, im Chat geht das auch:
+    Story gedrückt halten → „Aus dem Chat entfernen“. Speichern geht nur, wenn es in Beeper einen Instagram-Einzelchat mit der
     Person gibt. Auf eine gespeicherte Story kannst du im Chat antworten und sie liken, solange sie online ist.
 - Die Person sieht nicht, dass du die Story angeschaut hast: `story_seen`/`media_seen` nur beim Liken.
 - Keine Benachrichtigung und nichts ungelesen für neue Storys.
