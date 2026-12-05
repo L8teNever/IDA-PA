@@ -691,11 +691,15 @@ pub async fn forward(st: Shared, r: Req) -> ApiResult<Response> {
         return Ok(json_resp(&json!({"ok": true})));
     }
     if chat_id == "ida" {
-        if let Some(f) = files.first() {
-            fwd_file(&st, f).await?;
+        let mut fids = vec![];
+        for f in &files {
+            let (data, mime, name) = fwd_file(&st, f).await?;
+            if let Some(id) = crate::ida::upload_lax(&st, &name, data, &mime).await? {
+                fids.push(id);
+            }
         }
-        let ida_chat = db(&st, |s| s.kv_get("ida_chat")).await?;
-        hooks::ida_forward(!files.is_empty(), &ida_chat)?; // `ida.start` (Phase 3)
+        let t = if text.is_empty() { "Weitergeleitete Datei" } else { text.as_str() };
+        crate::ida::start(&st, t, fids, true).await?;
         return Ok(json_resp(&json!({"ok": true})));
     }
     for (i, f) in files.iter().enumerate() {

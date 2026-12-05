@@ -3,6 +3,8 @@ import base64
 import threading
 import time
 
+import pytest
+
 API = "/api/v1"
 
 
@@ -43,6 +45,7 @@ def test_senden_und_antworten(client, fake):
     assert client.post(f"{API}/chats/1/send", json={"text": "   "}).status_code == 400
 
 
+@pytest.mark.python_only
 def test_von_agent_gesendet_wird_markiert(client, fake, monkeypatch):
     """Routine/Ida schickt mit „by“: beim Empfänger normal (gleicher Beeper-Aufruf), in der App „Gesendet von …“."""
     from datetime import datetime
@@ -64,6 +67,7 @@ def test_von_agent_gesendet_wird_markiert(client, fake, monkeypatch):
     assert "by" not in {m["id"]: m for m in client.get(f"{API}/chats/2/messages").json()["items"]}.get("8", {})
 
 
+@pytest.mark.python_only
 def test_gesendete_nachricht_bekommt_echte_id(client, fake, monkeypatch):
     """Nach dem Senden kommt die echte Beeper-ID zurück (normaler Link /chat/…?m=…); mit „by“ hängt die Markierung sofort an ihr."""
     from datetime import datetime
@@ -100,6 +104,7 @@ def test_bild_und_sprachnachricht(client, fake):
     assert len(fake.calls) == n   # zweites Mal aus dem Speicher
 
 
+@pytest.mark.python_only
 def test_live_meldet_geaenderten_chat(client, fake):
     from app import bus
     q = bus.subscribe()
@@ -129,6 +134,7 @@ def test_oberflaeche(client):
     assert client.get("/api/v1/health").json() == {"ok": True}
 
 
+@pytest.mark.python_only
 def test_audio_mit_range_und_unsichere_dateien(client):
     src = "mxc://x/voice?encryptedFileInfoJSON=abc"
     r = client.get(f"{API}/media", params={"src": src, "mime": "audio/ogg"})
@@ -176,6 +182,7 @@ def test_reagieren(client, fake):
     assert fake.rest[-1] == ("POST", "/v1/chats/1/unread", {"messageID": "9"})
 
 
+@pytest.mark.python_only
 def test_bild_und_sprachnachricht_senden(client, fake, monkeypatch):
     from app import api
     r = client.post(f"{API}/chats/1/upload", files={"file": ("foto.jpg", b"\xff\xd8\xffdata", "image/jpeg")}, data={"text": "Schau", "reply_to": "8"})
@@ -213,6 +220,7 @@ def test_sprachnachricht_nicht_umgewandelt_wird_nicht_gesendet(client, fake, mon
     assert r.status_code == 200 and att["type"] == "voice-note" and att["mimeType"] == "audio/ogg; codecs=opus"
 
 
+@pytest.mark.python_only
 def test_upload_abgelehnt_steht_im_log(client, fake, monkeypatch, caplog):
     """Lehnt Beeper (bzw. der Proxy davor) die Datei ab – z. B. 413 bei zu großem Body –, sieht man es in der App und im Log."""
     import httpx
@@ -328,6 +336,7 @@ def test_geloeschtes_bleibt_lesbar_und_loeschen(client, fake):
     assert fake.rest[-1][1].endswith("forEveryone=true")
 
 
+@pytest.mark.python_only
 def test_merge_combines_chats(client, monkeypatch):
     from app import api, store
     pages = {"a": {"items": [{"id": "1", "timestamp": "2026-11-12T10:00:00Z", "text": "von A"}], "hasMore": True, "oldestCursor": "ca"},
@@ -369,6 +378,7 @@ def test_unmerge_one(client):
     assert store.groups() == {} and store.metas() == {}
 
 
+@pytest.mark.python_only
 def test_about(client, monkeypatch):
     from app import api
 
@@ -395,6 +405,7 @@ def test_korrektur(client, monkeypatch):
     api._fix = None
 
 
+@pytest.mark.python_only
 def test_push_und_stumm(client, monkeypatch):
     import asyncio
 
@@ -442,6 +453,7 @@ def test_push_und_stumm(client, monkeypatch):
     assert not push.has_subs()
 
 
+@pytest.mark.python_only
 def test_pins_mit_lokaler_id(client, monkeypatch):
     """REST liefert Matrix-IDs, die Chatliste lokale – Pins müssen die lokale tragen, sonst steht der Chat doppelt da."""
     from app import api
@@ -544,6 +556,7 @@ def test_beeper_sammelchat_ueber_die_chats_dahinter_lesen(monkeypatch):
     assert calls == ["/v1/chats/11/read", "/v1/chats/13/read"] and err and err.status_code == 502
 
 
+@pytest.mark.python_only
 def test_gruppe_lesen_ein_fehler_haelt_die_anderen_nicht_auf(client, monkeypatch):
     from app import api
     done = []
@@ -558,6 +571,7 @@ def test_gruppe_lesen_ein_fehler_haelt_die_anderen_nicht_auf(client, monkeypatch
     assert done == ["1", "2", "3"] and r.status_code == 502
 
 
+@pytest.mark.python_only
 def test_angepinnte_nachrichten(client, monkeypatch):
     """Beeper hat kein Pin-Feld – nur den Hinweis „Pinned a message“ mit Verweis auf die Nachricht. Gelöschtes und Hinweise ohne Verweis zählen nicht."""
     from app import api
@@ -609,6 +623,7 @@ def test_systemhinweise_erkennen():
     assert api.message({"id": "2", "type": "TEXT", "text": "hallo", "isDeleted": False})["sys"] is False
 
 
+@pytest.mark.python_only
 def test_snaps_still(client, monkeypatch):
     """Einstellung „Snaps nicht als neue Nachricht“: Snapchat-Chats zählen nur echte Nachrichten (Zeit, Ungelesen, Vorschau)."""
     from app import api
@@ -639,6 +654,7 @@ def test_snaps_still(client, monkeypatch):
     client.put(f"{API}/prefs", json={"snaps_quiet": False})
 
 
+@pytest.mark.python_only
 def test_fcm_android(client, monkeypatch):
     """Android-App: Firebase-Dateien liegen nur im Dienst, die App holt sich ihre Verbindungsdaten, Geräte melden sich an."""
     import base64
@@ -802,6 +818,7 @@ def test_spaeter_senden_anlegen_aendern_loeschen(client):
     assert client.delete(f"{API}/scheduled/{x['id']}").status_code == 404
 
 
+@pytest.mark.python_only
 def test_spaeter_senden_takt(client, monkeypatch):
     """Der Takt sendet Fälliges; mit „nur wenn ich nichts schreibe“ nur, wenn man bis dahin nicht selbst geschrieben hat."""
     import asyncio
@@ -924,6 +941,7 @@ def test_bearbeitet_zeigt_fruehere_fassungen(client, fake):
     assert keep_deleted("c8", [{**m, "text": "Drei", "edited": True}])[0]["prev"] == ["Eins", "Zwei"]
 
 
+@pytest.mark.python_only
 def test_beeper_sammelchat_wird_aufgeteilt(client, monkeypatch):
     """Ein Sammelchat von Beeper (Instagram + WhatsApp in einem) erscheint als die Chats dahinter, jeder mit eigenem Netzwerk;
     Gruppen, die ihn noch enthalten, bekommen an seiner Stelle die Chats dahinter."""
@@ -985,6 +1003,7 @@ def test_beeper_sammelchat_wird_aufgeteilt(client, monkeypatch):
     store.split(gid)
 
 
+@pytest.mark.python_only
 def test_liste_liegt_fertig_bereit(client, fake, monkeypatch):
     """Die erste Seite kommt aus dem Speicher, solange sie jung ist; jede Änderung über die App (außer reinen Rechen-POSTs) baut sie neu."""
     import time
@@ -1018,6 +1037,7 @@ def test_liste_liegt_fertig_bereit(client, fake, monkeypatch):
     assert count() == n + 3   # Abgleich läuft nicht: immer frisch
 
 
+@pytest.mark.python_only
 def test_snap_wird_gesichert_und_bleibt(client, monkeypatch):
     """Ein Snap von jemand anderem mit Datei (SNAP-…) wird gesichert; liefert Beeper ihn später ohne Datei, zeigt die App weiter das Bild."""
     import asyncio
@@ -1081,6 +1101,7 @@ def test_sticker_favorites(client, fake):
     assert client.get(f"{API}/stickers/{sid}").status_code == 404
 
 
+@pytest.mark.python_only
 def test_tote_chats(client, monkeypatch):
     from app import api
 
@@ -1121,6 +1142,7 @@ def test_poll_erkannt():
     assert not api.message(hinweis)["poll"] and api.message(hinweis)["sys"]
 
 
+@pytest.mark.python_only
 def test_lesezeichen(client, monkeypatch):
     """Nachrichten merken (mit Notiz): Liste, Info-Seite, Suche nur Gemerkte und Fund über die Notiz in der normalen Suche."""
     from app import api
@@ -1199,6 +1221,7 @@ def test_norm_name_unsichtbare_zeichen():
     assert len(sugg) == 1 and {c["id"] for c in sugg[0]["chats"]} == {"a", "b"}
 
 
+@pytest.mark.python_only
 def test_ui_sync_und_hintergrundbilder(client):
     from app import bus, store
     init = client.get(f"{API}/ui").json()
@@ -1255,6 +1278,7 @@ def test_ui_sync_und_hintergrundbilder(client):
     assert client.get(f"{API}/bg/image/{bid2}").status_code == 404
 
 
+@pytest.mark.python_only
 def test_tote_zusammenfuehrungen_pruefen_und_ersetzen(client, monkeypatch):
     from app import api, org, push, store
 
@@ -1357,6 +1381,7 @@ def test_tote_zusammenfuehrungen_pruefen_und_ersetzen(client, monkeypatch):
     push.unmute("g1_new")
 
 
+@pytest.mark.python_only
 def test_eigene_namen_und_zusammenfuehrung(client):
     from app import bus, stats, store
 
@@ -1395,6 +1420,7 @@ def test_eigene_namen_und_zusammenfuehrung(client):
         assert client.get(f"{API}/names").json() == {"names": {}}
 
 
+@pytest.mark.python_only
 def test_gelesen_abgleich_ueber_geraete(client, fake, monkeypatch):
     from app import api, bus
 
@@ -1485,6 +1511,7 @@ def test_prefs_keys_roundtrip(client):
     assert client.put("/api/v1/prefs", json={"keys": ""}).json()["keys"] == ""
 
 
+@pytest.mark.python_only
 def test_whatsapp_kanal_und_nur_lesen(client, monkeypatch):
     """Kanal (WhatsApp, nur lesen, nur man selbst drin): „channel“, Absender = Kanal statt Bridge-Bot; SMS-Dienst ohne Antworten: nur „read_only“."""
     from app import api
@@ -1519,6 +1546,7 @@ def test_whatsapp_kanal_und_nur_lesen(client, monkeypatch):
     assert api.ro_of("k1") == ""
 
 
+@pytest.mark.python_only
 def test_merge_ohne_luecke(client, monkeypatch):
     """Zusammengeführt: Hat WhatsApp noch ältere Seiten, steht ein älterer Instagram-Beitrag nicht schon über dieser Lücke, sondern kommt
     erst beim Weiterblättern – zusammen mit den fehlenden WhatsApp-Nachrichten (Sprachnachrichten), in der richtigen Reihenfolge."""
@@ -1541,6 +1569,7 @@ def test_merge_ohne_luecke(client, monkeypatch):
         client.delete(f"/api/v1/merges/{g}")
 
 
+@pytest.mark.python_only
 def test_whatsapp_communities(client, monkeypatch):
     """Communities aus Beepers Spaces: Konto-Spaces („WhatsApp (+49…)“) fallen weg, Räume werden zu lokalen Chat-IDs, die Gruppe mit dem
     Namen der Community ist die Ankündigungsgruppe."""

@@ -19,6 +19,7 @@ pub mod frontend;
 pub mod groupav;
 pub mod history;
 pub mod hooks;
+pub mod ida;
 pub mod live;
 pub mod mcp;
 pub mod org;

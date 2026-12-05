@@ -199,11 +199,63 @@ def pytest_configure(config):
 _RS_BASE: list[str] = []   # Adresse des laufenden Rust-Servers (für die Fixture fresh_list)
 
 
+def _start_rust(env: dict):
+    """Das Rust-Binary mit `env` starten (freier Port) und auf `health` warten. Liefert (Prozess, Adresse, Protokolldatei)."""
+    import socket
+    import subprocess
+    import tempfile
+
+    import httpx
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    log = tempfile.NamedTemporaryFile(prefix="chats-rs-", suffix=".log", delete=False)
+    proc = subprocess.Popen([os.environ["CHATS_RS_BIN"], "--host", "127.0.0.1", "--port", str(port)], env=env, stdout=log, stderr=subprocess.STDOUT)
+    base = f"http://127.0.0.1:{port}"
+    for _ in range(300):
+        if proc.poll() is not None:
+            raise RuntimeError(f"Rust-Server beendet (Code {proc.returncode}), Protokoll: {log.name}")
+        try:
+            if httpx.get(f"{base}/api/v1/health", timeout=1).status_code == 200:
+                return proc, base
+        except httpx.HTTPError:
+            time.sleep(0.1)
+    _stop_rust(proc)
+    raise RuntimeError(f"Rust-Server antwortet nicht, Protokoll: {log.name}")
+
+
+def _stop_rust(proc) -> None:
+    import subprocess
+    proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
+def rust_with_env(client, **extra):
+    """Für Tests, die in Python Einstellungen umbiegen (monkeypatch auf get_settings()): gegen den Rust-Server einen zweiten Prozess mit
+    denselben Variablen plus `extra` (gleiche chats.db) starten und `client` für die Dauer darauf zeigen lassen. Kontextmanager."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def cm():
+        proc, base = _start_rust({**os.environ, **{k.upper(): v for k, v in extra.items()}})
+        old, old_rs = client.base_url, list(_RS_BASE)
+        client.base_url = base
+        _RS_BASE[:] = [base]
+        try:
+            yield
+        finally:
+            client.base_url = old
+            _RS_BASE[:] = old_rs
+            _stop_rust(proc)
+    return cm()
+
+
 def _rust_client(fake, whisper):
     """CHATS_RS_BIN gesetzt: statt TestClient(create_app()) das Rust-Binary starten (eigenes Temp-DATA_DIR, gleiche Umgebungsvariablen,
     freier Port) und einen httpx.Client mit gleicher Schnittstelle (get/post/put/delete/patch, .json(), .status_code) zurückgeben."""
-    import socket
-    import subprocess
     import tempfile
 
     import httpx
@@ -213,34 +265,14 @@ def _rust_client(fake, whisper):
                        "FRONTEND_DIR": os.path.join(os.path.dirname(__file__), "..", "..", "frontend")})
     from app.config import get_settings
     get_settings.cache_clear()
-    env = dict(os.environ)
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    log = tempfile.NamedTemporaryFile(prefix="chats-rs-", suffix=".log", delete=False)
-    proc = subprocess.Popen([os.environ["CHATS_RS_BIN"], "--host", "127.0.0.1", "--port", str(port)], env=env, stdout=log, stderr=subprocess.STDOUT)
-    base = f"http://127.0.0.1:{port}"
+    proc, base = _start_rust(dict(os.environ))
     _RS_BASE[:] = [base]
     try:
-        for _ in range(300):
-            if proc.poll() is not None:
-                raise RuntimeError(f"Rust-Server beendet (Code {proc.returncode}), Protokoll: {log.name}")
-            try:
-                if httpx.get(f"{base}/api/v1/health", timeout=1).status_code == 200:
-                    break
-            except httpx.HTTPError:
-                time.sleep(0.1)
-        else:
-            raise RuntimeError(f"Rust-Server antwortet nicht, Protokoll: {log.name}")
         with httpx.Client(base_url=base, follow_redirects=True, timeout=30) as c:   # wie der TestClient: Weiterleitungen folgen
             yield c
     finally:
         _RS_BASE.clear()
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        _stop_rust(proc)
 
 
 @pytest.fixture(scope="session")

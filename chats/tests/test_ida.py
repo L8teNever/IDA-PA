@@ -72,14 +72,22 @@ class FakeIda:
 
 @pytest.fixture()
 def fida(client, monkeypatch):
+    import os
+
     from app import ida, push
     from app.config import get_settings
     f = FakeIda()
+    push._kv_set("ida_chat", "")
+    push._kv_set("ida_seen", "")
+    if os.environ.get("CHATS_RS_BIN"):   # Rust: eigener Server mit IDA_URL (Einstellungen lassen sich dort nicht umbiegen)
+        from tests.conftest import rust_with_env
+        with rust_with_env(client, ida_url=f.url):
+            yield f
+        f.srv.shutdown()
+        return
     monkeypatch.setattr(get_settings(), "ida_url", f.url)
     monkeypatch.setattr(ida, "_c", None)
     ida._agent.update(t=0.0, v=None)
-    push._kv_set("ida_chat", "")
-    push._kv_set("ida_seen", "")
     yield f
     f.srv.shutdown()
 
@@ -155,6 +163,7 @@ def test_ida_kinds_optionen_und_dateien(client, fida):
 
 
 
+@pytest.mark.python_only
 def test_verweise_aus_idas_antwort():
     """chats_zeigen in Idas Antwort → refs an der Nachricht (Zitat-Karten im Ida-Chat); Fehler und fremde Werkzeuge zählen nicht."""
     import json as _json

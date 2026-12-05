@@ -1,6 +1,8 @@
 """Bearbeiten: Echo der Brücke kurz nach dem Senden zählt nicht, Bearbeitungen in Netzwerken ohne Bearbeiten sind „nicht gesendet“."""
 import asyncio
 
+import pytest
+
 
 def test_echo_der_bruecke_ist_keine_bearbeitung():
     from app import api
@@ -36,6 +38,7 @@ def test_bearbeitung_ohne_faehigkeit_ist_fehlgeschlagen(monkeypatch):
     assert "edit_failed" not in items[0]
 
 
+@pytest.mark.python_only
 def test_bearbeiten_wird_abgelehnt_wenn_das_netzwerk_es_nicht_kann(client, monkeypatch):
     from app import api
 

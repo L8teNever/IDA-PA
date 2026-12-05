@@ -338,7 +338,7 @@ pub async fn mark_read(st: Shared, r: Req) -> ApiResult<Response> {
         let res = if let Some(key) = c.strip_prefix("untis:") {
             hooks::untis_read(key).map(|()| true) // `untis.read` (Phase 3)
         } else if c == "ida" {
-            hooks::ida_read(&st).await.map(|()| true) // `ida.ida_read` (Phase 3)
+            crate::ida::read(&st).await.map(|()| true)
         } else {
             beeper_read(&st, c, snaps_ok).await
         };

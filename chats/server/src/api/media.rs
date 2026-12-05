@@ -61,7 +61,9 @@ pub async fn fetch_media(st: &Shared, src: &str, mime: &str) -> ApiResult<(Vec<u
         return Err(hooks::untis_off()); // `untis.file_bytes` (Phase 3)
     }
     if src.starts_with("ida:") {
-        return Err(hooks::ida_off()); // `ida.file_bytes` (Phase 3)
+        let data = crate::ida::file_bytes(st, src).await?;
+        let ct = if safe_mime(mime) { mime_part(mime) } else { Some(sniff(&data)).filter(|s| !s.is_empty()).unwrap_or("application/octet-stream").to_string() };
+        return Ok((data, ct));
     }
     if crate::api::shape::is_local(src) {
         // lokal bei Beeper: über die REST-API (assets/serve) holen

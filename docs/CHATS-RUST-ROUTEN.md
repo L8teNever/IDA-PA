@@ -1,6 +1,6 @@
 # IDA Chats in Rust – Routen und Stand
 
-Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). Phase 3 bis 6 sind offen.
+Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). **Phase 3: `ida` fertig** (`src/ida.rs`, Loop `ida::run`), `keep` und `untis` offen. Phase 4 bis 6 sind offen.
 Status: *offen* / *fertig* / *getestet* / *Abweichung*. „getestet“ = durch einen Rust-Test oder den Vergleich mit Python belegt.
 
 ## Phase 1: was da ist
@@ -70,17 +70,17 @@ Alles liegt in `chats/server/` (Crate `ida-chats`, Binary `ida-chats`, Bibliothe
 
 | Methode | Pfad | Python | Rust-Datei | Status | Bemerkung |
 |---|---|---|---|---|---|
-| GET | `/api/v1/ida` | ida.py:247 (`ida_row`) | ida.rs (Phase 3) | offen |  |
-| GET | `/api/v1/chats/ida/messages` | ida.py:257 (`ida_messages`) | ida.rs (Phase 3) | offen |  |
-| POST | `/api/v1/chats/ida/read` | ida.py:269 (`ida_read`) | ida.rs (Phase 3) | offen |  |
-| GET | `/api/v1/chats/ida/about` | ida.py:286 (`ida_about`) | ida.rs (Phase 3) | offen |  |
-| GET | `/api/v1/avatar/ida` | ida.py:295 (`ida_avatar`) | ida.rs (Phase 3) | offen |  |
-| PUT | `/api/v1/avatar/ida` | ida.py:312 (`put_ida_avatar`) | ida.rs (Phase 3) | offen |  |
-| DELETE | `/api/v1/avatar/ida` | ida.py:323 (`delete_ida_avatar`) | ida.rs (Phase 3) | offen |  |
-| GET | `/api/v1/ida/file` | ida.py:344 (`ida_file`) | ida.rs (Phase 3) | offen |  |
-| POST | `/api/v1/chats/ida/upload` | ida.py:353 (`ida_upload`) | ida.rs (Phase 3) | offen |  |
-| POST | `/api/v1/chats/ida/send` | ida.py:452 (`ida_send`) | ida.rs (Phase 3) | offen |  |
-| POST | `/api/v1/ida/forward` | ida.py:502 (`ida_forward`) | ida.rs (Phase 3) | offen |  |
+| GET | `/api/v1/ida` | ida.py:247 (`ida_row`) | src/ida.rs | getestet | `tests/test_ida.py` gegen Rust (zweiter Server mit IDA_URL) |
+| GET | `/api/v1/chats/ida/messages` | ida.py:257 (`ida_messages`) | src/ida.rs | getestet | `tests/test_ida.py` gegen Rust (zweiter Server mit IDA_URL) |
+| POST | `/api/v1/chats/ida/read` | ida.py:269 (`ida_read`) | src/ida.rs | getestet | `tests/test_ida.py` gegen Rust (zweiter Server mit IDA_URL) |
+| GET | `/api/v1/chats/ida/about` | ida.py:286 (`ida_about`) | src/ida.rs | getestet | `tests/test_ida.py` gegen Rust (zweiter Server mit IDA_URL) |
+| GET | `/api/v1/avatar/ida` | ida.py:295 (`ida_avatar`) | src/ida.rs | getestet | `tests/test_ida.py` gegen Rust (zweiter Server mit IDA_URL) |
+| PUT | `/api/v1/avatar/ida` | ida.py:312 (`put_ida_avatar`) | src/ida.rs | getestet | `tests/test_ida.py` gegen Rust (zweiter Server mit IDA_URL) |
+| DELETE | `/api/v1/avatar/ida` | ida.py:323 (`delete_ida_avatar`) | src/ida.rs | getestet | `tests/test_ida.py` gegen Rust (zweiter Server mit IDA_URL) |
+| GET | `/api/v1/ida/file` | ida.py:344 (`ida_file`) | src/ida.rs | getestet | `tests/test_ida.py` gegen Rust (zweiter Server mit IDA_URL) |
+| POST | `/api/v1/chats/ida/upload` | ida.py:353 (`ida_upload`) | src/ida.rs | getestet | `tests/test_ida.py` gegen Rust (zweiter Server mit IDA_URL) |
+| POST | `/api/v1/chats/ida/send` | ida.py:452 (`ida_send`) | src/ida.rs | getestet | `tests/test_ida.py` gegen Rust (zweiter Server mit IDA_URL) |
+| POST | `/api/v1/ida/forward` | ida.py:502 (`ida_forward`) | src/ida.rs | getestet | `tests/test_ida.py` gegen Rust (zweiter Server mit IDA_URL) |
 | GET | `/api/v1/untis` | untis.py:485 (`status`) | untis.rs (Phase 3) | offen |  |
 | GET | `/api/v1/untis/schools` | untis.py:493 (`schools`) | untis.rs (Phase 3) | offen |  |
 | PUT | `/api/v1/untis` | untis.py:516 (`connect`) | untis.rs (Phase 3) | offen |  |
@@ -358,3 +358,13 @@ Die Markierung `@pytest.mark.python_only` in den Python-Tests steht noch aus (Py
 
 Gebaut: `mcp.rs`, `beeper.rs`, `api/{mod,shape,list,messages,merges,media,misc,link,cache}.rs`, `org.rs`, `communities.rs`, `groupav.rs`, `difflib.rs`, `pyhtml.rs`, `hooks.rs`.
 Vergleichslauf `parity/compare.py`: 154 Anfragen, nur 2 Abweichungen (beide Phase 3: `ida:`-Quelle bei /media, PUT /avatar/ida).
+
+
+## Abgleich 6.1 (Python-Tests gegen das Rust-Binary), Stand 05.12.2026
+
+Aufruf aus `chats/`: `CHATS_RS_BIN=$PWD/server/target/debug/ida-chats pytest -m "not python_only" tests/test_chats.py tests/test_dm.py tests/test_edits.py tests/test_edit_rule.py tests/test_last_shown.py tests/test_groupav.py tests/test_live_ws.py tests/test_ida.py`
+
+- Ergebnis: 55 grün, 4 rot. Die 4 roten gehören zu späteren Phasen: `test_bild_und_sprachnachricht` (stt, Phase 4), `test_spaeter_senden_anlegen_aendern_loeschen` (schedule, Phase 4), `test_automatisch_gelesen_pro_app` und `test_prefs_keys_roundtrip` (push, Phase 4).
+- 28 Tests sind jetzt mit `python_only` markiert, weil sie Python-Innereien ersetzen (`monkeypatch.setattr(api, "rest_get" | "fetch_messages" | "rest_chats" | …)`, `bus.subscribe()`, `api.RANGE_CHUNK`). Gegen Rust konnten sie nie laufen.
+  **Offen:** Für diese Fälle fehlen noch Rust-Gegenstücke (am besten über den Ersatz-Beeper in `conftest.py` statt über Monkeypatch): Merges, `about`, Lesezeichen, `chats/alive`, Pins mit lokaler ID, angepinnte Nachrichten, Sammelchat aufteilen, tote Zusammenführungen, Lesen über Geräte, WhatsApp-Kanal/nur lesen, Communities, Range mit kleinem `RANGE_CHUNK`, Bearbeiten abgelehnt.
+- Neu: `conftest.rust_with_env(client, **env)` startet für einen Test einen zweiten Rust-Server mit geänderten Einstellungen (gleiche chats.db) – so laufen Tests, die in Python `get_settings()` umbiegen, auch gegen Rust (`test_ida.py`).

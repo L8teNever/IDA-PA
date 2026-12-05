@@ -146,7 +146,7 @@ async fn about_one(st: &Shared, chat_id: &str) -> ApiResult<Value> {
         return Err(hooks::untis_off()); // `untis.about_one` (Phase 3)
     }
     if chat_id == "ida" {
-        return Err(hooks::ida_off()); // `ida.ida_about` (Phase 3)
+        return crate::ida::about_row(st).await;
     }
     let r = st.api.rest.get(&format!("/v1/chats/{}", crate::util::quote(chat_id)), &[]).await?;
     if r.status != 200 {

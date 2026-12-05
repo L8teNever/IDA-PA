@@ -84,6 +84,8 @@ pub struct AppState {
     pub clock: Clock,
     pub list: ListState,
     pub api: Api,
+    /// Chat „Ida“ (`ida._c`, `_agent`, `_running`)
+    pub ida: crate::ida::Ida,
     /// Live-Kanal zu Beeper (`live.ws_up`, `live._poke`)
     pub live: crate::live::Live,
     /// `None`, wenn `frontend/chats` fehlt (dann gibt es wie in Python keine Oberflächen-Routen)
@@ -93,7 +95,17 @@ pub struct AppState {
 impl AppState {
     pub fn new(settings: Arc<Settings>, store: Arc<Store>, clock: Clock, frontend: Option<Frontend>) -> Self {
         let api = Api::new(&settings);
-        Self { settings, store, bus: Bus::new(), clock, list: ListState::default(), api, live: crate::live::Live::default(), frontend }
+        Self {
+            settings,
+            store,
+            bus: Bus::new(),
+            clock,
+            list: ListState::default(),
+            api,
+            ida: crate::ida::Ida::default(),
+            live: crate::live::Live::default(),
+            frontend,
+        }
     }
 }
 

@@ -51,12 +51,7 @@ pub fn stats_invalidate_overview() {}
 /// `stt.auto` und `stt.mark_busy` (Phase 4): neue Sprachnachrichten von selbst umwandeln, laufende markieren. Neutral: nichts.
 pub fn stt_after_messages(_chat_id: &str, _items: &mut [Value]) {}
 
-/// `ida.enabled` (Phase 3). Neutral: Ida ist nicht verbunden (wie ohne `IDA_URL`).
-pub fn ida_enabled() -> bool {
-    false
-}
-
-/// Antwort der Routen von Ida, solange `ida` fehlt: Python meldet das ohne `IDA_URL` genauso.
+/// Antwort von IDA, wenn `IDA_URL` leer ist (`ida.ida`).
 pub fn ida_off() -> ApiError {
     ApiError::new(404, "Ida ist hier nicht verbunden (IDA_URL leer)")
 }
@@ -107,31 +102,6 @@ pub fn untis_read(key: &str) -> Result<(), ApiError> {
 /// `untis.deliver` (Phase 3). Neutral wie Python ohne WebUntis: „nicht verbunden“.
 pub fn untis_deliver(_key: &str) -> Result<(), ApiError> {
     Err(untis_off())
-}
-
-/// `ida.ida_read` (Phase 3), so wie Python sich ohne `IDA_URL` verhält: „gelesen“ merken, IDA nicht erreichbar (nur Log), Meldung weg, Bus.
-pub async fn ida_read(st: &crate::state::Shared) -> Result<(), ApiError> {
-    let at = format!("{}.999999Z", chrono::DateTime::from_timestamp(st.clock.now() as i64, 0).unwrap_or_default().format("%Y-%m-%dT%H:%M:%S"));
-    let store = st.store.clone();
-    tokio::task::spawn_blocking(move || store.kv_set("ida_seen", &at)).await.map_err(ApiError::internal)??;
-    tracing::info!(target: "ida.chats", "Ida gelesen: {}", ida_off().detail);
-    let st2 = st.clone();
-    tokio::spawn(async move { push_dismiss(&st2, "ida").await });
-    st.bus.publish(&serde_json::json!({"type": "chat", "id": "ida", "title": "Ida", "new": false, "unread": 0}));
-    Ok(())
-}
-
-/// Weiterleiten an Ida (`ida.client().post("/api/v1/uploads")` bzw. `ida.start`, Phase 3), so wie Python sich ohne `IDA_URL` verhält:
-/// mit Dateien scheitert die Anfrage an der leeren Adresse (500), ohne Dateien und ohne gemerkten Ida-Chat „nicht verbunden“ (404),
-/// mit gemerktem Chat „nicht erreichbar“ (502).
-pub fn ida_forward(has_files: bool, ida_chat: &str) -> Result<(), ApiError> {
-    if has_files {
-        return Err(ApiError::internal("Ida: Adresse fehlt (IDA_URL leer)"));
-    }
-    if ida_chat.is_empty() {
-        return Err(ida_off());
-    }
-    Err(ApiError::new(502, "Ida nicht erreichbar: UnsupportedProtocol"))
 }
 
 /// `push.dismiss` (Phase 4): Meldung am Handy wegnehmen (nur über FCM). Neutral: nichts (wie ohne angemeldete Android-App).

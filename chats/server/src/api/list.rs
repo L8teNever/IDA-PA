@@ -822,7 +822,12 @@ pub async fn pinned(st: &Shared) -> ApiResult<Vec<Value>> {
         return Ok(out);
     }
     // lokale Pins (Ida, WebUntis): `resolve_local_pin` ist Sache von ida/untis (Phase 3) – ohne die Module gibt es keine
-    let loc: Vec<Value> = local_pins(st).iter().filter_map(|c| resolve_local_pin(c)).collect();
+    let mut loc: Vec<Value> = vec![];
+    for c in local_pins(st) {
+        if let Some(r) = resolve_local_pin(st, &c).await {
+            loc.push(r);
+        }
+    }
     let b_pins: Vec<Value> = match rest_chats(st).await {
         Ok(rc) => rc
             .iter()
@@ -851,9 +856,12 @@ pub async fn pinned(st: &Shared) -> ApiResult<Vec<Value>> {
     Ok(out)
 }
 
-/// `resolve_local_pin`: Zeile für einen lokal angepinnten Chat (Ida, WebUntis). Ohne diese Module (Phase 3): keine.
-fn resolve_local_pin(_cid: &str) -> Option<Value> {
-    None
+/// `resolve_local_pin`: Zeile für einen lokal angepinnten Chat (Ida, WebUntis).
+async fn resolve_local_pin(st: &Shared, cid: &str) -> Option<Value> {
+    if cid == "ida" {
+        return crate::ida::local_pin(st).await;
+    }
+    None // WebUntis: Phase 3 (`untis.row`)
 }
 
 pub async fn pins(st: Shared, _r: Req) -> ApiResult<Response> {

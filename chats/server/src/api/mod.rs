@@ -324,6 +324,17 @@ fn handler(module: &str, name: &str) -> Option<Handler> {
         };
     }
     match (module, name) {
+        ("ida", "ida_row") => h!(crate::ida::ida_row),
+        ("ida", "ida_messages") => h!(crate::ida::ida_messages),
+        ("ida", "ida_read") => h!(crate::ida::ida_read),
+        ("ida", "ida_about") => h!(crate::ida::ida_about),
+        ("ida", "ida_avatar") => h!(crate::ida::ida_avatar),
+        ("ida", "put_ida_avatar") => h!(crate::ida::put_ida_avatar),
+        ("ida", "delete_ida_avatar") => h!(crate::ida::delete_ida_avatar),
+        ("ida", "ida_file") => h!(crate::ida::ida_file),
+        ("ida", "ida_upload") => h!(crate::ida::ida_upload),
+        ("ida", "ida_send") => h!(crate::ida::ida_send),
+        ("ida", "ida_forward") => h!(crate::ida::ida_forward),
         ("communities", "list_communities") => h!(crate::communities::list_communities),
         ("api", "health") => h!(misc::health),
         ("api", "chats_alive") => h!(list::chats_alive),
@@ -398,7 +409,7 @@ fn handler(module: &str, name: &str) -> Option<Handler> {
 /// In welcher Phase die Route umgesetzt wird (für die 501-Antwort der noch fehlenden).
 fn phase_of(module: &str, name: &str) -> &'static str {
     match module {
-        "ida" | "untis" | "keep" => "Phase 3",
+        "untis" | "keep" => "Phase 3",
         "igstories" | "whatsapp" | "birthdays" => "Phase 5",
         "stats" | "schedule" | "stt" | "smartcopy" | "mailcodes" | "push" | "export" => "Phase 4",
         _ => {
