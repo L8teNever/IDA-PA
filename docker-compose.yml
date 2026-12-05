@@ -146,7 +146,7 @@ services:
   # im Volume chats-data (chats.db) merkt er sich gesehene Nachrichten und die Texte umgewandelter Sprachnachrichten; der Dienst spricht dessen MCP-Adresse an (BEEPER_MCP_URL + Bearer-Token BEEPER_MCP_TOKEN).
   # Davor gehört Cloudflare Access (z. B. chats.example.com). Siehe docs/CHATS.md
   chats:
-    image: ${CHATS_IMAGE:-ghcr.io/l8tenever/ida-chats:latest}
+    image: ${CHATS_IMAGE:-ghcr.io/l8tenever/ida-chats-rs:latest}
     pull_policy: always
     restart: unless-stopped
     environment:

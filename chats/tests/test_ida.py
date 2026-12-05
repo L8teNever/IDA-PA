@@ -70,34 +70,26 @@ class FakeIda:
         self.url = f"http://127.0.0.1:{self.srv.server_port}"
 
 
-@pytest.fixture()
-def fida(client, monkeypatch):
-    import os
-
-    from app import ida, push
-    from app.config import get_settings
-    f = FakeIda()
-    push._kv_set("ida_chat", "")
-    push._kv_set("ida_seen", "")
-    if os.environ.get("CHATS_RS_BIN"):   # Rust: eigener Server mit IDA_URL (Einstellungen lassen sich dort nicht umbiegen)
-        from tests.conftest import rust_with_env
-        with rust_with_env(client, ida_url=f.url):
-            yield f
-        f.srv.shutdown()
-        return
-    monkeypatch.setattr(get_settings(), "ida_url", f.url)
-    monkeypatch.setattr(ida, "_c", None)
-    ida._agent.update(t=0.0, v=None)
-    yield f
-    f.srv.shutdown()
-
-
 def test_ida_aus(client):
     assert client.get(f"{API}/ida").json() == {"on": False}
 
 
+@pytest.fixture()
+def fida(client):
+    """Ersatz-IDA; eigener Server mit IDA_URL."""
+    from tests.conftest import rust_with_env
+
+    from ._db import push
+    f = FakeIda()
+    push._kv_set("ida_chat", "")
+    push._kv_set("ida_seen", "")
+    with rust_with_env(client, ida_url=f.url):
+        yield f
+    f.srv.shutdown()
+
+
 def test_ida_verlauf_und_zeile(client, fida):
-    from app import push
+    from ._db import push
     # noch kein Chat: nur die Meldung aus dem Postfach
     d = client.get(f"{API}/chats/ida/messages").json()
     assert [m["id"] for m in d["items"]] == ["nn1"] and d["items"][0]["text"] == "Erinnerung\nMüll rausbringen" and d["items"][0]["notice"]
@@ -115,7 +107,7 @@ def test_ida_verlauf_und_zeile(client, fida):
 
 
 def test_ida_senden(client, fida):
-    from app import push
+    from ._db import push
     assert client.post(f"{API}/chats/ida/send", json={"text": "Wie spät?"}).json()["ok"]
     assert fida.sent[-1]["agent_id"] == "ida" and fida.sent[-1]["text"].startswith("Wie spät?")   # erster Chat: beim Haupt-Agenten anlegen
     assert "wiki_search" in fida.sent[-1]["text"] and "OPTIONEN:" in fida.sent[-1]["text"]
@@ -137,7 +129,7 @@ def test_an_ida_schicken(client, fida):
 
 
 def test_ida_kinds_optionen_und_dateien(client, fida):
-    from app import push
+    from ._db import push
     push._kv_set("ida_chat", "c1")
     fida.chat["messages"] = [
         {"id": "m1", "role": "user", "text": "Hi Ida\n\n[Hinweis für dich: ...]", "at": "2026-11-16T10:00:00"},
@@ -162,22 +154,3 @@ def test_ida_kinds_optionen_und_dateien(client, fida):
     assert client.delete(f"{API}/avatar/ida").json()["ok"]
 
 
-
-@pytest.mark.python_only
-def test_verweise_aus_idas_antwort():
-    """chats_zeigen in Idas Antwort → refs an der Nachricht (Zitat-Karten im Ida-Chat); Fehler und fremde Werkzeuge zählen nicht."""
-    import json as _json
-    from app import ida
-    v = {"chat": "s1", "ansicht": "w1", "nachricht": "8", "von": "Luka", "app": "Snapchat", "zeit": "2026-11-29 21:30", "text": "x" * 900,
-         "link": "https://chats.example.com/chat/s1?m=8", "geheim": "nicht übernehmen"}
-    parts = [{"t": "text", "text": "Hier:"},
-             {"name": "mcp__ida__chats_zeigen", "out": _json.dumps({"verweis": v})},
-             {"name": "mcp__ida__chats_zeigen", "error": True, "out": "{}"},
-             {"name": "mcp__ida__chats_lesen", "out": _json.dumps({"verweis": v})},
-             {"name": "chats_zeigen", "out": "kein json"}]
-    refs = ida.chat_refs(parts)
-    assert len(refs) == 1
-    r = refs[0]
-    assert r["chat"] == "s1" and r["nachricht"] == "8" and r["app"] == "Snapchat" and len(r["text"]) == 600
-    assert "geheim" not in r and "link" not in r   # die Seite springt selbst, kein fremder Link
-    assert ida.chat_refs(None) == [] and ida.chat_refs("x") == []

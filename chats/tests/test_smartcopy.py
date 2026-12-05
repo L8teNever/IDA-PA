@@ -1,13 +1,12 @@
 """Smart Copy: Nachricht in kopierbare Teile zerlegen (einfache Erkennung + Claude Haiku über IDA)."""
 import json
-import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
-from app.smartcopy import TYPES
 
 API = "/api/v1"
+TYPES = ("code", "email", "phone", "address", "link", "iban", "date", "time", "amount", "number", "other")   # Reihenfolge der Teile
 EPIC = "Epic Games: Dein Bestätigungscode ist 037428"
 
 
@@ -35,22 +34,14 @@ class FakeIda:
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
 
-RUST = bool(os.environ.get("CHATS_RS_BIN"))
 
 
 @pytest.fixture()
 def ida(client, monkeypatch):
-    from app import smartcopy
-    from app.config import get_settings
     f = FakeIda()
-    if RUST:   # Rust-Server: eigener Prozess mit IDA_URL auf die Ersatz-IDA (frischer Speicher)
-        from tests.conftest import rust_with_env
-        with rust_with_env(client, ida_url=f.url):
-            yield f
-        return
-    monkeypatch.setattr(get_settings(), "ida_url", f.url)
-    smartcopy._cache.clear()
-    yield f
+    from tests.conftest import rust_with_env   # eigener Server-Prozess mit IDA_URL auf die Ersatz-IDA (frischer Speicher)
+    with rust_with_env(client, ida_url=f.url):
+        yield f
 
 
 def post(client, text, fast=False):
@@ -132,20 +123,11 @@ def test_haiku_kaputt_oder_am_limit_einfache_erkennung(client, ida, ok, text):
 
 
 def test_ida_nicht_erreichbar_oder_nicht_eingerichtet(client, ida, monkeypatch):
-    from app import smartcopy
-    from app.config import get_settings
-    if RUST:
-        from tests.conftest import rust_with_env
-        with rust_with_env(client, ida_url="http://127.0.0.1:9"):   # niemand zu Hause
-            assert post(client, EPIC)["engine"] == "lokal"
-        with rust_with_env(client, ida_url=""):
-            assert post(client, EPIC)["engine"] == "lokal"
-        return
-    monkeypatch.setattr(get_settings(), "ida_url", "http://127.0.0.1:9")   # niemand zu Hause
-    assert post(client, EPIC)["engine"] == "lokal"
-    monkeypatch.setattr(get_settings(), "ida_url", "")
-    smartcopy._cache.clear()
-    assert post(client, EPIC)["engine"] == "lokal"
+    from tests.conftest import rust_with_env
+    with rust_with_env(client, ida_url="http://127.0.0.1:9"):   # niemand zu Hause
+        assert post(client, EPIC)["engine"] == "lokal"
+    with rust_with_env(client, ida_url=""):
+        assert post(client, EPIC)["engine"] == "lokal"
 
 
 def test_ergebnis_wird_gemerkt_ein_fehler_nicht(client, ida):
@@ -161,13 +143,3 @@ def test_ergebnis_wird_gemerkt_ein_fehler_nicht(client, ida):
 def test_eingabe_pruefen(client):
     assert client.post(f"{API}/smartcopy", json={"text": "   "}).status_code == 400
     assert client.post(f"{API}/smartcopy", json={"text": "x" * 4001}).status_code == 422
-
-
-def test_wortlaut_pruefung():
-    from app.smartcopy import model_name, present
-    assert present("0711 123456", "phone", "ruf 0711-123456 an") and present("g-123456", "code", "Code G-123456")
-    assert not present("0711 999999", "phone", "ruf 0711 123456 an") and not present("x@y.de", "email", "mail an a@b.de")
-    assert not present("12", "code", "Code 123456") and not present("3456", "code", "Code 123456") and not present("1234", "phone", "Tel 991234")   # nur ganze Zahlen, keine Stücke
-    assert present("0711 123 456", "phone", "ruf 0711 123456 an") and present("+49 151 12345678", "phone", "Tel: +49 151 12345678.")
-    assert present("Gartenweg 4", "address", "Lager am gartenweg  4, Stuttgart")   # Adresse: als Text enthalten, Groß-/Kleinschreibung und Leerraum egal
-    assert model_name("claude-haiku-5-5") == "Claude Haiku 5.5" and model_name("claude-sonnet-5") == "Claude Sonnet 5" and model_name("x") == "x"

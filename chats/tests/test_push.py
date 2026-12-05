@@ -1,6 +1,5 @@
 """Push-Schnittstelle (läuft gegen Python und Rust): VAPID-Schlüssel, Abos, Stummschalten, Android-Einrichtung (FCM)."""
 import json
-import os
 import time
 
 import pytest
@@ -35,15 +34,10 @@ def test_schluessel_abo_und_stumm(client):
 
 
 @pytest.fixture()
-def android(client, monkeypatch):
-    if os.environ.get("CHATS_RS_BIN"):
-        from tests.conftest import rust_with_env
-        with rust_with_env(client, android_package="com.example.chats"):
-            yield
-        return
-    from app.config import get_settings
-    monkeypatch.setattr(get_settings(), "android_package", "com.example.chats")
-    yield
+def android(client):
+    from tests.conftest import rust_with_env
+    with rust_with_env(client, android_package="com.example.chats"):
+        yield
 
 
 def test_android_einrichten(client, android):

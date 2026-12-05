@@ -1,2 +1,3 @@
--r requirements.txt
+# Nur für die HTTP-Tests (chats/tests) gegen den Rust-Server – der Dienst selbst ist Rust (chats/server)
 pytest>=8
+httpx>=0.27,<1

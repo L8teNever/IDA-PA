@@ -1,4 +1,5 @@
-"""Der echte Chats-Dienst (TestClient) gegen einen Beeper-MCP-Ersatz."""
+"""Der echte Chats-Dienst (Rust-Binary, CHATS_RS_BIN; sonst chats/server/target/{debug,release}/ida-chats) gegen einen Beeper-Ersatz.
+Black-Box über HTTP: die Tests sehen nur Schnittstelle, Ereignisse (SSE) und die chats.db (tests/_db.py)."""
 import base64
 import json
 import os
@@ -216,8 +217,19 @@ def whisper():
     return FakeWhisper()
 
 
+def _rust_bin() -> str:
+    if os.environ.get("CHATS_RS_BIN"):
+        return os.environ["CHATS_RS_BIN"]
+    here = os.path.join(os.path.dirname(__file__), "..", "server", "target")
+    for kind in ("debug", "release"):
+        p = os.path.abspath(os.path.join(here, kind, "ida-chats"))
+        if os.path.exists(p):
+            return p
+    raise pytest.UsageError("Rust-Server fehlt: erst `cargo build` in chats/server oder CHATS_RS_BIN setzen")
+
+
 def pytest_configure(config):
-    config.addinivalue_line("markers", "python_only: greift auf Python-Interna zu (monkeypatch auf app.*, store.* …) und läuft nicht gegen den Rust-Server (CHATS_RS_BIN)")
+    os.environ["CHATS_RS_BIN"] = _rust_bin() if not os.environ.get("CHATS_RS_BIN") else os.environ["CHATS_RS_BIN"]
 
 
 _RS_BASE: list[str] = []   # Adresse des laufenden Rust-Servers (für die Fixture fresh_list)
@@ -278,17 +290,14 @@ def rust_with_env(client, **extra):
 
 
 def _rust_client(fake, whisper):
-    """CHATS_RS_BIN gesetzt: statt TestClient(create_app()) das Rust-Binary starten (eigenes Temp-DATA_DIR, gleiche Umgebungsvariablen,
+    """Das Rust-Binary starten (eigenes Temp-DATA_DIR, gleiche Umgebungsvariablen,
     freier Port) und einen httpx.Client mit gleicher Schnittstelle (get/post/put/delete/patch, .json(), .status_code) zurückgeben."""
     import tempfile
 
     import httpx
-    # wie die Fixture ohne CHATS_RS_BIN: dieselben Variablen im Prozess der Tests (Tests, die `store.*` oder `get_settings()` direkt ansehen,
-    # lesen so dieselbe chats.db wie der Server) und im Kindprozess
+    # dieselben Variablen im Prozess der Tests (tests/_db.py liest so dieselbe chats.db wie der Server) und im Kindprozess
     os.environ.update({"BEEPER_MCP_URL": fake.url, "BEEPER_MCP_TOKEN": "tok", "WHISPER_URL": whisper.url, "LIVE_POLL_S": "0.2", "ARCHIVE_POLL_S": "0", "CACHE_POLL_S": "0", "IDA_URL": "", "DATA_DIR": tempfile.mkdtemp(),
                        "FRONTEND_DIR": os.path.join(os.path.dirname(__file__), "..", "..", "frontend")})
-    from app.config import get_settings
-    get_settings.cache_clear()
     proc, base = _start_rust(dict(os.environ))
     _RS_BASE[:] = [base]
     try:
@@ -301,86 +310,54 @@ def _rust_client(fake, whisper):
 
 @pytest.fixture(scope="session")
 def client(fake, whisper):
-    if os.environ.get("CHATS_RS_BIN"):
-        yield from _rust_client(fake, whisper)
-        return
-    os.environ.update({"BEEPER_MCP_URL": fake.url, "BEEPER_MCP_TOKEN": "tok", "WHISPER_URL": whisper.url, "LIVE_POLL_S": "0.2", "ARCHIVE_POLL_S": "0", "CACHE_POLL_S": "0", "IDA_URL": "", "DATA_DIR": __import__("tempfile").mkdtemp(),
-                       "FRONTEND_DIR": os.path.join(os.path.dirname(__file__), "..", "..", "frontend")})
-    from fastapi.testclient import TestClient
-
-    from app.config import get_settings
-    get_settings.cache_clear()
-    from app.main import create_app
-    with TestClient(create_app()) as c:
-        yield c
+    yield from _rust_client(fake, whisper)
 
 
 @pytest.fixture(autouse=True)
 def fresh_list():
     """Jeder Test fragt die Chatliste frisch ab – nicht den Stand, den der Hintergrund-Abgleich gemerkt hat."""
-    if os.environ.get("CHATS_RS_BIN"):   # Rust-Server: eigener Prozess. Jede ändernde Anfrage unter /api/ macht die gemerkte Liste ungültig
-        import httpx   # (fresh_list in main.py); `chats/alive` ohne Chats ändert sonst nichts – ein ganz normaler Weg, keine Testhintertür.
-        def dirty():
-            if _RS_BASE:
-                httpx.post(f"{_RS_BASE[0]}/api/v1/chats/alive", json={"ids": []}, timeout=10)
-        dirty()
-        yield
-        dirty()
-        return
-    from app import api
-    api.list_dirty()
+    import httpx   # Jede ändernde Anfrage unter /api/ macht die gemerkte Liste ungültig; `chats/alive` ohne Chats ändert sonst nichts –
+    # ein ganz normaler Weg, keine Testhintertür.
+    def dirty():
+        if _RS_BASE:
+            httpx.post(f"{_RS_BASE[0]}/api/v1/chats/alive", json={"ids": []}, timeout=10)
+    dirty()
     yield
-    api.list_dirty()
+    dirty()
 
 
 class BusTap:
-    """Ereignisse des Dienstes mitlesen: in Python über bus.subscribe, gegen den Rust-Server über den Live-Kanal /api/v1/stream (SSE)."""
+    """Ereignisse des Dienstes mitlesen über den Live-Kanal /api/v1/stream (SSE)."""
 
     def __init__(self, client):
-        self.client, self.q, self.events, self._stop = client, None, [], False
-        if os.environ.get("CHATS_RS_BIN"):
-            import httpx
-            ready = threading.Event()
+        import httpx
+        self.client, self.events, self._stop = client, [], False
+        ready = threading.Event()
 
-            def read():
-                with httpx.Client(base_url=str(client.base_url), timeout=None) as c, c.stream("GET", "/api/v1/stream") as r:
-                    ready.set()
-                    for line in r.iter_lines():
-                        if self._stop:
-                            return
-                        if line.startswith("data:"):
-                            try:
-                                self.events.append(json.loads(line[5:].strip()))
-                            except ValueError:
-                                pass
-            threading.Thread(target=read, daemon=True).start()
-            ready.wait(5)
-            time.sleep(0.2)
-        else:
-            from app import bus
-            self.q = bus.subscribe()
+        def read():
+            with httpx.Client(base_url=str(client.base_url), timeout=None) as c, c.stream("GET", "/api/v1/stream") as r:
+                ready.set()
+                for line in r.iter_lines():
+                    if self._stop:
+                        return
+                    if line.startswith("data:"):
+                        try:
+                            self.events.append(json.loads(line[5:].strip()))
+                        except ValueError:
+                            pass
+        threading.Thread(target=read, daemon=True).start()
+        ready.wait(5)
+        time.sleep(0.2)
 
     def get(self, kind: str, timeout: float = 5.0):
         deadline = time.time() + timeout
         while time.time() < deadline:
-            if self.q is not None:
-                try:
-                    e = self.q.get_nowait()
-                    if e.get("type") == kind:
-                        return e
-                    continue
-                except Exception:
-                    pass
-            else:
-                for e in self.events:
-                    if e.get("type") == kind:
-                        self.events.remove(e)
-                        return e
+            for e in self.events:
+                if e.get("type") == kind:
+                    self.events.remove(e)
+                    return e
             time.sleep(0.1)
         return None
 
     def close(self):
         self._stop = True
-        if self.q is not None:
-            from app import bus
-            bus.unsubscribe(self.q)
