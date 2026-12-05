@@ -1,6 +1,6 @@
 # IDA Chats in Rust – Routen und Stand
 
-Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). **Phase 3 fertig**: `src/ida.rs` (Loop `ida::run`), `src/keep.rs` (automatische Sicherung über `live`), `src/untis.rs` (Loop `untis::run`). Phase 4 bis 6 sind offen.
+Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). **Phase 4: `push` fertig** (`src/push.rs`: Web Push RFC 8291/8292, FCM). **Phase 3 fertig**: `src/ida.rs` (Loop `ida::run`), `src/keep.rs` (automatische Sicherung über `live`), `src/untis.rs` (Loop `untis::run`). Phase 4 bis 6 sind offen.
 Status: *offen* / *fertig* / *getestet* / *Abweichung*. „getestet“ = durch einen Rust-Test oder den Vergleich mit Python belegt.
 
 ## Phase 1: was da ist
@@ -198,25 +198,25 @@ Alles liegt in `chats/server/` (Crate `ida-chats`, Binary `ida-chats`, Bibliothe
 | GET | `/api/v1/stt/local` | stt.py:245 (`local_status`) | stt.rs (Phase 4) | offen |  |
 | POST | `/api/v1/smartcopy` | smartcopy.py:194 (`smartcopy`) | smartcopy.rs (Phase 4) | offen |  |
 | GET | `/api/v1/codes` | mailcodes.py:121 (`codes`) | mailcodes.rs (Phase 4) | offen |  |
-| GET | `/api/v1/push` | push.py:425 (`push_key`) | push.rs (Phase 4) | offen |  |
-| POST | `/api/v1/push/subscribe` | push.py:430 (`subscribe`) | push.rs (Phase 4) | offen |  |
-| POST | `/api/v1/push/unsubscribe` | push.py:441 (`unsubscribe`) | push.rs (Phase 4) | offen |  |
-| GET | `/api/v1/prefs` | push.py:474 (`get_prefs`) | push.rs (Phase 4) | offen |  |
-| PUT | `/api/v1/prefs` | push.py:479 (`put_prefs`) | push.rs (Phase 4) | offen |  |
-| GET | `/api/v1/fcm` | push.py:510 (`fcm_status`) | push.rs (Phase 4) | offen |  |
-| PUT | `/api/v1/fcm/client` | push.py:518 (`fcm_put_client`) | push.rs (Phase 4) | offen |  |
-| PUT | `/api/v1/fcm/account` | push.py:526 (`fcm_put_account`) | push.rs (Phase 4) | offen |  |
-| DELETE | `/api/v1/fcm` | push.py:535 (`fcm_delete`) | push.rs (Phase 4) | offen |  |
-| GET | `/api/v1/fcm/client` | push.py:548 (`fcm_get_client`) | push.rs (Phase 4) | offen |  |
-| POST | `/api/v1/fcm/register` | push.py:557 (`fcm_register`) | push.rs (Phase 4) | offen |  |
-| POST | `/api/v1/fcm/unregister` | push.py:565 (`fcm_unregister`) | push.rs (Phase 4) | offen |  |
-| POST | `/api/v1/fcm/test` | push.py:573 (`fcm_test`) | push.rs (Phase 4) | offen |  |
-| GET | `/api/v1/mutes` | push.py:587 (`list_mutes`) | push.rs (Phase 4) | offen |  |
-| PUT | `/api/v1/chats/{chat_id}/mute` | push.py:592 (`set_mute`) | push.rs (Phase 4) | offen |  |
-| DELETE | `/api/v1/chats/{chat_id}/mute` | push.py:598 (`del_mute`) | push.rs (Phase 4) | offen |  |
-| GET | `/api/v1/autoread` | push.py:605 (`list_autoread`) | push.rs (Phase 4) | offen |  |
-| PUT | `/api/v1/chats/{chat_id}/autoread` | push.py:610 (`put_autoread`) | push.rs (Phase 4) | offen |  |
-| PUT | `/api/v1/nets/{net}/autoread` | push.py:619 (`put_net_autoread`) | push.rs (Phase 4) | offen |  |
+| GET | `/api/v1/push` | push.py:425 (`push_key`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
+| POST | `/api/v1/push/subscribe` | push.py:430 (`subscribe`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
+| POST | `/api/v1/push/unsubscribe` | push.py:441 (`unsubscribe`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
+| GET | `/api/v1/prefs` | push.py:474 (`get_prefs`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
+| PUT | `/api/v1/prefs` | push.py:479 (`put_prefs`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
+| GET | `/api/v1/fcm` | push.py:510 (`fcm_status`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
+| PUT | `/api/v1/fcm/client` | push.py:518 (`fcm_put_client`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
+| PUT | `/api/v1/fcm/account` | push.py:526 (`fcm_put_account`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
+| DELETE | `/api/v1/fcm` | push.py:535 (`fcm_delete`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
+| GET | `/api/v1/fcm/client` | push.py:548 (`fcm_get_client`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
+| POST | `/api/v1/fcm/register` | push.py:557 (`fcm_register`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
+| POST | `/api/v1/fcm/unregister` | push.py:565 (`fcm_unregister`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
+| POST | `/api/v1/fcm/test` | push.py:573 (`fcm_test`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
+| GET | `/api/v1/mutes` | push.py:587 (`list_mutes`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
+| PUT | `/api/v1/chats/{chat_id}/mute` | push.py:592 (`set_mute`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
+| DELETE | `/api/v1/chats/{chat_id}/mute` | push.py:598 (`del_mute`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
+| GET | `/api/v1/autoread` | push.py:605 (`list_autoread`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
+| PUT | `/api/v1/chats/{chat_id}/autoread` | push.py:610 (`put_autoread`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
+| PUT | `/api/v1/nets/{net}/autoread` | push.py:619 (`put_net_autoread`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
 | GET | `/api/v1/org` | org.py:59 (`get_org`) | org.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
 | GET | `/api/v1/names` | org.py:68 (`get_names`) | org.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
 | PUT | `/api/v1/chats/{chat_id}/name` | org.py:73 (`put_chat_name`) | org.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
@@ -364,7 +364,7 @@ Vergleichslauf `parity/compare.py`: 154 Anfragen, nur 2 Abweichungen (beide Phas
 
 Aufruf aus `chats/`: `CHATS_RS_BIN=$PWD/server/target/debug/ida-chats pytest -m "not python_only" tests/test_chats.py tests/test_dm.py tests/test_edits.py tests/test_edit_rule.py tests/test_last_shown.py tests/test_groupav.py tests/test_live_ws.py tests/test_ida.py`
 
-- Ergebnis (mit `test_ida`, `test_keep`, `test_untis`): 63 grün, 4 rot. Die 4 roten gehören zu späteren Phasen: `test_bild_und_sprachnachricht` (stt, Phase 4), `test_spaeter_senden_anlegen_aendern_loeschen` (schedule, Phase 4), `test_automatisch_gelesen_pro_app` und `test_prefs_keys_roundtrip` (push, Phase 4).
+- Ergebnis (mit `test_ida`, `test_keep`, `test_untis`, `test_push`): 67 grün, 2 rot (stt, schedule – Phase 4). Die 4 roten gehören zu späteren Phasen: `test_bild_und_sprachnachricht` (stt, Phase 4), `test_spaeter_senden_anlegen_aendern_loeschen` (schedule, Phase 4), `test_automatisch_gelesen_pro_app` und `test_prefs_keys_roundtrip` (push, Phase 4).
 - 28 Tests sind jetzt mit `python_only` markiert, weil sie Python-Innereien ersetzen (`monkeypatch.setattr(api, "rest_get" | "fetch_messages" | "rest_chats" | …)`, `bus.subscribe()`, `api.RANGE_CHUNK`). Gegen Rust konnten sie nie laufen.
   **Offen:** Für diese Fälle fehlen noch Rust-Gegenstücke (am besten über den Ersatz-Beeper in `conftest.py` statt über Monkeypatch): Merges, `about`, Lesezeichen, `chats/alive`, Pins mit lokaler ID, angepinnte Nachrichten, Sammelchat aufteilen, tote Zusammenführungen, Lesen über Geräte, WhatsApp-Kanal/nur lesen, Communities, Range mit kleinem `RANGE_CHUNK`, Bearbeiten abgelehnt.
 - Neu: `conftest.rust_with_env(client, **env)` startet für einen Test einen zweiten Rust-Server mit geänderten Einstellungen (gleiche chats.db) – so laufen Tests, die in Python `get_settings()` umbiegen, auch gegen Rust (`test_ida.py`).
@@ -374,3 +374,4 @@ Aufruf aus `chats/`: `CHATS_RS_BIN=$PWD/server/target/debug/ida-chats pytest -m 
 
 - `UNTIS_TEST_HTTP=1` (nur für Tests): `127.0.0.1:<port>` gilt als Untis-Server, Verbindung über http. Python biegt dafür in den Tests `untis.HOST` und `untis.base_url` um; im Betrieb ist die Variable nie gesetzt.
 - `untis_login` wird mit `ensure_ascii=False` gespeichert (Python: `json.dumps` mit `\uXXXX`). Beide lesen beides.
+- Web Push meldet sich nach RFC 8292 an (`Authorization: vapid t=…, k=…`), Python (pywebpush mit `Vapid01`) mit dem älteren Entwurf (`WebPush …` + `Crypto-Key`). Beide nehmen die Push-Dienste an, die Verschlüsselung (aes128gcm) ist gleich.

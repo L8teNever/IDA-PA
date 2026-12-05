@@ -801,7 +801,7 @@ async fn notify_answer(st: &Shared, ok: bool, err: &str) {
             (true, None) => "Neue Antwort".into(),
         };
         let name = agent_name(&agent(st).await?);
-        hooks::push_new_note(IDA);
+        hooks::push_new_note(st, IDA);
         hooks::push_send(st, &json!({"chat": IDA, "from": IDA, "title": name, "body": body, "unread": 1, "at": last.map_or("", at_of), "av": IDA})).await?;
         Ok(())
     }
@@ -981,7 +981,7 @@ pub async fn run(st: Shared) {
                     st.bus.publish(&json!({"type": "chat", "id": IDA, "title": "Ida", "new": true}));
                     if st.bus.count() == 0 && push_allowed(&st).await {
                         for n in items.iter().filter(|x| z(x.get("at")) > last).rev() {
-                            hooks::push_new_note(IDA);
+                            hooks::push_new_note(&st, IDA);
                             let title = [gs(n, "title"), gs(n, "from_name")].into_iter().find(|t| !t.is_empty()).unwrap_or_else(|| "Ida".into());
                             hooks::push_send(
                                 &st,

@@ -576,7 +576,7 @@ async fn notify(st: &Shared, chats: Vec<Value>) -> Result<(), String> {
             format!("{} neue Nachrichten", py_str(&unread))
         };
         let key = grp.clone().unwrap_or_else(|| cid.clone());
-        hooks::push_new_note(&key);
+        hooks::push_new_note(st, &key);
         let av = grp.as_ref().and_then(|g| metas.get(g)).map(|x| x.avatar.clone()).filter(|a| !a.is_empty()).unwrap_or_else(|| cid.clone());
         let payload = json!({"chat": key, "from": cid, "title": head_chars(&title, 80), "body": if who.is_empty() { body } else { format!("{who}: {body}") },
                              "unread": unread, "at": p.get("timestamp").filter(|v| truthy(v)).cloned().unwrap_or(json!(at)), "av": av});

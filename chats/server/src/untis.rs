@@ -1243,7 +1243,7 @@ pub async fn run(st: Shared) {
                         st.bus.publish(&json!({"type": "chat", "id": cid, "title": name, "new": true}));
                         let c2 = cid.clone();
                         if db(&st, move |s| -> crate::store::StoreResult<bool> { Ok(s.has_subs()? && !s.muted(&c2)?) }).await.unwrap_or(false) {
-                            hooks::push_new_note(&cid);
+                            hooks::push_new_note(&st, &cid);
                             let body = re(&WS, r"\s+").replace_all(&format!("{} – {}", gs(m, "subject"), gs(m, "contentPreview")), " ").trim_matches(|c| c == ' ' || c == '–').to_string();
                             let body = head_chars(&body, 300).to_string();
                             hooks::push_send(&st, &json!({"chat": cid, "from": cid, "title": head_chars(&format!("{name} (Untis)"), 80), "body": if body.is_empty() { "Neue Nachricht".to_string() } else { body },

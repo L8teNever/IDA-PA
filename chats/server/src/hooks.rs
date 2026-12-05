@@ -91,13 +91,17 @@ pub async fn stats_refresh_if_complete(_st: &crate::state::Shared, _cid: &str) {
 pub fn mailcodes_from_chats(_items: &[Value]) {}
 
 /// `push.dismiss` (Phase 4): Meldung am Handy wegnehmen (nur über FCM). Neutral: nichts (wie ohne angemeldete Android-App).
-pub async fn push_dismiss(_st: &crate::state::Shared, _key: &str) {}
+pub async fn push_dismiss(st: &crate::state::Shared, key: &str) {
+    crate::push::dismiss(st, key).await
+}
 
-/// `push.new_note` (Phase 4): neue Meldung raus. Neutral: nichts.
-pub fn push_new_note(_key: &str) {}
+/// `push.new_note`: neue Meldung raus.
+pub fn push_new_note(st: &crate::state::Shared, key: &str) {
+    crate::push::new_note(st, key)
+}
 
 /// `push.send` (Phase 4): Meldung an alle angemeldeten Geräte; Anzahl zugestellt. Neutral: keine (live.notify baut die Meldung trotzdem
 /// vollständig, damit Phase 4 nur hier einsetzen muss).
-pub async fn push_send(_st: &crate::state::Shared, _payload: &Value) -> Result<usize, ApiError> {
-    Ok(0)
+pub async fn push_send(st: &crate::state::Shared, payload: &Value) -> Result<usize, ApiError> {
+    Ok(crate::push::send(st, payload).await)
 }

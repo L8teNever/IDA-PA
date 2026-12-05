@@ -24,6 +24,7 @@ pub mod keep;
 pub mod live;
 pub mod mcp;
 pub mod org;
+pub mod push;
 pub mod pyhtml;
 pub mod spell;
 pub mod state;
