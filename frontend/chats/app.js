@@ -446,6 +446,63 @@ async function loadPins() {
     drawList();
   } catch { /* dann bleibt der letzte Stand */ }
 }
+// ---------------- Geburtstage und besondere Tage (Google Kontakte, chats/app/birthdays.py) ----------------
+// Am Tag selbst steht die Person oben bei den angepinnten Chats (mit Kuchen), eine Woche vorher zeigt der Chat-Kopf einen Kuchen-Knopf,
+// die Kontaktinfo nennt Geburtstag und besondere Tage. Der Dienst ordnet die Kontakte den Chats zu (Nummer, E-Mail, eindeutiger Name).
+let BDAY = (() => { try { return JSON.parse(localStorage.getItem("chats-bday") || "[]"); } catch { return []; } })(), bdayT = 0;
+async function loadBdays() {
+  try {
+    const d = await api("/birthdays"); BDAY = d.items || []; bdayT = Date.now();
+    try { localStorage.setItem("chats-bday", JSON.stringify(BDAY)); } catch {}
+    drawList(); if (S.id && $(".chead")) { $(".chead").outerHTML = head(); toChip(); }
+    if ($("#info")) redrawInfo();
+  } catch { /* dann bleibt der letzte Stand */ }
+}
+const bdayToday = () => { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), n.getDate()); };
+function bdayIn(day) {   // Tage bis zum nächsten Mal, ab heute (lokal) – der Dienst rechnet „date“ für sein Heute, das kann über Mitternacht veralten
+  const t = bdayToday(), at = (y) => { const d = new Date(y, day.month - 1, day.day); return d.getMonth() !== day.month - 1 ? new Date(y, 1, 28) : d; };
+  let d = at(t.getFullYear()); if (d < t) d = at(t.getFullYear() + 1);
+  return { at: d, n: Math.round((d - t) / 864e5), years: day.year ? d.getFullYear() - day.year : 0 };
+}
+function bdayOf(c) {   // Eintrag für einen Chat (auch zusammengeführt: ein Treffer in einem Chat der Gruppe gilt für die Gruppe)
+  if (!c) return null;
+  const ids = new Set([c.id, ...(c.merged || []).map((x) => x.id), ...(grpOf(c.id)?.chats || []).map((x) => x.id)]);
+  return BDAY.find((b) => b.chats.some((id) => ids.has(id))) || null;
+}
+function bdayDays(b, max = 400) { return (b?.days || []).map((d) => ({ ...d, ...bdayIn(d) })).filter((d) => d.n <= max).sort((x, y) => x.n - y.n); }
+const bdayWhen = (n) => n === 0 ? "heute" : n === 1 ? "morgen" : n === 2 ? "übermorgen" : `in ${n} Tagen`;
+const fmtBday = new Intl.DateTimeFormat("de-DE", { weekday: "short", day: "numeric", month: "long" });
+function bdayLine(d, name) {   // [Titel, Hinweis]
+  const bd = d.art === "Geburtstag";
+  return [bd ? `${d.n === 0 ? "Hat heute" : `Hat ${bdayWhen(d.n)}`} Geburtstag` : `${d.art} ${bdayWhen(d.n)}`,
+    [fmtBday.format(d.at), d.years ? (bd ? `wird ${d.years}` : `${d.years} Jahre`) : "", name].filter(Boolean).join(" · ")];
+}
+function bdayTiles(pinned) {   // heute: Personen mit Geburtstag/besonderem Tag als Kacheln oben (wer schon angepinnt ist, bekommt nur den Kuchen)
+  const have = new Set(pinned.flatMap((c) => [c.id, ...(c.merged || []).map((m) => m.id)])), out = [];
+  for (const b of BDAY) {
+    if (!bdayDays(b, 0).length || b.chats.some((id) => have.has(id))) continue;
+    const id = b.chats[0], c = rowChat(grpOf(id)?.id || id) || known(id);
+    if (!c || out.some((x) => x.id === c.id)) continue;
+    out.push({ ...c, title: c.title && !/^(Chat|Unbekannt)$/.test(c.title) ? c.title : b.name, bday: true });
+  }
+  return out;
+}
+function bdayBtn() {
+  const d = bdayDays(bdayOf(cur()), 7)[0]; if (!d) return "";
+  const t = bdayLine(d, "")[0];
+  return `<button class="icon-btn bday float${d.n === 0 ? " now" : ""}" data-a="bday" aria-label="${esc(t)}" title="${esc(t)}"><span class="ms">cake</span>${d.n ? `<i>${d.n}</i>` : ""}</button>`;
+}
+function bdayCard(c) {   // Kontaktinfo: Geburtstag und besondere Tage aus Google Kontakte
+  const b = bdayOf(c); if (!b) return "";
+  const row = (d) => { const bd = d.art === "Geburtstag", born = d.year ? `${d.day}.${d.month}.${d.year}` : `${d.day}.${d.month}.`;
+    return `<div class="irow bdrow${d.n <= 7 ? " soon" : ""}"><span class="ms">${bd ? "cake" : "celebration"}</span><span class="it"><b>${esc(bd ? `Geburtstag am ${born}` : `${d.art} · ${born}`)}</b><small>${esc(`${d.n === 0 ? "Heute" : `Nächstes Mal ${bdayWhen(d.n)}`}, ${fmtBday.format(d.at)}${d.years ? ` · ${bd ? "wird" : ""} ${d.years}${bd ? "" : " Jahre"}` : ""}`)}</small></span></div>`; };
+  return `<div class="iitem" style="--o:2"><div class="icard"><small>Geburtstag & besondere Tage</small>${bdayDays(b).map(row).join("")}<p class="ihint">Aus deinen Google-Kontakten · ${esc(b.name)}</p></div></div>`;
+}
+function bdaySheet() {
+  const c = cur(), b = bdayOf(c); if (!b) return;
+  const items = bdayDays(b).map((d, i) => { const [t, sm] = bdayLine(d, ""); return [`d${i}`, d.art === "Geburtstag" ? "cake" : "celebration", t, sm]; });
+  sheetPick([...items, ["info", "contact_page", "Kontaktinfo", `Aus deinen Google-Kontakten · ${b.name}`]], "", () => openInfo());
+}
 async function togglePin(c) {
   const on = !PINS.some((p) => p.id === c.id), before = PINS;
   if (on && PINS.length >= PIN_MAX) return toast(`Höchstens ${PIN_MAX} Chats anpinnen – löse erst einen.`);
@@ -1318,6 +1375,7 @@ function infoHtml(c, d) {
       </div></div></div>
     ${waStCard(c)}
     ${waOnlCard(c)}
+    ${!isGroup ? bdayCard(c) : ""}
     ${d?.error ? `<div class="iitem" style="--o:2"><div class="icard ierr"><span class="ms">cloud_off</span>${esc(d.error)}</div></div>` : ""}
     ${desc ? `<div class="iitem" style="--o:3"><div class="icard"><small>${isGroup ? "Beschreibung" : "Info"}</small><div class="idesc">${autolink(esc(desc))}</div></div></div>` : ""}
     ${untisCh ? `<div class="iitem" style="--o:4"><div class="icard"><small>Unterricht bei dir</small>
@@ -1759,9 +1817,10 @@ function drawList() {
       <div class="rsub"><span class="last${waTyping(c) ? " watype" : ""}">${waTyping(c) ? waTypeLine(waTyping(c)) : lastLine(c)}</span>${schedPending(c.id) ? '<span class="ms sch" title="Geplante Nachricht">schedule_send</span>' : ""}${isMuted(c.id) ? '<span class="ms mute">notifications_off</span>' : ""}${pin ? '<span class="ms pin">push_pin</span>' : ""}${left(c) ? `<span class="cnt">${c.unread}</span>` : c.snaps && !(c.id in seen && (c.at || "") <= seen[c.id]) ? `<span class="snapchip" title="Neue Snaps (ohne Meldung)"><span class="ms">photo_camera</span>${c.snaps > 1 ? c.snaps : ""}</span>` : ""}</div></div></div>`;
   // Angepinnte Chats: große runde Bilder nebeneinander ganz oben (wie in Beeper), darunter die übrige Liste
   const tile = (c) => `<button type="button" class="ptile ${left(c) ? "unread" : ""} ${c.id === S.id ? "sel" : ""}" data-id="${esc(c.id)}">
-      <span class="pav">${igRing(c, pickAv(c))}${left(c) ? `<span class="cnt">${c.unread}</span>` : ""}</span>
+      <span class="pav">${igRing(c, pickAv(c))}${left(c) ? `<span class="cnt">${c.unread}</span>` : ""}${bdayDays(bdayOf(c), 0).length ? '<span class="bdcake" title="Hat heute Geburtstag"><span class="ms">cake</span></span>' : ""}</span>
       <span class="pname"><span>${esc(clean(c.title))}</span>${isMuted(c.id) ? '<span class="ms">notifications_off</span>' : ""}</span></button>`;
-  $("#list").innerHTML = (pinned.length ? `<div class="pins">${pinned.map(tile).join("")}</div>` : "") + (showPins ? codeCard() : "") + rest.map((c, i) => (qr && i && qr(c) === 4 && qr(rest[i - 1]) < 4 ? '<div class="qsep">Weitere Treffer</div>' : "") + row(c, false)).join("")
+  const tiles = showPins ? [...pinned, ...bdayTiles(pinned)] : pinned;   // heute Geburtstag: zusätzlich oben, bleibt aber auch in der Liste
+  $("#list").innerHTML = (tiles.length ? `<div class="pins">${tiles.map(tile).join("")}</div>` : "") + (showPins ? codeCard() : "") + rest.map((c, i) => (qr && i && qr(c) === 4 && qr(rest[i - 1]) < 4 ? '<div class="qsep">Weitere Treffer</div>' : "") + row(c, false)).join("")
     + (S.q && S.busyQ ? '<div class="more" id="qbusy"><span class="ms">refresh</span></div>' : "")
     + (S.next ? '<button class="more" id="more" aria-label="Mehr laden"><span class="ms">refresh</span></button>' : "");
   SHOWN = new Set(rest.map((c) => c.id));
@@ -2120,7 +2179,7 @@ function head() {
   const c = cur(), title = clean(c?.title || "Chat");
   const sub = [c?.ida ? "Deine Assistentin" : c?.untis ? "WebUntis" : "", c?.type === "group" ? (isChan(c.id) ? "Kanal" : "Gruppe") : ""].filter(Boolean).join(" · ");   // kein App-Name unter dem Namen (WhatsApp, Snapchat …)
   return `<div class="chead"><button class="icon-btn back float" data-a="back" aria-label="Zurück"><span class="ms">arrow_back</span></button><div class="cinfo float" data-a="info" role="button" title="Info anzeigen">${c ? igRing(c, avatar(title, c?.av || S.id)) : avatar(title, S.id)}${c ? waDot(waPres(c)) : ""}
-    <div class="t"><div class="tn"><b>${esc(title)}</b></div>${c ? waSub(c) : ""}${sub ? `<small>${esc(sub)}</small>` : ""}</div></div>${c?.merged ? filterBtn() : ""}${callBtn()}</div>`;
+    <div class="t"><div class="tn"><b>${esc(title)}</b></div>${c ? waSub(c) : ""}${sub ? `<small>${esc(sub)}</small>` : ""}</div></div>${c ? bdayBtn() : ""}${c?.merged ? filterBtn() : ""}${callBtn()}</div>`;
 }
 // ---------------- Anrufen (Knopf ganz rechts im Kopf): bei Einzelchats, deren Gegenüber eine Telefonnummer hat ----------------
 // Fragt „WhatsApp oder Telefon“. In der Android-App ruft beides direkt an (Calls.kt): Telefon mit Recht „Anrufe“ sofort, sonst Telefon-App mit Nummer;
@@ -2778,7 +2837,7 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   const nodisp = !snapPh && !m.deleted && !m.pending && !m.pendingFile && !m.text && !m.files.length && !(m.links || []).length && !ownChat(S.id)
     ? `<span class="nodisp-w"><span class="nodisp"><span class="ms">info</span>Diese Nachricht kann hier nicht angezeigt werden. Öffne ${esc(appN)}, um sie zu sehen.</span>${openBtn}</span>` : "";
   const call = callOf(m) || onceOf(m);
-  const body = snapPh ? snapPh : poll ? poll : call ? callHtml(m, call) : nodisp ? nodisp : m.deleted ? was || `<span class="gone"><span class="ms">block</span>${m.mine ? "Du hast diese Nachricht gelöscht" : "Diese Nachricht wurde gelöscht"}</span>` : m.text && !onlyLink ? `<span class="tx">${mentionHtml(autolink(esc(m.text)))}</span>${prevHtml}` : "";
+  const body = snapPh ? snapPh : poll ? poll : call ? callHtml(m, call) : nodisp ? nodisp : m.deleted ? was || `<span class="gone"><span class="ms">block</span>${m.mine ? "Du hast diese Nachricht gelöscht" : "Diese Nachricht wurde gelöscht"}</span>` : m.text && !onlyLink ? `<span class="tx">${txHtml(m)}</span>${prevHtml}` : "";
   const links = m.deleted ? "" : story ? storyHtml(m, story) : prof ? profileHtml(m, prof) : igOn ? igHtml(m, ig, igFile) : share ? lpHtml(prev.find((l) => lk(l.url) === lk(sole)) || { url: sole }, share) : prev.map((l) => lpHtml(l)).join("");
   const ikind = isIda(S.id) ? (m.ida_kind || (m.notice ? "notice" : "chat")) : "";
   const itag = ikind === "notice" ? `<span class="ikind-tag"><span class="ms">notifications</span>${esc(m.sender && m.sender !== "Ida" ? `Mitteilung · ${clean(m.sender)}` : "Mitteilung von Ida")}</span>`
@@ -2843,10 +2902,12 @@ let olderObs = null, olderBusy = false;
 const keepBusy = () => olderBusy || !!cascade;   // nicht während des Auftritts beim Öffnen (dann steht der Chat noch nicht unten)
 let cascade = null;   // läuft gerade der Auftritt eines frisch geöffneten Chats? { id, t0 }
 const CAS_N = 16, CAS_STEP = 22;
+// „X was invited to / joined / was removed from the chat“ im Einzelchat: nur die Brücke (Snapchat, SMS), die intern das Konto austauscht
+const memberNoise = (m) => !!m.sys && !!cur() && (cur().merged?.find((x) => x.id === m.chat) || cur()).type !== "group" && /^.{1,120} (joined|was invited to|was removed from) the chat\.?$/is.test((m.text || "").trim());
 function drawMsgs({ stick = false, keepTop = false } = {}) {
   const box = $("#msgs"); if (!box) return;
   ogApply();
-  const only = activeOnly(), L = only ? S.msgs.filter((m) => !m.chat || m.chat === only) : S.msgs;   // Filter oben rechts: nur ein Netzwerk eines zusammengeführten Chats
+  const only = activeOnly(), L = S.msgs.filter((m) => (!only || !m.chat || m.chat === only) && !memberNoise(m));   // Filter oben rechts: nur ein Netzwerk eines zusammengeführten Chats
   const fresh = drawn.id === S.id && !keepTop ? L.slice(-6).filter((m) => !drawn.ids.has(m.id)) : [];
   const prevH = box.scrollHeight, prevTop = box.scrollTop;
   if (!atBottom && drawn.id === S.id) setAnchor();
@@ -2946,6 +3007,7 @@ $("#conv").addEventListener("click", (e) => {
   if (a.dataset.a === "info") return openInfo();
   if (a.dataset.a === "filter") return filterMenu();
   if (a.dataset.a === "call") return callSheet();
+  if (a.dataset.a === "bday") return bdaySheet();
   if (a.dataset.a === "pin") return jumpPin();
   if (a.dataset.a === "code") return copyText(a.dataset.v);
   if (a.dataset.a === "sched") return schedMenu(a.dataset.id);
@@ -4773,6 +4835,26 @@ function atMe(m) {
   if (m.at_me) return true;
   const t = (m.text || "").toLowerCase();
   return t.includes("@") && (t.includes("@room") || t.includes("@alle") || t.includes("@everyone") || myNames().some((n) => t.includes(`@${n.toLowerCase()}`)));
+}
+// Eigene Emojis (Discord): im Text steht :Name:, m.emo kennt das Bild dazu. Früher Gesichertes hat noch den rohen <img>-Code im Text.
+const EMO_RAW = /<img\s[^<>]*\bdata-mx-emoticon\b[^<>]*>/gi;
+function emoText(m) {   // → [Text mit :Name:, { ":Name:": Adresse }]
+  const emo = { ...(m.emo || {}) };
+  const text = (m.text || "").replace(EMO_RAW, (t) => {
+    const at = (k) => (new RegExp(`\\b${k}="([^"]*)"`, "i").exec(t) || [])[1] || "", n = `:${at("alt").replace(/[\s:<>]+/g, "") || "emoji"}:`;
+    if (/^(mxc|localmxc):\/\//.test(at("src"))) emo[n] = at("src");
+    return n;
+  });
+  return [text, emo];
+}
+function txHtml(m) {
+  const [text, emo] = emoText(m), names = Object.keys(emo), h = mentionHtml(autolink(esc(text)));
+  if (!names.length) return h;
+  const only = !names.reduce((t, n) => t.split(n).join(""), text).trim();   // nur Emojis: größer, wie in Discord
+  const by = new Map(names.map((n) => [esc(n), n]));
+  const re = new RegExp([...by.keys()].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+  return h.split(/(<[^>]*>)/).map((p, i) => i % 2 ? p : p.replace(re, (n) =>
+    `<img class="emo${only ? " big" : ""}" loading="lazy" draggable="false" alt="${n}" title="${n}" src="${esc(mediaUrl({ src: emo[by.get(n)], mime: "image/png" }))}">`)).join("");
 }
 function mentionHtml(h) {   // h ist schon escaped; bekannte Namen zuerst (auch mit Leerzeichen), sonst ein Wort nach dem @
   if (!h.includes("@")) return h;
@@ -7060,6 +7142,9 @@ if (window.visualViewport && matchMedia("(pointer: coarse)").matches) {
 loadPins();
 loadSched();
 loadMerges();
+loadBdays();
+setInterval(() => { if (!document.hidden) loadBdays(); }, 3600e3);   // stündlich: neue Einträge in Google und der Tageswechsel
+document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - bdayT > 3600e3) loadBdays(); });
 if (NATIVE) { const p = NATIVE.pendingChat(); if (p) go(p); }   // App über eine Meldung gestartet: gleich in den Chat
 
 // ---------------- Tastenkürzel ----------------

@@ -21,5 +21,6 @@ legacy/
 skills/
 # rust build artifacts (chats/rust)
 chats/rust/target/
+chats/server/target/
 chats/rust/libida_stats.so
 chats/rust/ida_stats_worker

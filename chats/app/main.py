@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import api, communities, compact, export, ida, igstories, keep, live, mailcodes, org, push, schedule, smartcopy, stats, stt, untis, whatsapp
+from . import api, birthdays, communities, compact, export, ida, igstories, keep, live, mailcodes, org, push, schedule, smartcopy, stats, stt, untis, whatsapp
 from .config import get_settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -96,6 +96,7 @@ def create_app() -> FastAPI:
     app.include_router(keep.router)   # vor api: /chats/kept:…/… sind gesicherte Chats
     app.include_router(igstories.router)
     app.include_router(whatsapp.router)
+    app.include_router(birthdays.router)
     app.include_router(communities.router)
     app.include_router(api.router)
     app.include_router(stats.router)

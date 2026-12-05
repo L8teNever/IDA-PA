@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     whatsapp_url: str = ""          # Dienst "whatsapp" (Status als Ring ums Profilbild, „online“ neben dem Namen, Einstellungen → WhatsApp); leer = aus
     whatsapp_token: str = ""        # Bearer-Token für den Dienst (WA_TOKEN dort)
     whisper_url: str = ""           # Dienst "whisper" (Sprachnachrichten lokal in Text umwandeln, Einstellungen → Sprachnachrichten); leer = nur Beeper
+    google_api_url: str = "http://google:4571"   # Dienst "google" (intern): Geburtstage aus Google Kontakte (oben in der Liste, Kuchen im Chat); leer = aus
+    google_api_token: str = ""      # GOOGLE_API_TOKEN des Dienstes, falls dort gesetzt
     ida_public_url: str = ""   # IDA_PUBLIC_URL: Link „IDA“ beim Chat mit Ida; leer = kein Link
     ida_url: str = "http://app:8000"  # IDA (intern): Tippfehler per Claude Haiku + Engine-Einstellung; leer = nur T5
     push_poll_s: float = 10.0       # so oft fragt er, wenn ein Handy für Benachrichtigungen angemeldet ist (App zu); 0 = keine Benachrichtigungen

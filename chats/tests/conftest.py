@@ -192,8 +192,62 @@ def whisper():
     return FakeWhisper()
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "python_only: greift auf Python-Interna zu (monkeypatch auf app.*, store.* …) und läuft nicht gegen den Rust-Server (CHATS_RS_BIN)")
+
+
+_RS_BASE: list[str] = []   # Adresse des laufenden Rust-Servers (für die Fixture fresh_list)
+
+
+def _rust_client(fake, whisper):
+    """CHATS_RS_BIN gesetzt: statt TestClient(create_app()) das Rust-Binary starten (eigenes Temp-DATA_DIR, gleiche Umgebungsvariablen,
+    freier Port) und einen httpx.Client mit gleicher Schnittstelle (get/post/put/delete/patch, .json(), .status_code) zurückgeben."""
+    import socket
+    import subprocess
+    import tempfile
+
+    import httpx
+    # wie die Fixture ohne CHATS_RS_BIN: dieselben Variablen im Prozess der Tests (Tests, die `store.*` oder `get_settings()` direkt ansehen,
+    # lesen so dieselbe chats.db wie der Server) und im Kindprozess
+    os.environ.update({"BEEPER_MCP_URL": fake.url, "BEEPER_MCP_TOKEN": "tok", "WHISPER_URL": whisper.url, "LIVE_POLL_S": "0.2", "ARCHIVE_POLL_S": "0", "CACHE_POLL_S": "0", "IDA_URL": "", "DATA_DIR": tempfile.mkdtemp(),
+                       "FRONTEND_DIR": os.path.join(os.path.dirname(__file__), "..", "..", "frontend")})
+    from app.config import get_settings
+    get_settings.cache_clear()
+    env = dict(os.environ)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    log = tempfile.NamedTemporaryFile(prefix="chats-rs-", suffix=".log", delete=False)
+    proc = subprocess.Popen([os.environ["CHATS_RS_BIN"], "--host", "127.0.0.1", "--port", str(port)], env=env, stdout=log, stderr=subprocess.STDOUT)
+    base = f"http://127.0.0.1:{port}"
+    _RS_BASE[:] = [base]
+    try:
+        for _ in range(300):
+            if proc.poll() is not None:
+                raise RuntimeError(f"Rust-Server beendet (Code {proc.returncode}), Protokoll: {log.name}")
+            try:
+                if httpx.get(f"{base}/api/v1/health", timeout=1).status_code == 200:
+                    break
+            except httpx.HTTPError:
+                time.sleep(0.1)
+        else:
+            raise RuntimeError(f"Rust-Server antwortet nicht, Protokoll: {log.name}")
+        with httpx.Client(base_url=base, follow_redirects=True, timeout=30) as c:   # wie der TestClient: Weiterleitungen folgen
+            yield c
+    finally:
+        _RS_BASE.clear()
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
 @pytest.fixture(scope="session")
 def client(fake, whisper):
+    if os.environ.get("CHATS_RS_BIN"):
+        yield from _rust_client(fake, whisper)
+        return
     os.environ.update({"BEEPER_MCP_URL": fake.url, "BEEPER_MCP_TOKEN": "tok", "WHISPER_URL": whisper.url, "LIVE_POLL_S": "0.2", "ARCHIVE_POLL_S": "0", "CACHE_POLL_S": "0", "IDA_URL": "", "DATA_DIR": __import__("tempfile").mkdtemp(),
                        "FRONTEND_DIR": os.path.join(os.path.dirname(__file__), "..", "..", "frontend")})
     from fastapi.testclient import TestClient
@@ -208,6 +262,15 @@ def client(fake, whisper):
 @pytest.fixture(autouse=True)
 def fresh_list():
     """Jeder Test fragt die Chatliste frisch ab – nicht den Stand, den der Hintergrund-Abgleich gemerkt hat."""
+    if os.environ.get("CHATS_RS_BIN"):   # Rust-Server: eigener Prozess. Jede ändernde Anfrage unter /api/ macht die gemerkte Liste ungültig
+        import httpx   # (fresh_list in main.py); `chats/alive` ohne Chats ändert sonst nichts – ein ganz normaler Weg, keine Testhintertür.
+        def dirty():
+            if _RS_BASE:
+                httpx.post(f"{_RS_BASE[0]}/api/v1/chats/alive", json={"ids": []}, timeout=10)
+        dirty()
+        yield
+        dirty()
+        return
     from app import api
     api.list_dirty()
     yield

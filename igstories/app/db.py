@@ -70,10 +70,10 @@ def users(names: list[str]) -> dict[str, dict]:
     return {r[0]: {"pk": r[1], "full_name": r[2], "latest": int(r[3] or 0)} for r in rows}
 
 
-def latest_of(pk: str) -> int:
-    """Zeitpunkt der neuesten Story, die für diese Person schon geholt wurde (0 = noch nie)."""
+def newest_taken(pk: str) -> int:
+    """Zeitpunkt der neuesten Story, die von dieser Person wirklich gespeichert ist (0 = keine)."""
     with _lock:
-        r = _d().execute("SELECT MAX(latest) FROM users WHERE pk=?", (pk,)).fetchone()
+        r = _d().execute("SELECT MAX(taken_at) FROM stories WHERE user_pk=?", (pk,)).fetchone()
     return int((r and r[0]) or 0)
 
 

@@ -25,7 +25,51 @@ def _kontakt_kurz(person: dict) -> dict:
     }
 
 
+_TAGE_FIELDS = "names,nicknames,phoneNumbers,emailAddresses,birthdays,events"
+_ART = {"anniversary": "Jahrestag", "other": "Besonderer Tag"}
+
+
+def _datum(d: dict | None) -> dict | None:
+    """{"tag", "monat", "jahr"?} -- None ohne Tag/Monat (Google liefert manchmal nur "text")."""
+    d = d or {}
+    if not d.get("month") or not d.get("day"):
+        return None
+    return {"tag": int(d["day"]), "monat": int(d["month"]), **({"jahr": int(d["year"])} if d.get("year") else {})}
+
+
+def besondere_tage(person: dict) -> dict | None:
+    """Kontakt mit Geburtstag und/oder besonderen Tagen (events) -- None, wenn er keine hat."""
+    geb = next((x for b in person.get("birthdays") or [] if (x := _datum(b.get("date")))), None)
+    tage = []
+    for e in person.get("events") or []:
+        if (x := _datum(e.get("date"))):
+            art = (e.get("type") or "").strip()
+            tage.append({**x, "art": _ART.get(art.lower(), art or "Besonderer Tag")})
+    if not geb and not tage:
+        return None
+    namen = person.get("names") or [{}]
+    return {**_kontakt_kurz(person), "spitznamen": [n.get("value", "") for n in person.get("nicknames") or [] if n.get("value")],
+            "vorname": namen[0].get("givenName", ""), **({"geburtstag": geb} if geb else {}), "besondere_tage": tage}
+
+
 def register_tools(mcp, client: GoogleApiClient) -> None:
+    @mcp.tool()
+    def google_kontakte_besondere_tage() -> list[dict]:
+        """Alle Kontakte mit Geburtstag oder besonderen Tagen (Jahrestag u. a.) -- mit Name, Telefonnummern, E-Mails.
+
+        geburtstag/besondere_tage: {tag, monat, jahr?} (jahr fehlt, wenn nicht eingetragen).
+        Fuer "wer hat bald Geburtstag?" -- liefert nur Kontakte, bei denen etwas eingetragen ist.
+        """
+        out, token = [], None
+        for _ in range(20):   # 20 Seiten x 1000 Kontakte
+            data = client.request("GET", f"{_BASE}/people/me/connections",
+                                  params={"personFields": _TAGE_FIELDS, "pageSize": 1000, **({"pageToken": token} if token else {})}) or {}
+            out += [x for p in data.get("connections", []) if (x := besondere_tage(p))]
+            token = data.get("nextPageToken")
+            if not token:
+                break
+        return out
+
     @mcp.tool()
     def google_kontakte_liste(max_ergebnisse: int = 50) -> list[dict]:
         """Gibt Kontakte zurueck (Name, E-Mails, Telefonnummern).

@@ -1,0 +1,98 @@
+//! Gemeinsamer Zustand: alles, was Python als Modul-Variable hält (Einstellungen, Datenbank, Bus, Uhr, Listen-Zustand, Beeper-Clients, Zwischenspeicher).
+//! Wächst mit jeder Phase (Typing-Status, …); alles hinter `Arc` und Schlössern, nichts als Global.
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde_json::Value;
+
+use crate::api::Api;
+use crate::bus::Bus;
+use crate::clock::Clock;
+use crate::config::Settings;
+use crate::frontend::Frontend;
+use crate::store::Store;
+
+/// Die gemerkte erste Seite der Chatliste (`api._snap`): Zeit des Baus und die Liste.
+#[derive(Default)]
+struct Snap {
+    t: f64,
+    out: Option<Value>,
+}
+
+/// Zustand der gemerkten Chatliste (`api._snap`): Ein Abruf, der während einer Änderung baut, darf nicht als frisch gelten –
+/// darum zählt jede Änderung eine Generation hoch.
+#[derive(Default)]
+pub struct ListState {
+    pub generation: AtomicU64,
+    pub clean: AtomicBool,
+    snap: Mutex<Snap>,
+    /// `SNAP_MAX_AGE` als Bits eines f64 (setzt die Live-Schleife, Phase 2b); 0 = Abgleich läuft nicht, immer frisch bauen
+    max_age: AtomicU64,
+}
+
+impl ListState {
+    /// `api.list_dirty`: beim nächsten Abruf die Liste frisch bauen.
+    pub fn list_dirty(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.clean.store(false, Ordering::SeqCst);
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    pub fn set_max_age(&self, secs: f64) {
+        self.max_age.store(secs.to_bits(), Ordering::SeqCst);
+    }
+
+    pub fn max_age(&self) -> f64 {
+        f64::from_bits(self.max_age.load(Ordering::SeqCst))
+    }
+
+    fn snap(&self) -> std::sync::MutexGuard<'_, Snap> {
+        self.snap.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `snapshot()` ohne WhatsApp-Ring: gemerkte erste Seite (Kopie), wenn sauber und jung genug (`max_age`; `None` = `SNAP_MAX_AGE`).
+    pub fn fresh(&self, now: f64, max_age: Option<f64>) -> Option<Value> {
+        let age = max_age.unwrap_or_else(|| self.max_age());
+        let s = self.snap();
+        match &s.out {
+            Some(out) if self.clean.load(Ordering::SeqCst) && age > 0.0 && now - s.t < age => Some(out.clone()),
+            _ => None,
+        }
+    }
+
+    /// Der letzte gemerkte Stand, egal wie alt (wenn Beeper hakt).
+    pub fn last(&self) -> Option<Value> {
+        self.snap().out.clone()
+    }
+
+    /// `_snap.update(t=…, out=…, clean=gen == _snap["gen"])` nach einem Bau, der bei Generation `gen` begann.
+    pub fn store(&self, now: f64, out: &Value, gen: u64) {
+        let mut s = self.snap();
+        s.t = now;
+        s.out = Some(out.clone());
+        self.clean.store(self.generation() == gen, Ordering::SeqCst);
+    }
+}
+
+pub struct AppState {
+    pub settings: Arc<Settings>,
+    pub store: Arc<Store>,
+    pub bus: Bus,
+    pub clock: Clock,
+    pub list: ListState,
+    pub api: Api,
+    /// `None`, wenn `frontend/chats` fehlt (dann gibt es wie in Python keine Oberflächen-Routen)
+    pub frontend: Option<Frontend>,
+}
+
+impl AppState {
+    pub fn new(settings: Arc<Settings>, store: Arc<Store>, clock: Clock, frontend: Option<Frontend>) -> Self {
+        let api = Api::new(&settings);
+        Self { settings, store, bus: Bus::new(), clock, list: ListState::default(), api, frontend }
+    }
+}
+
+pub type Shared = Arc<AppState>;

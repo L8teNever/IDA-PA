@@ -126,16 +126,17 @@ def test_tray_list_and_fetch_on_tap(monkeypatch):
     now = int(time.time())
     tray = {"tray": [{"user": {"username": "meli", "pk": 11, "profile_pic_url": "https://cdn/a11.jpg"}, "latest_reel_media": now - 50},
                      {"user": {"username": "fremd", "pk": 22, "full_name": "Fremd", "profile_pic_url": "https://cdn/a22.jpg"}, "latest_reel_media": now}]}
-    reels = {"22": {"user": {"pk": 22, "username": "fremd"}, "items": [_item(5, now - 10)]}}
+    reels = {"11": {"user": {"pk": 11, "username": "meli"}, "items": [_item(4, now - 50)]},
+             "22": {"user": {"pk": 22, "username": "fremd"}, "items": [_item(5, now)]}}
     e.cl = FakeClient(tray, reels)
     assert not e.active()
     e.set_watch([], tray=True)
     assert e.active() and e.tray_on()
     res = e.poll()   # Leiste + alle mit Neuem in EINEM gebündelten reels_media vorladen
-    assert res["checked"] == 2 and res["new"] == 1 and e.cl.calls == ["tray", "feed/reels_media/"]
+    assert res["checked"] == 2 and res["new"] == 2 and e.cl.calls == ["tray", "feed/reels_media/"]
     t = e.tray()
     assert t["on"] and [x["username"] for x in t["items"]] == ["meli", "fremd"] and "pic" not in t["items"][0]
-    assert "av_22.jpg" in got and [i["pk"] for i in db.changes(0)[0]] == ["5"]
+    assert "av_22.jpg" in got and [i["pk"] for i in db.changes(0)[0]] == ["4", "5"]
     # Antippen: schon vorgeladen → keine Anfrage
     e._fetched.clear()
     assert e.fetch_user("22") == {"cached": True} and e.cl.calls.count("feed/reels_media/") == 1
@@ -152,6 +153,33 @@ def test_tray_list_and_fetch_on_tap(monkeypatch):
     # Liste aus: Leiste vergessen
     e.set_watch([], tray=False)
     assert not e.active() and e.tray()["items"] == []
+
+
+def test_failed_download_is_tried_again(monkeypatch):
+    """Bricht ein Download ab oder fehlt die Story in der Antwort, gilt die Person nicht als geholt: Antippen und nächste Runde holen sie nach."""
+    monkeypatch.setattr(eng.Engine, "human_delay", staticmethod(lambda *a, **k: None))
+    monkeypatch.setattr(eng.vpn, "ensure", lambda: None)
+    monkeypatch.setattr(eng, "USER_GAP_S", 0)
+    broken = {"9.mp4"}
+    monkeypatch.setattr(eng.Engine, "_download", lambda self, url, dest: bool(url) and dest.name not in broken)
+    e = eng.Engine()
+    now = int(time.time())
+    tray = {"tray": [{"user": {"username": "patrik", "pk": 33}, "latest_reel_media": now}]}
+    reels = {"33": {"user": {"pk": 33, "username": "patrik"}, "items": [_item(9, now, kind=2)]}}
+    e.cl = FakeClient(tray, reels)
+    e.set_watch([], tray=True)
+    assert e.poll()["new"] == 0 and db.users(["patrik"])["patrik"]["latest"] == 0
+    assert e.fetch_user("33") == {"cached": True}   # nicht bei jedem Tippen Instagram fragen
+    e._fetched["33"] -= eng.USER_RETRY_S
+    broken.clear()
+    assert e.fetch_user("33")["new"] == 1 and e.fetch_user("33") == {"cached": True}
+    assert db.users(["patrik"])["patrik"]["latest"] == now
+    # Story steht in der Leiste, fehlt aber in der Antwort: ein paar Runden lang nachfragen, dann gut sein lassen
+    tray["tray"][0]["latest_reel_media"] = now + 5
+    e.cl.calls.clear()
+    for _ in range(eng.MAX_TRIES + 2):
+        e.poll()
+    assert e.cl.calls.count("feed/reels_media/") == eng.MAX_TRIES
 
 
 def test_api(monkeypatch, tmp_path):

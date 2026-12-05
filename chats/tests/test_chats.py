@@ -298,6 +298,7 @@ def test_bearbeiten_und_weiterleiten(client, fake):
 
 
 def test_html_wird_zu_text():
+    from app import api
     from app.api import plain
     assert plain("<p>Hallo</p>\n<p>Welt &amp; so</p>") == "Hallo\nWelt & so"
     assert plain('<a href="https://a.de/x?y=1" rel="noopener" target="_blank">https://a.de/x?y=1</a>') == "https://a.de/x?y=1"
@@ -305,6 +306,11 @@ def test_html_wird_zu_text():
     assert plain("a < b und c > d <3") == "a < b und c > d <3"
     assert plain("Hab grad n Jahr &quot;frei&quot; &amp; so&#33;") == "Hab grad n Jahr \"frei\" & so!"
     assert plain("Tom & Jerry") == "Tom & Jerry"
+    emo = 'Und selbst <img data-mx-emoticon="" src="mxc://local.beeper.com/l8_9Zl" alt=":Miaow_blinkers:" title=":Miaow_blinkers:" height="32"> &amp; so'
+    assert plain(emo) == "Und selbst :Miaow_blinkers: & so"
+    m = api.message({"id": "1", "text": emo})
+    assert m["text"] == "Und selbst :Miaow_blinkers: & so" and m["emo"] == {":Miaow_blinkers:": "mxc://local.beeper.com/l8_9Zl"}
+    assert "emo" not in api.message({"id": "1", "text": "Hi :x:"}) and api.emoticons(emo.replace("mxc://", "https://")) == {}
 
 
 def test_geloeschtes_bleibt_lesbar_und_loeschen(client, fake):
@@ -610,6 +616,7 @@ def test_snaps_still(client, monkeypatch):
     assert api.is_snap({"type": "IMAGE", "isSender": True, "attachments": [{"fileName": "SNAP-1.jpg"}]})
     assert not api.is_snap({"type": "TEXT", "text": "Hi"}) and not api.is_snap({"type": "IMAGE", "attachments": [{"fileName": "foto.jpg"}]})
     msgs = {"items": [{"id": "3", "timestamp": "2026-11-12T10:40:00Z", "type": "IMAGE", "isUnread": True},
+                      {"id": "4", "timestamp": "2026-11-12T10:35:00Z", "text": "Luka was removed from the chat"},   # nur die Brücke (Einzelchat)
                       {"id": "2", "timestamp": "2026-11-12T10:30:00Z", "type": "TEXT", "text": "Na?", "senderName": "Luka"},
                       {"id": "1", "timestamp": "2026-11-12T10:20:00Z", "type": "TEXT", "text": "Hey", "isUnread": True}]}
     calls = []

@@ -31,6 +31,8 @@ log = logging.getLogger("igstories")
 
 REELS_BATCH = 20
 USER_CACHE_S = 300      # Storys einer Person (Antippen in der Instagram-Liste) so lange nicht erneut bei Instagram holen
+USER_RETRY_S = 45       # hat dabei etwas gefehlt (Download abgebrochen, Story nicht in der Antwort): so lange bis zum nächsten Versuch
+MAX_TRIES = 3           # so oft versucht eine Runde, fehlende Storys nachzuholen
 USER_GAP_S = 8          # zwischen zwei solchen Abrufen mindestens so viele Sekunden (wie jemand, der durchtippt)
 
 
@@ -56,6 +58,9 @@ class Engine:
         self._stop = False
         self._thread: threading.Thread | None = None
         self._fetched: dict[str, float] = {}   # fetch_user: Person → wann zuletzt geholt
+        self._tries: dict[tuple[str, int], int] = {}   # (Person, neueste Story) → Runden, in denen noch etwas fehlte
+        self._dl_fail: dict[str, int] = {}   # Story → fehlgeschlagene Downloads
+        self._failed: set[str] = set()       # Personen, bei denen beim letzten _store ein Download fehlschlug
         self._last_user = 0.0
         self._lock = threading.Lock()   # instagrapi-Client nie gleichzeitig aus Abruf-Thread und Story-Antwort benutzen
 
@@ -393,17 +398,30 @@ class Engine:
         self.human_delay(1.0, 2.8)
         reels = self._reels_media(todo)
         new, gone = self._store(reels)
-        now = time.time()
         for name, t in pick.items():
             if t["pk"] in reels:
-                db.set_latest(name, t["latest"])
-                self._fetched[t["pk"]] = now
+                self._mark(name, t["pk"], t["latest"])
         return {"tray": len(tray), "checked": len(todo), "new": new, "gone": gone}
+
+    def _mark(self, name: str, user_pk: str, latest: int) -> None:
+        """Person als geholt merken – aber nur, wenn die neueste Story wirklich da ist. Sonst versucht es die nächste Runde nochmal
+        (höchstens MAX_TRIES), und Antippen holt sie gleich neu."""
+        ok = user_pk not in self._failed and db.newest_taken(user_pk) >= latest
+        self._fetched[user_pk] = time.time() - (0 if ok else USER_CACHE_S - USER_RETRY_S)
+        key = (user_pk, latest)
+        if not ok:
+            self._tries[key] = self._tries.get(key, 0) + 1
+            log.info("Storys von %s unvollständig (Versuch %d)", user_pk, self._tries[key])
+            if self._tries[key] < MAX_TRIES:
+                return
+        self._tries.pop(key, None)
+        db.set_latest(name, latest)
 
     def _store(self, reels: dict[str, list[dict]]) -> tuple[int, int]:
         """Antwort von reels_media sichern: neue Storys sofort herunterladen, fehlende als gelöscht/abgelaufen markieren."""
         live = db.live_of(list(reels))
         new = gone = 0
+        self._failed = set()
         media = self.data / "media"
         for upk, items in reels.items():
             ids = {s["pk"] for s in items}
@@ -414,8 +432,12 @@ class Engine:
                 # Sofort herunterladen: die Adressen von Instagram laufen nach Stunden ab
                 s["has_img"] = self._download(s["img_url"], media / f"{s['pk']}.jpg")
                 s["has_vid"] = self._download(s["vid_url"], media / f"{s['pk']}.mp4") if s["kind"] == "video" else False
-                if not s["has_img"] and not s["has_vid"]:
-                    continue
+                if not s["has_img"] or (s["kind"] == "video" and not s["has_vid"]):
+                    n = self._dl_fail[s["pk"]] = self._dl_fail.get(s["pk"], 0) + 1
+                    if n < MAX_TRIES or not (s["has_img"] or s["has_vid"]):   # nochmal versuchen, statt sie für immer halb zu speichern
+                        self._failed.add(upk)
+                        continue
+                self._dl_fail.pop(s["pk"], None)
                 if db.add(s):
                     new += 1
                 self.human_delay(0.4, 1.2)
@@ -449,7 +471,7 @@ class Engine:
     def _prefetched(self, user_pk: str) -> bool:
         """Die Runde hat die Storys dieser Person schon geholt, und in der Story-Leiste ist seitdem nichts Neues dazugekommen."""
         latest = next((int(t.get("latest") or 0) for t in self.tray()["items"] if str(t.get("pk")) == user_pk), 0)
-        return latest > 0 and db.latest_of(user_pk) >= latest
+        return latest > 0 and db.newest_taken(user_pk) >= latest and user_pk not in self._failed
 
     def fetch_user(self, user_pk: str) -> dict:
         """Storys einer Person holen, weil du sie in der Instagram-Liste angetippt hast – wie das Antippen in der App
@@ -474,11 +496,13 @@ class Engine:
                 time.sleep(gap)
             self.human_delay(0.3, 1.0)
             new, gone = self._store(self._reels_media([user_pk]))
-            self._last_user = self._fetched[user_pk] = time.time()
+            self._last_user = time.time()
             t = next((t for t in self.tray()["items"] if str(t.get("pk")) == user_pk), None)
             if t and t.get("username"):   # die nächste Runde braucht sie dann nicht nochmal zu holen
                 db.put_user(t["username"], user_pk, t.get("full_name") or "")
-                db.set_latest(t["username"], int(t.get("latest") or 0))
+                self._mark(t["username"], user_pk, int(t.get("latest") or 0))
+            else:
+                self._fetched[user_pk] = time.time()
         finally:
             self._lock.release()
         log.info("Storys von %s geholt: %d neu, %d weg", user_pk, new, gone)

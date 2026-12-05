@@ -194,10 +194,12 @@ async def _sync() -> list[dict]:
         r = await c.get("/api/v1/stories", params={"since": since})
         r.raise_for_status()
         d = r.json()
+        top = int(d.get("seq") or since)
         for s in d.get("items") or []:
             pk = str(s.get("pk") or "")
             if not pk.isdigit():
                 continue
+            missing = False
             with store._lock:
                 old = _db().execute("SELECT state FROM ig_stories WHERE pk=?", (pk,)).fetchone()
             if not old:
@@ -209,8 +211,14 @@ async def _sync() -> list[dict]:
                         m = await c.get(f"/api/v1/media/{pk}/{kind}", timeout=120)
                         if m.status_code == 200:
                             store.save_file(src, m.content, ct)
+                        elif m.status_code >= 500:
+                            missing = True
                     except httpx.HTTPError as e:
                         log.info("Story-Datei %s: %s", src, e)
+                        missing = True
+            if missing:   # nicht ohne Bild/Video merken: beim nächsten Abgleich nochmal ab hier
+                top = min(top, int(s.get("seq") or top) - 1)
+                continue
             at = _iso(float(s.get("taken_at") or 0))
             with store._lock:
                 db = _db()
@@ -224,7 +232,7 @@ async def _sync() -> list[dict]:
                 fresh.append({**s, "at": at})
             elif old and old[0] != s.get("state"):
                 fresh.append({**s, "at": at, "_changed": True})
-        _set_meta("seq", str(int(d.get("seq") or since)))
+        _set_meta("seq", str(max(since, top)))
     return fresh
 
 

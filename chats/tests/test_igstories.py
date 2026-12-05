@@ -98,6 +98,22 @@ def test_sync_keeps_stories_out_of_chat(client, monkeypatch):
     assert {m["id"]: m["story"]["state"] for m in st} == {"igs:101": "deleted", "igs:102": "live"}
 
 
+def test_sync_retries_missing_files(client, monkeypatch):
+    """Bricht die Übergabe eines Bildes ab, wird die Story nicht leer gemerkt, sondern beim nächsten Abgleich nachgeholt."""
+    ok, _ = _fake_service([{**_story("901", 1794481200), "seq": 1}, {**_story("902", 1794481300), "seq": 2}], 2)
+    down = {"/api/v1/media/901/image"}
+
+    def handler(req):
+        if req.url.path in down:
+            raise httpx.ReadTimeout("weg", request=req)
+        return ok(req)
+    _patch_service(monkeypatch, handler)
+    assert [s["pk"] for s in asyncio.run(igstories._sync())] == ["902"] and igstories._meta("seq") == "0"
+    down.clear()
+    assert [s["pk"] for s in asyncio.run(igstories._sync())] == ["901"] and igstories._meta("seq") == "2"
+    assert store.has_file("igstory:901.jpg")
+
+
 def test_inject_paging():
     with store._lock:
         d = igstories._db()

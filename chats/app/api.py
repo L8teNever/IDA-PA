@@ -130,11 +130,30 @@ MD_MENTION = re.compile(r"\[([^\]\n]{1,80})\]\(https://matrix\.to/#/[@!][^)\s]+\
 HTML_ENTITY = re.compile(r"&(?:#\d{1,7}|#x[0-9a-f]{1,6}|[a-z][a-z0-9]{1,31});", re.I)
 
 
+# Eigene Emojis (Discord, Matrix …): <img data-mx-emoticon="" src="mxc://…" alt=":Name:" …>
+EMOTICON = re.compile(r"<img\s[^<>]*\bdata-mx-emoticon\b[^<>]*>", re.I)
+IMG_ATTR = re.compile(r"\b(src|alt|title)=([\"'])(.*?)\2", re.I | re.S)
+
+
+def _emoticon(tag: str) -> tuple[str, str]:
+    """(":Name:", Bildadresse)"""
+    a = {k.lower(): html.unescape(v).strip() for k, _, v in IMG_ATTR.findall(tag)}
+    name = re.sub(r"[\s:<>]+", "_", (a.get("alt") or a.get("title") or "").strip(": "))[:60] or "emoji"
+    return f":{name}:", media_src(a.get("src"))
+
+
+def emoticons(text: str) -> dict[str, str]:
+    """{":Name:": Bildadresse} – im Text steht nach plain() nur noch :Name:, die Seite setzt dort das Bild ein."""
+    return {n: s for n, s in map(_emoticon, EMOTICON.findall(text)) if s} if text and "data-mx-emoticon" in text else {}
+
+
 def plain(text: str) -> str:
     """Manche Netzwerke (Matrix, Mail-Brücken, Bots) liefern HTML statt Text. Daraus wird lesbarer Text: Absätze und <br> zu
     Zeilenumbrüchen, Links zu ihrer Adresse. Text ohne HTML-Tags bleibt bis auf Zeichencodes (&quot; &amp; …) unverändert."""
     if text and "matrix.to/#/" in text:   # Erwähnung als Markdown-Link
         text = MD_MENTION.sub(lambda m: m[1] if m[1].startswith("@") else f"@{m[1]}", text)
+    if text and "data-mx-emoticon" in text:
+        text = EMOTICON.sub(lambda m: _emoticon(m[0])[0], text)
     if not text or not HTML_TAG.search(text):
         # Manche Brücken (z. B. Snapchat) schicken reinen Text, aber mit HTML-Zeichencodes: &quot;frei&quot; → "frei"
         return html.unescape(text) if text and HTML_ENTITY.search(text) else text
@@ -167,6 +186,15 @@ def is_system(m: dict) -> bool:
     Typ und ohne isDeleted. Echte Inhalte haben beides (auch die des WhatsApp-Bots, die ohne Typ kommen, aber isDeleted tragen)."""
     t = (m.get("type") or "").upper()
     return bool((m.get("text") or "").strip()) and (t == "NOTICE" or (not t and "isDeleted" not in m))
+
+
+MEMBER_NOISE = re.compile(r"^.{1,120} (?:joined|was invited to|was removed from) the chat\.?$", re.I | re.S)
+
+
+def is_member_noise(m: dict) -> bool:
+    """„X was invited to / joined / was removed from the chat“: In Einzelchats (Snapchat, SMS) tritt niemand bei oder geht – da tauscht die
+    Brücke nur intern das Konto der Person aus. Nur für Einzelchats gedacht; in Gruppen sind die Hinweise echt."""
+    return is_system(m) and bool(MEMBER_NOISE.match((m.get("text") or "").strip()))
 
 
 def is_poll(m: dict) -> bool:
@@ -323,7 +351,7 @@ def message(m: dict, me: set[str] | None = None, names: dict[str, str] | None = 
         "read_by": seen_by(m, me or set(), names or {}), "sender_id": m.get("senderID") or "",
         "id": m.get("id"), "sk": str(m.get("sortKey") or ""), "at": m.get("timestamp"), "mine": bool(m.get("isSender")), "unseen": bool(m.get("isUnread")) and not m.get("isSender"), "sender": m.get("senderName") or "",
         "type": (m.get("type") or "TEXT").upper(), "sys": is_system(m), "poll": m.get("_poll") or is_poll(m), "text": plain(m.get("text") or ""), "deleted": bool(m.get("isDeleted")), "edited": real_edit(m),
-        **({"snap": True} if is_snap(m) else {}),
+        **({"snap": True} if is_snap(m) else {}), **({"emo": e} if (e := emoticons(m.get("text") or "")) else {}),
         "reply_to": m.get("linkedMessageID") or None, "reactions": reactions(m, me),
         # Erwähnungen: wen (IDs) – und ob du gemeint bist (auch @room = alle)
         "mentions": [x for x in m.get("mentions") or [] if isinstance(x, str)][:50],
@@ -533,7 +561,7 @@ async def _snap_state(c: dict) -> dict | None:
                   key=lambda m: m.get("timestamp") or "", reverse=True)
     if not msgs:
         return None
-    real = [m for m in msgs if not is_snap(m)]
+    real = [m for m in msgs if not is_snap(m) and not (c.get("type") == "single" and is_member_noise(m))]
     st = {"at": real[0].get("timestamp") if real else msgs[-1].get("timestamp") or "",   # nur Snaps: hinter den ältesten geladenen
           "unread": sum(1 for m in real if m.get("isUnread") and not m.get("isSender")),
           # neue Snaps trotzdem anzeigen (leiser Hinweis in der Liste), nur ohne Meldung, Zähler und Hochrutschen
@@ -573,12 +601,12 @@ def mark_gone(chat_id: str, msg_id: str) -> None:
     _gone.setdefault(str(chat_id), set()).add(str(msg_id))
 
 
-def last_shown(items: list, gone: set[str] | None = None) -> dict | None:
+def last_shown(items: list, gone: set[str] | None = None, single: bool = False) -> dict | None:
     """Neueste Nachricht für die Vorschau: Gelöschtes (bei Beeper oder hier) zählt nicht, Reaktionen schon – außer auf Gelöschtes
     oder auf etwas, das nicht mitgeladen ist (dann wüsste die Vorschau nicht, worauf). fill_kinds macht daraus „hat auf … mit 🙏 reagiert“."""
     gone = gone or set()
     by = {str(m.get("id")): m for m in items if isinstance(m, dict)}
-    dead = lambda m: bool(m.get("isDeleted")) or str(m.get("id")) in gone   # noqa: E731
+    dead = lambda m: bool(m.get("isDeleted")) or str(m.get("id")) in gone or (single and is_member_noise(m))   # noqa: E731
     for m in sorted(by.values(), key=lambda m: m.get("timestamp") or "", reverse=True):
         if dead(m):
             continue
@@ -590,7 +618,7 @@ def last_shown(items: list, gone: set[str] | None = None) -> dict | None:
     return None
 
 
-async def _before_gone(chat_id: str, pid: str) -> dict | None:
+async def _before_gone(chat_id: str, pid: str, single: bool = False) -> dict | None:
     key = (chat_id, pid)
     if key in _gone_fix:
         return _gone_fix[key]
@@ -598,7 +626,7 @@ async def _before_gone(chat_id: str, pid: str) -> dict | None:
         d = await fetch_messages(chat_id, "", "before")
     except HTTPException:
         return None
-    out = last_shown(d.get("items", []), _gone.get(chat_id, set()))
+    out = last_shown(d.get("items", []), _gone.get(chat_id, set()), single)
     if len(_gone_fix) > 500:
         _gone_fix.clear()
     _gone_fix[key] = out
@@ -609,11 +637,12 @@ async def skip_deleted(items: list[dict], prev: dict) -> list[dict]:
     todo = []
     for c in items:
         p = prev.get(c["id"])
-        if isinstance(p, dict) and p.get("id") and (p.get("isDeleted") or str(p["id"]) in _gone.get(str(c["id"]), set())):
+        if isinstance(p, dict) and p.get("id") and (p.get("isDeleted") or str(p["id"]) in _gone.get(str(c["id"]), set())
+                                                    or (c.get("type") == "single" and MEMBER_NOISE.match((p.get("text") or "").strip()))):
             todo.append((c, str(p["id"])))
     if not todo:
         return items
-    for (c, pid), m in zip(todo, await asyncio.gather(*(_before_gone(str(c["id"]), pid) for c, pid in todo), return_exceptions=True)):
+    for (c, pid), m in zip(todo, await asyncio.gather(*(_before_gone(str(c["id"]), pid, c.get("type") == "single") for c, pid in todo), return_exceptions=True)):
         if isinstance(m, dict):
             c["at"] = m.get("timestamp") or c.get("at")
             c["last"] = preview(m, c.get("type") == "group")

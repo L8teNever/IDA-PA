@@ -163,6 +163,8 @@ services:
       IGSTORIES_URL: ${IGSTORIES_URL:-http://igstories:8000}   # Instagram-Storys im Chat (Dienst igstories, Chat-Info → Instagram-Storys); leer = aus
       WHATSAPP_URL: ${WHATSAPP_URL:-http://whatsapp:8000}      # WhatsApp-Status (Ring ums Profilbild) und „online“ (Dienst whatsapp, Einstellungen → WhatsApp); leer = aus
       WHATSAPP_TOKEN: ${WHATSAPP_TOKEN:-}
+      GOOGLE_API_URL: ${CHATS_GOOGLE_API_URL:-http://google:4571}   # Geburtstage aus Google Kontakte (Dienst google, Profil google); leer = aus
+      GOOGLE_API_TOKEN: ${GOOGLE_API_TOKEN:-}
       IDA_URL: ${CHATS_IDA_URL:-http://app:8000}   # Tippfehler per Claude Haiku (Einstellungen → Tippfehler in IDA); leer = nur das lokale T5-Modell
     volumes:
       - chats-data:/data       # chats.db: gemerkte Nachrichten (Gelöschtes bleibt lesbar), umgewandelte Sprachnachrichten (Text bleibt gesichert), Einstellungen, Geplantes
