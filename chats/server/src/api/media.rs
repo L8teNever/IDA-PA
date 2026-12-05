@@ -14,7 +14,6 @@ use super::{bytes_resp, check_ids, db, json_resp, ApiResult, Req};
 use crate::beeper::{file_url, sniff, Param};
 use crate::error::ApiError;
 use crate::groupav;
-use crate::hooks;
 use crate::state::Shared;
 use crate::store::{sticker_id, MAX_STICKER};
 use crate::util::{py_str, py_strip, quote};
@@ -58,7 +57,9 @@ pub async fn fetch_media(st: &Shared, src: &str, mime: &str) -> ApiResult<(Vec<u
         return Ok(saved); // gesicherter Snap: bleibt, auch wenn Beeper ihn gelöscht hat
     }
     if src.starts_with("untis:") {
-        return Err(hooks::untis_off()); // `untis.file_bytes` (Phase 3)
+        let data = crate::untis::file_bytes(st, src).await?;
+        let ct = if safe_mime(mime) { mime_part(mime) } else { Some(sniff(&data)).filter(|s| !s.is_empty()).unwrap_or("application/octet-stream").to_string() };
+        return Ok((data, ct));
     }
     if src.starts_with("ida:") {
         let data = crate::ida::file_bytes(st, src).await?;

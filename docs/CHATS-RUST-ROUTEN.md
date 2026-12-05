@@ -1,6 +1,6 @@
 # IDA Chats in Rust – Routen und Stand
 
-Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). **Phase 3: `ida` und `keep` fertig** (`src/ida.rs` mit Loop `ida::run`, `src/keep.rs` mit automatischer Sicherung über `live`), `untis` offen. Phase 4 bis 6 sind offen.
+Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). **Phase 3 fertig**: `src/ida.rs` (Loop `ida::run`), `src/keep.rs` (automatische Sicherung über `live`), `src/untis.rs` (Loop `untis::run`). Phase 4 bis 6 sind offen.
 Status: *offen* / *fertig* / *getestet* / *Abweichung*. „getestet“ = durch einen Rust-Test oder den Vergleich mit Python belegt.
 
 ## Phase 1: was da ist
@@ -81,28 +81,28 @@ Alles liegt in `chats/server/` (Crate `ida-chats`, Binary `ida-chats`, Bibliothe
 | POST | `/api/v1/chats/ida/upload` | ida.py:353 (`ida_upload`) | src/ida.rs | getestet | `tests/test_ida.py` gegen Rust (zweiter Server mit IDA_URL) |
 | POST | `/api/v1/chats/ida/send` | ida.py:452 (`ida_send`) | src/ida.rs | getestet | `tests/test_ida.py` gegen Rust (zweiter Server mit IDA_URL) |
 | POST | `/api/v1/ida/forward` | ida.py:502 (`ida_forward`) | src/ida.rs | getestet | `tests/test_ida.py` gegen Rust (zweiter Server mit IDA_URL) |
-| GET | `/api/v1/untis` | untis.py:485 (`status`) | untis.rs (Phase 3) | offen |  |
-| GET | `/api/v1/untis/schools` | untis.py:493 (`schools`) | untis.rs (Phase 3) | offen |  |
-| PUT | `/api/v1/untis` | untis.py:516 (`connect`) | untis.rs (Phase 3) | offen |  |
-| DELETE | `/api/v1/untis` | untis.py:534 (`disconnect`) | untis.rs (Phase 3) | offen |  |
-| GET | `/api/v1/untis/chats` | untis.py:548 (`chats`) | untis.rs (Phase 3) | offen |  |
-| GET | `/api/v1/untis/teachers` | untis.py:558 (`teacher_list`) | untis.rs (Phase 3) | offen |  |
-| GET | `/api/v1/chats/` | untis.py:570 (`messages`) | untis.rs (Phase 3) | offen |  |
-| POST | `/api/v1/chats/` | untis.py:582 (`read`) | untis.rs (Phase 3) | offen |  |
-| GET | `/api/v1/chats/` | untis.py:614 (`about`) | untis.rs (Phase 3) | offen |  |
-| GET | `/api/v1/avatar/` | untis.py:619 (`avatar`) | untis.rs (Phase 3) | offen |  |
-| GET | `/api/v1/untis/file` | untis.py:659 (`file`) | untis.rs (Phase 3) | offen |  |
-| POST | `/api/v1/chats/` | untis.py:685 (`send`) | untis.rs (Phase 3) | offen |  |
-| POST | `/api/v1/chats/` | untis.py:697 (`upload`) | untis.rs (Phase 3) | offen |  |
+| GET | `/api/v1/untis` | untis.py:485 (`status`) | src/untis.rs | getestet | `tests/test_untis.py` gegen Rust (zweiter Server mit `UNTIS_TEST_HTTP=1`) |
+| GET | `/api/v1/untis/schools` | untis.py:493 (`schools`) | src/untis.rs | getestet | `tests/test_untis.py` gegen Rust (zweiter Server mit `UNTIS_TEST_HTTP=1`) |
+| PUT | `/api/v1/untis` | untis.py:516 (`connect`) | src/untis.rs | getestet | `tests/test_untis.py` gegen Rust (zweiter Server mit `UNTIS_TEST_HTTP=1`) |
+| DELETE | `/api/v1/untis` | untis.py:534 (`disconnect`) | src/untis.rs | getestet | `tests/test_untis.py` gegen Rust (zweiter Server mit `UNTIS_TEST_HTTP=1`) |
+| GET | `/api/v1/untis/chats` | untis.py:548 (`chats`) | src/untis.rs | getestet | `tests/test_untis.py` gegen Rust (zweiter Server mit `UNTIS_TEST_HTTP=1`) |
+| GET | `/api/v1/untis/teachers` | untis.py:558 (`teacher_list`) | src/untis.rs | getestet | `tests/test_untis.py` gegen Rust (zweiter Server mit `UNTIS_TEST_HTTP=1`) |
+| GET | `/api/v1/chats/untis:{key}/…` | untis.py:570 (`messages`) | src/untis.rs | getestet | `tests/test_untis.py` gegen Rust (zweiter Server mit `UNTIS_TEST_HTTP=1`) |
+| POST | `/api/v1/chats/untis:{key}/…` | untis.py:582 (`read`) | src/untis.rs | getestet | `tests/test_untis.py` gegen Rust (zweiter Server mit `UNTIS_TEST_HTTP=1`) |
+| GET | `/api/v1/chats/untis:{key}/…` | untis.py:614 (`about`) | src/untis.rs | getestet | `tests/test_untis.py` gegen Rust (zweiter Server mit `UNTIS_TEST_HTTP=1`) |
+| GET | `/api/v1/avatar/untis:{key}` | untis.py:619 (`avatar`) | src/untis.rs | getestet | `tests/test_untis.py` gegen Rust (zweiter Server mit `UNTIS_TEST_HTTP=1`) |
+| GET | `/api/v1/untis/file` | untis.py:659 (`file`) | src/untis.rs | getestet | `tests/test_untis.py` gegen Rust (zweiter Server mit `UNTIS_TEST_HTTP=1`) |
+| POST | `/api/v1/chats/untis:{key}/…` | untis.py:685 (`send`) | src/untis.rs | getestet | `tests/test_untis.py` gegen Rust (zweiter Server mit `UNTIS_TEST_HTTP=1`) |
+| POST | `/api/v1/chats/untis:{key}/…` | untis.py:697 (`upload`) | src/untis.rs | getestet | `tests/test_untis.py` gegen Rust (zweiter Server mit `UNTIS_TEST_HTTP=1`) |
 | GET | `/api/v1/kept` | keep.py:589 (`list_kept`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
 | POST | `/api/v1/kept/{chat_id}` | keep.py:601 (`start`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
 | GET | `/api/v1/kept/{chat_id}/job` | keep.py:611 (`job`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
 | DELETE | `/api/v1/kept/{chat_id}` | keep.py:621 (`delete`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
-| GET | `/api/v1/chats/` | keep.py:658 (`messages`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
-| POST | `/api/v1/chats/` | keep.py:699 (`read`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
-| GET | `/api/v1/chats/` | keep.py:705 (`about`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
-| GET | `/api/v1/chats/` | keep.py:716 (`pins`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
-| GET | `/api/v1/avatar/` | keep.py:721 (`avatar`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
+| GET | `/api/v1/chats/kept:{key}/…` | keep.py:658 (`messages`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
+| POST | `/api/v1/chats/kept:{key}/…` | keep.py:699 (`read`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
+| GET | `/api/v1/chats/kept:{key}/…` | keep.py:705 (`about`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
+| GET | `/api/v1/chats/kept:{key}/…` | keep.py:716 (`pins`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
+| GET | `/api/v1/avatar/kept:{key}` | keep.py:721 (`avatar`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
 | POST | `/api/v1/chats/{chat_id}/hide` | keep.py:734 (`hide`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
 | POST | `/api/v1/chats/{chat_id}/igstories/{pk}/like` | igstories.py:345 (`put_like`) | igstories.rs (Phase 5) | offen |  |
 | POST | `/api/v1/igstories/challenge` | igstories.py:361 (`challenge`) | igstories.rs (Phase 5) | offen |  |
@@ -364,8 +364,13 @@ Vergleichslauf `parity/compare.py`: 154 Anfragen, nur 2 Abweichungen (beide Phas
 
 Aufruf aus `chats/`: `CHATS_RS_BIN=$PWD/server/target/debug/ida-chats pytest -m "not python_only" tests/test_chats.py tests/test_dm.py tests/test_edits.py tests/test_edit_rule.py tests/test_last_shown.py tests/test_groupav.py tests/test_live_ws.py tests/test_ida.py`
 
-- Ergebnis (mit `tests/test_keep.py`): 60 grün, 4 rot. Die 4 roten gehören zu späteren Phasen: `test_bild_und_sprachnachricht` (stt, Phase 4), `test_spaeter_senden_anlegen_aendern_loeschen` (schedule, Phase 4), `test_automatisch_gelesen_pro_app` und `test_prefs_keys_roundtrip` (push, Phase 4).
+- Ergebnis (mit `test_ida`, `test_keep`, `test_untis`): 63 grün, 4 rot. Die 4 roten gehören zu späteren Phasen: `test_bild_und_sprachnachricht` (stt, Phase 4), `test_spaeter_senden_anlegen_aendern_loeschen` (schedule, Phase 4), `test_automatisch_gelesen_pro_app` und `test_prefs_keys_roundtrip` (push, Phase 4).
 - 28 Tests sind jetzt mit `python_only` markiert, weil sie Python-Innereien ersetzen (`monkeypatch.setattr(api, "rest_get" | "fetch_messages" | "rest_chats" | …)`, `bus.subscribe()`, `api.RANGE_CHUNK`). Gegen Rust konnten sie nie laufen.
   **Offen:** Für diese Fälle fehlen noch Rust-Gegenstücke (am besten über den Ersatz-Beeper in `conftest.py` statt über Monkeypatch): Merges, `about`, Lesezeichen, `chats/alive`, Pins mit lokaler ID, angepinnte Nachrichten, Sammelchat aufteilen, tote Zusammenführungen, Lesen über Geräte, WhatsApp-Kanal/nur lesen, Communities, Range mit kleinem `RANGE_CHUNK`, Bearbeiten abgelehnt.
 - Neu: `conftest.rust_with_env(client, **env)` startet für einen Test einen zweiten Rust-Server mit geänderten Einstellungen (gleiche chats.db) – so laufen Tests, die in Python `get_settings()` umbiegen, auch gegen Rust (`test_ida.py`).
 - `keep`: `stats.mark_dirty`/`touch_known_at` sind als reines SQL schon in `keep.rs` (`stats_mark_dirty`, `stats_touch_known_at`); `stats.refresh_if_complete` ist `hooks::stats_refresh_if_complete` (Phase 4). `hooks::stats_record_messages` ruft schon `keep::record_messages` (Sichern beim Lesen), die Statistik-Zeilen kommen mit Phase 4.
+
+## Gewollte Abweichungen
+
+- `UNTIS_TEST_HTTP=1` (nur für Tests): `127.0.0.1:<port>` gilt als Untis-Server, Verbindung über http. Python biegt dafür in den Tests `untis.HOST` und `untis.base_url` um; im Betrieb ist die Variable nie gesetzt.
+- `untis_login` wird mit `ensure_ascii=False` gespeichert (Python: `json.dumps` mit `\uXXXX`). Beide lesen beides.

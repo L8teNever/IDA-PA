@@ -28,4 +28,5 @@ pub mod pyhtml;
 pub mod spell;
 pub mod state;
 pub mod store;
+pub mod untis;
 pub mod util;

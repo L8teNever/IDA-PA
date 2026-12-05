@@ -88,6 +88,8 @@ pub struct AppState {
     pub ida: crate::ida::Ida,
     /// Gesicherte Chats (`keep._jobs`, Warteschlange der automatischen Sicherung)
     pub keep: crate::keep::Keep,
+    /// WebUntis (`untis._sess`, Zwischenspeicher)
+    pub untis: crate::untis::Untis,
     /// Live-Kanal zu Beeper (`live.ws_up`, `live._poke`)
     pub live: crate::live::Live,
     /// `None`, wenn `frontend/chats` fehlt (dann gibt es wie in Python keine Oberflächen-Routen)
@@ -106,6 +108,7 @@ impl AppState {
             api,
             ida: crate::ida::Ida::default(),
             keep: crate::keep::Keep::default(),
+            untis: crate::untis::Untis::default(),
             live: crate::live::Live::default(),
             frontend,
         }

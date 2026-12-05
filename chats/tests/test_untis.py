@@ -97,8 +97,18 @@ class FakeUntis:
 
 @pytest.fixture()
 def fu(client, monkeypatch):
+    import os
+
     from app import push, untis
     f = FakeUntis()
+    if os.environ.get("CHATS_RS_BIN"):   # Rust: eigener Server, der 127.0.0.1 über http als Untis-Server annimmt
+        from tests.conftest import rust_with_env
+        with rust_with_env(client, untis_test_http="1"):
+            yield f
+            client.delete(f"{API}/untis")
+        push._kv_set("untis_seen", "")
+        f.srv.shutdown()
+        return
     monkeypatch.setattr(untis, "HOST", re.compile(r"^127\.0\.0\.1:\d+$"))
     monkeypatch.setattr(untis, "base_url", lambda server: f"http://{server}/WebUntis")
     yield f

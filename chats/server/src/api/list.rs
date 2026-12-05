@@ -861,7 +861,10 @@ async fn resolve_local_pin(st: &Shared, cid: &str) -> Option<Value> {
     if cid == "ida" {
         return crate::ida::local_pin(st).await;
     }
-    None // WebUntis: Phase 3 (`untis.row`)
+    if cid.starts_with("untis:") {
+        return crate::untis::local_pin(st, cid).await;
+    }
+    None
 }
 
 pub async fn pins(st: Shared, _r: Req) -> ApiResult<Response> {

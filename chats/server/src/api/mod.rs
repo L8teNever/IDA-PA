@@ -335,6 +335,19 @@ fn handler(module: &str, name: &str) -> Option<Handler> {
         ("ida", "ida_upload") => h!(crate::ida::ida_upload),
         ("ida", "ida_send") => h!(crate::ida::ida_send),
         ("ida", "ida_forward") => h!(crate::ida::ida_forward),
+        ("untis", "status") => h!(crate::untis::status),
+        ("untis", "schools") => h!(crate::untis::schools),
+        ("untis", "connect") => h!(crate::untis::connect),
+        ("untis", "disconnect") => h!(crate::untis::disconnect),
+        ("untis", "chats") => h!(crate::untis::chats),
+        ("untis", "teacher_list") => h!(crate::untis::teacher_list),
+        ("untis", "messages") => h!(crate::untis::messages),
+        ("untis", "read") => h!(crate::untis::read),
+        ("untis", "about") => h!(crate::untis::about),
+        ("untis", "avatar") => h!(crate::untis::avatar),
+        ("untis", "file") => h!(crate::untis::file_route),
+        ("untis", "send") => h!(crate::untis::send),
+        ("untis", "upload") => h!(crate::untis::upload),
         ("keep", "list_kept") => h!(crate::keep::list_kept),
         ("keep", "start") => h!(crate::keep::start),
         ("keep", "job") => h!(crate::keep::job),
@@ -419,7 +432,6 @@ fn handler(module: &str, name: &str) -> Option<Handler> {
 /// In welcher Phase die Route umgesetzt wird (für die 501-Antwort der noch fehlenden).
 fn phase_of(module: &str, name: &str) -> &'static str {
     match module {
-        "untis" => "Phase 3",
         "igstories" | "whatsapp" | "birthdays" => "Phase 5",
         "stats" | "schedule" | "stt" | "smartcopy" | "mailcodes" | "push" | "export" => "Phase 4",
         _ => {

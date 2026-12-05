@@ -684,10 +684,12 @@ pub async fn forward(st: Shared, r: Req) -> ApiResult<Response> {
         check_src(&f.src)?;
     }
     if let Some(key) = chat_id.strip_prefix("untis:") {
+        let mut att = vec![];
         for f in &files {
-            fwd_file(&st, f).await?;
+            let (data, mime, name) = fwd_file(&st, f).await?;
+            att.push((name, data, mime));
         }
-        hooks::untis_deliver(key)?; // `untis.deliver` (Phase 3)
+        crate::untis::deliver(&st, key, &text, None, att).await?;
         return Ok(json_resp(&json!({"ok": true})));
     }
     if chat_id == "ida" {

@@ -309,9 +309,12 @@ pub fn dec(c: &str) -> Map<String, Value> {
 /// Eine Seite (der Form von `shape_messages`) mit Chat-Teil der Zusammenführung.
 /// `Err` nur, wo Python nicht `HTTPException` wirft (dann scheitert die ganze Anfrage, wie dort).
 async fn page_of(st: &Shared, c: &str, cursor: &str, first: bool) -> ApiResult<Option<Value>> {
-    if c.starts_with("untis:") {
-        let _ = hooks::untis_off(); // `untis.messages` (Phase 3): ohne Anmeldung wirft Python 404, `one()` macht daraus „keine Seite“
-        return Ok(None);
+    if let Some(key) = c.strip_prefix("untis:") {
+        return match crate::untis::messages_page(st, key, head_chars(cursor, 300)).await {
+            Ok(p) => Ok(Some(p)),
+            Err(e) if !e.detail.is_null() => Ok(None), // HTTPException: „keine Seite“
+            Err(e) => Err(e),
+        };
     }
     let Ok(d) = fetch_messages(st, c, cursor, "before", true).await else { return Ok(None) };
     let d = add_receipts(st, c, d).await;
@@ -605,7 +608,7 @@ pub async fn search_chat(st: Shared, r: Req) -> ApiResult<Response> {
             return Ok((c.clone(), json!({"_untis_items": hits})));
         }
         if c.starts_with("untis:") {
-            return Err(hooks::untis_off()); // `untis.messages` (Phase 3)
+            return Ok((c.clone(), json!({"_untis_items": crate::untis::search(st2, &c, qs2, kinds2, start2, end2).await?})));
         }
         let mut params: Vec<(&str, Param)> = base2.clone();
         params.push(("chatIDs", Param::List(vec![c.clone()])));

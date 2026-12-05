@@ -336,7 +336,7 @@ pub async fn mark_read(st: Shared, r: Req) -> ApiResult<Response> {
     for c in &members {
         // zusammengeführt: alle Chats der Gruppe – einer, der nicht geht, hält die anderen nicht auf
         let res = if let Some(key) = c.strip_prefix("untis:") {
-            hooks::untis_read(key).map(|()| true) // `untis.read` (Phase 3)
+            crate::untis::read_key(&st, key).await.map(|()| true)
         } else if c == "ida" {
             crate::ida::read(&st).await.map(|()| true)
         } else {

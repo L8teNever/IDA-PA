@@ -16,7 +16,6 @@ use super::shape::{caps_edit, gs, plain};
 use super::{bytes_resp, check_ids, db, json_resp, now, ApiResult, Req};
 use crate::beeper::Param;
 use crate::error::ApiError;
-use crate::hooks;
 use crate::state::Shared;
 use crate::util::{dumps, head_chars, py_int, py_str, py_strip, truthy};
 
@@ -142,8 +141,8 @@ pub async fn draft_save(st: Shared, r: Req) -> ApiResult<Response> {
 
 // ---------------- Info-Seite (wie "Kontaktinfo" bei WhatsApp) ----------------
 async fn about_one(st: &Shared, chat_id: &str) -> ApiResult<Value> {
-    if chat_id.starts_with("untis:") {
-        return Err(hooks::untis_off()); // `untis.about_one` (Phase 3)
+    if let Some(key) = chat_id.strip_prefix("untis:") {
+        return crate::untis::about_one(st, key).await;
     }
     if chat_id == "ida" {
         return crate::ida::about_row(st).await;

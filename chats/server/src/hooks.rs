@@ -65,12 +65,7 @@ pub fn ida_off() -> ApiError {
     ApiError::new(404, "Ida ist hier nicht verbunden (IDA_URL leer)")
 }
 
-/// `untis.enabled` (Phase 3). Neutral: WebUntis ist nicht verbunden.
-pub fn untis_enabled() -> bool {
-    false
-}
-
-/// `untis.messages` (Phase 3). Neutral: der Fehler, den Python ohne Anmeldung liefert.
+/// Antwort, wenn WebUntis nicht verbunden ist (`untis.session`).
 pub fn untis_off() -> ApiError {
     ApiError::new(404, "WebUntis ist nicht verbunden (Einstellungen → WebUntis)")
 }
@@ -94,19 +89,6 @@ pub async fn stats_refresh_if_complete(_st: &crate::state::Shared, _cid: &str) {
 
 /// `mailcodes.from_chats` (Phase 4): Bestätigungscodes aus der Chatliste merken. Neutral: nichts (wie ohne `mail_codes`).
 pub fn mailcodes_from_chats(_items: &[Value]) {}
-
-/// `untis.read` (Phase 3). Neutral wie Python ohne WebUntis: erst die ID prüfen (400), dann „nicht verbunden“ (404).
-pub fn untis_read(key: &str) -> Result<(), ApiError> {
-    if !(1..=80).contains(&key.chars().count()) || !key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
-        return Err(ApiError::new(400, "Ungültige ID"));
-    }
-    Err(untis_off())
-}
-
-/// `untis.deliver` (Phase 3). Neutral wie Python ohne WebUntis: „nicht verbunden“.
-pub fn untis_deliver(_key: &str) -> Result<(), ApiError> {
-    Err(untis_off())
-}
 
 /// `push.dismiss` (Phase 4): Meldung am Handy wegnehmen (nur über FCM). Neutral: nichts (wie ohne angemeldete Android-App).
 pub async fn push_dismiss(_st: &crate::state::Shared, _key: &str) {}

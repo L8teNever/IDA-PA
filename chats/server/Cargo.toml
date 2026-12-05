@@ -34,7 +34,7 @@ dotenvy = "0.15"
 base64 = "0.22"
 fancy-regex = "0.14"
 futures-util = "0.3"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart", "cookies"] }
 unicode-normalization = "0.1"
 unicode-general-category = "1"
 form_urlencoded = "1"
