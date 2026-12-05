@@ -242,7 +242,7 @@ pub async fn send(st: Shared, r: Req) -> ApiResult<Response> {
         // Antwort auf eine Instagram-Story (nur hier im Chat): als echte Story-Antwort an Instagram
         check_ids(&[&chat_id])?;
         hooks::igstories_reply(&chat_id, body.reply_to.as_deref().unwrap_or(""), &text).await?;
-        hooks::stats_on_chat_activity(&chat_id, "");
+        hooks::stats_on_chat_activity(&st, &chat_id, "");
         return Ok(json_resp(&json!({"ok": true, "info": "Story-Antwort"})));
     }
     let by = py_strip(&body.by).to_string();
@@ -270,7 +270,7 @@ pub async fn send(st: Shared, r: Req) -> ApiResult<Response> {
         let t = st.api.beeper.text("send_message", args).await?;
         head_chars(&t, 300).to_string()
     };
-    hooks::stats_on_chat_activity(&chat_id, "");
+    hooks::stats_on_chat_activity(&st, &chat_id, "");
     let mut res = json!({"ok": true, "info": info});
     // Die neue Nachricht bekommt (wie jede) ihre echte Beeper-ID; die geben wir zurück, damit der normale Link /chat/…?m=… gilt.
     // Mit `by` hängt „Gesendet von …“ sofort fest an dieser ID statt später über Text und Zeit.
@@ -297,7 +297,7 @@ pub async fn send_plain(st: &Shared, chat_id: &str, text: &str, reply_to: Option
     if hooks::igstories_is_story_id(reply_to) {
         check_ids(&[chat_id])?;
         hooks::igstories_reply(chat_id, reply_to.unwrap_or(""), &text).await?;
-        hooks::stats_on_chat_activity(chat_id, "");
+        hooks::stats_on_chat_activity(st, chat_id, "");
         return Ok("Story-Antwort".into());
     }
     let rich = if mentions.is_empty() { text.clone() } else { with_mentions(&text, mentions) };
@@ -314,7 +314,7 @@ pub async fn send_plain(st: &Shared, chat_id: &str, text: &str, reply_to: Option
         let args = json!({"chatID": chat_id, "text": text, "replyToMessageID": reply_to});
         head_chars(&st.api.beeper.text("send_message", args).await?, 300).to_string()
     };
-    hooks::stats_on_chat_activity(chat_id, "");
+    hooks::stats_on_chat_activity(st, chat_id, "");
     Ok(info)
 }
 
@@ -502,7 +502,7 @@ pub async fn send_attachment(
         }
     };
     if !t.is_empty() || !snap_file(name) {
-        hooks::stats_on_chat_activity(chat_id, "");
+        hooks::stats_on_chat_activity(st, chat_id, "");
     }
     Ok(res)
 }

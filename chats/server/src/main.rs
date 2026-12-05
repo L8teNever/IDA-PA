@@ -12,7 +12,7 @@ use ida_chats::db::Db;
 use ida_chats::frontend::Frontend;
 use ida_chats::state::AppState;
 use ida_chats::store::Store;
-use ida_chats::{app, compact, ida, live, schedule, untis};
+use ida_chats::{app, compact, ida, live, schedule, stats, untis};
 
 /// `--health`: einmal `/api/v1/health` abfragen, ohne zusätzliche Programme im Image.
 fn health_check(port: u16) -> bool {
@@ -110,6 +110,7 @@ async fn main() {
     let ida_task = tokio::spawn(ida::run(state.clone())); // Idas Benachrichtigungen (Chat „Ida“)
     let untis_task = tokio::spawn(untis::run(state.clone())); // neue WebUntis-Nachrichten
     let sched_task = tokio::spawn(schedule::run(state.clone())); // „Später senden“: Geplantes zur Zeit abschicken
+    let stats_task = tokio::spawn(stats::startup(state.clone())); // Statistik: noch nicht erfasste Chats einmal sanft abgleichen
 
     let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
         Ok(l) => l,
@@ -127,4 +128,5 @@ async fn main() {
     ida_task.abort();
     untis_task.abort();
     sched_task.abort();
+    stats_task.abort();
 }

@@ -1,6 +1,6 @@
 # IDA Chats in Rust – Routen und Stand
 
-Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). **Phase 4: `push`, `schedule` und `stt` fertig** (offen: `smartcopy`, `mailcodes`, `export`, `stats`, `snapdb`) (`src/push.rs`: Web Push RFC 8291/8292, FCM). **Phase 3 fertig**: `src/ida.rs` (Loop `ida::run`), `src/keep.rs` (automatische Sicherung über `live`), `src/untis.rs` (Loop `untis::run`). Phase 4 bis 6 sind offen.
+Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). **Phase 4: `push`, `schedule`, `stt` und `stats` fertig** (offen: `smartcopy`, `mailcodes`, `export`, `snapdb`) (`src/push.rs`: Web Push RFC 8291/8292, FCM). **Phase 3 fertig**: `src/ida.rs` (Loop `ida::run`), `src/keep.rs` (automatische Sicherung über `live`), `src/untis.rs` (Loop `untis::run`). Phase 4 bis 6 sind offen.
 Status: *offen* / *fertig* / *getestet* / *Abweichung*. „getestet“ = durch einen Rust-Test oder den Vergleich mit Python belegt.
 
 ## Phase 1: was da ist
@@ -183,11 +183,11 @@ Alles liegt in `chats/server/` (Crate `ida-chats`, Binary `ida-chats`, Bibliothe
 | GET | `/api/v1/stream` | api.py:3144 (`stream`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
 | GET | `/api/v1/link` | api.py:3226 (`link_preview`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
 | GET | `/api/v1/link/img` | api.py:3254 (`link_img`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
-| GET | `/api/v1/stats/enabled` | stats.py:753 (`list_enabled`) | stats.rs (Phase 4) | offen |  |
-| PUT | `/api/v1/chats/{chat_id}/stats/enabled` | stats.py:759 (`chat_stats_enable`) | stats.rs (Phase 4) | offen |  |
-| GET | `/api/v1/stats/overview` | stats.py:768 (`stats_overview`) | stats.rs (Phase 4) | offen |  |
-| GET | `/api/v1/chats/{chat_id}/stats` | stats.py:876 (`chat_stats`) | stats.rs (Phase 4) | offen |  |
-| POST | `/api/v1/chats/{chat_id}/stats/sync` | stats.py:939 (`chat_stats_sync`) | stats.rs (Phase 4) | offen |  |
+| GET | `/api/v1/stats/enabled` | stats.py:753 (`list_enabled`) | src/stats.rs | getestet | `tests/test_stats.py` (beide Server) |
+| PUT | `/api/v1/chats/{chat_id}/stats/enabled` | stats.py:759 (`chat_stats_enable`) | src/stats.rs | getestet | `tests/test_stats.py` (beide Server) |
+| GET | `/api/v1/stats/overview` | stats.py:768 (`stats_overview`) | src/stats.rs | getestet | `tests/test_stats.py` (beide Server) |
+| GET | `/api/v1/chats/{chat_id}/stats` | stats.py:876 (`chat_stats`) | src/stats.rs | getestet | `tests/test_stats.py` (Ersatz-Beeper, beide Server) |
+| POST | `/api/v1/chats/{chat_id}/stats/sync` | stats.py:939 (`chat_stats_sync`) | src/stats.rs | gebaut | Pfad wie `chat_stats?sync=1` mit `force` |
 | POST | `/api/v1/chats/{chat_id}/schedule` | schedule.py:108 (`create`) | src/schedule.rs | getestet | `tests/test_schedule.py`, `test_chats.py::test_spaeter_senden_anlegen_aendern_loeschen` gegen Rust |
 | GET | `/api/v1/scheduled` | schedule.py:138 (`list_scheduled`) | src/schedule.rs | getestet | `tests/test_schedule.py`, `test_chats.py::test_spaeter_senden_anlegen_aendern_loeschen` gegen Rust |
 | PATCH | `/api/v1/scheduled/{sid}` | schedule.py:144 (`edit`) | src/schedule.rs | getestet | `tests/test_schedule.py`, `test_chats.py::test_spaeter_senden_anlegen_aendern_loeschen` gegen Rust |
@@ -241,7 +241,7 @@ Alles liegt in `chats/server/` (Crate `ida-chats`, Binary `ida-chats`, Bibliothe
 | `untis.loop` | immer | `untis::run` | offen (Phase 3) |
 | `schedule.loop` | immer | `schedule::run` | offen (Phase 4) |
 | `mailcodes.loop` | immer | `mailcodes::run` | offen (Phase 4) |
-| `stats.startup_loop` | `archive_poll_s > 0` | `stats::startup_loop` | offen (Phase 4) |
+| `stats.startup_loop` | `archive_poll_s > 0` | `stats::startup` | gebaut |
 | `igstories.loop` | `igstories_url` gesetzt | `igstories::run` | offen (Phase 5) |
 | `whatsapp.loop`, `whatsapp.typing_loop` | `whatsapp_url` gesetzt | `whatsapp::run`, `typing_loop` | offen (Phase 5) |
 | `compact.loop` | immer | `compact::run` | **fertig** (startet in `main.rs`, wird beim Beenden abgebrochen) |
@@ -282,7 +282,7 @@ Nur belegt: `CHATS_RS_BIN=… pytest tests/test_chats.py::test_oberflaeche` (Obe
 - `AppState.list` (`ListState`) hat schon `list_dirty()` und die Generation; der Listen-Cache und `_snap` aus api.py kommen dazu.
 - Eingaben für `Store`: Nachrichten und Dateien sind `serde_json::Value` mit den Schlüsseln aus Python (`id`, `at`, `text`, `files`, `kind`, `src`, …); Ausgaben wie `recall` sind serde-Strukturen mit denselben Feldnamen.
 - `history::sync_pages` erwartet einen Seitenabruf `FnMut(String) -> Future<Result<Value, E>>` und ein `PageSink` (für `keep`/`stats`).
-- Statistik: `ida_stats` hängt schon als Pfad-Abhängigkeit am Server (noch ungenutzt, `use ida_stats as _;` in `lib.rs`).
+- Statistik: `ida_stats` hängt schon als Pfad-Abhängigkeit am Server (von `src/stats.rs` direkt über `compute_from_wire`/`overview_from_wire` aufgerufen, gleiches Wire-Format wie `stats_rs.py`).
 - Die Python-Vergleichswerkzeuge: `chats/server/tests/parity/ops.py` (Store-Vergleich; neue Store-Funktionen dort eintragen) und `chats/server/parity/probe_frontend.py` (Oberfläche gegen zwei laufende Server).
 - Toolchain: `rustfmt.toml` im Server-Ordner (`max_width = 160`); `cargo clippy --all-targets -- -D warnings` ist sauber.
 
@@ -323,9 +323,9 @@ Gebaut: `api/send.rs` (delete_message, send mit Erwähnungen/`by`/`src`/`want_id
 | Hook | Python | Phase | Verhalten bis dahin |
 |---|---|---|---|
 | `igstories_reply` | `igstories.reply` (send, Antwort auf Story) | 5 | 501 „Noch nicht umgesetzt“; wird nie erreicht, solange `igstories_is_story_id` nie zutrifft |
-| `stats_on_chat_activity`, `stats_auto_schedule` | `stats.on_chat_activity`, `stats.auto_schedule` (send, upload, live) | 4 | nichts |
+| `stats_on_chat_activity`, `stats_auto_schedule` | `stats.on_chat_activity`, `stats.auto_schedule` (send, upload, live) | 4 | **gebaut** (`src/stats.rs`) |
 | `keep_auto_schedule` | `keep.auto_schedule` (live) | 3 | nichts |
-| `mailcodes_from_chats` | `mailcodes.from_chats` (live) | 4 | nichts |
+| `mailcodes_from_chats` | `mailcodes.from_chats` (live) | 4 | **gebaut** (`src/stats.rs`) |
 | `untis_read`, `untis_deliver` | `untis.read`, `untis.deliver` (mark_read, forward) | 3 | wie Python ohne WebUntis: 400 bei kaputter ID, sonst 404 „WebUntis ist nicht verbunden“ |
 | `ida_read`, `ida_forward` | `ida.ida_read`, `ida.client().post`/`ida.start` (mark_read, forward) | 3 | wie Python ohne `IDA_URL` (ida_seen merken + Ereignis; Weiterleiten 404/500/502) |
 | `push_dismiss`, `push_new_note`, `push_send` | `push.dismiss`, `push.new_note`, `push.send` (mark_read, live) | 4 | nichts; `live::notify` baut die Meldung vollständig und übergibt sie `push_send` |
@@ -364,11 +364,11 @@ Vergleichslauf `parity/compare.py`: 154 Anfragen, nur 2 Abweichungen (beide Phas
 
 Aufruf aus `chats/`: `CHATS_RS_BIN=$PWD/server/target/debug/ida-chats pytest -m "not python_only" tests/test_chats.py tests/test_dm.py tests/test_edits.py tests/test_edit_rule.py tests/test_last_shown.py tests/test_groupav.py tests/test_live_ws.py tests/test_ida.py`
 
-- Ergebnis (mit `test_ida`, `test_keep`, `test_untis`, `test_push`, `test_schedule`, `test_stt`): 82 grün, 0 rot. Die 4 roten gehören zu späteren Phasen: `test_bild_und_sprachnachricht` (stt, Phase 4), `test_spaeter_senden_anlegen_aendern_loeschen` (schedule, Phase 4), `test_automatisch_gelesen_pro_app` und `test_prefs_keys_roundtrip` (push, Phase 4).
+- Ergebnis aller Testdateien gegen Rust: 117 grün, 42 rot – die roten gehören nur zu noch nicht umgezogenen Modulen (`test_export` 3, `test_igstories` 6, `test_smartcopy` 25, `test_whatsapp` 8). `test_stats.py`: die zwei Tests mit Monkeypatch auf `api.fetch_messages` sind `python_only`, ihre Gegenstücke `test_http_stats_*` laufen über den Ersatz-Beeper (`fake.chat_msgs`) auf beiden Servern. Früher: 82 grün, 0 rot. Die 4 roten gehören zu späteren Phasen: `test_bild_und_sprachnachricht` (stt, Phase 4), `test_spaeter_senden_anlegen_aendern_loeschen` (schedule, Phase 4), `test_automatisch_gelesen_pro_app` und `test_prefs_keys_roundtrip` (push, Phase 4).
 - 28 Tests sind jetzt mit `python_only` markiert, weil sie Python-Innereien ersetzen (`monkeypatch.setattr(api, "rest_get" | "fetch_messages" | "rest_chats" | …)`, `bus.subscribe()`, `api.RANGE_CHUNK`). Gegen Rust konnten sie nie laufen.
   **Offen:** Für diese Fälle fehlen noch Rust-Gegenstücke (am besten über den Ersatz-Beeper in `conftest.py` statt über Monkeypatch): Merges, `about`, Lesezeichen, `chats/alive`, Pins mit lokaler ID, angepinnte Nachrichten, Sammelchat aufteilen, tote Zusammenführungen, Lesen über Geräte, WhatsApp-Kanal/nur lesen, Communities, Range mit kleinem `RANGE_CHUNK`, Bearbeiten abgelehnt.
 - Neu: `conftest.rust_with_env(client, **env)` startet für einen Test einen zweiten Rust-Server mit geänderten Einstellungen (gleiche chats.db) – so laufen Tests, die in Python `get_settings()` umbiegen, auch gegen Rust (`test_ida.py`).
-- `keep`: `stats.mark_dirty`/`touch_known_at` sind als reines SQL schon in `keep.rs` (`stats_mark_dirty`, `stats_touch_known_at`); `stats.refresh_if_complete` ist `hooks::stats_refresh_if_complete` (Phase 4). `hooks::stats_record_messages` ruft schon `keep::record_messages` (Sichern beim Lesen), die Statistik-Zeilen kommen mit Phase 4.
+- `keep`: `stats.mark_dirty`/`touch_known_at` sind als reines SQL schon in `keep.rs` (`stats_mark_dirty`, `stats_touch_known_at`); Die `stats_*`-Hooks rufen jetzt `src/stats.rs` (Statistik-Zeilen in `chat_msgs`, `refresh_if_complete`, `auto_schedule`, `invalidate_overview`).
 
 ## Gewollte Abweichungen
 

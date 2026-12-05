@@ -42,20 +42,17 @@ pub async fn snapdb_spaces() -> Value {
     Value::Object(Default::default())
 }
 
-/// `stats.record_messages`: erst die Sicherung (`keep.record_messages`), die Statistik-Zeilen in chat_msgs kommen mit Phase 4.
+/// `stats.record_messages`: erst die Sicherung (`keep.record_messages`), sonst die Statistik-Zeilen in chat_msgs.
 pub fn stats_record_messages(s: &crate::store::Store, chat_id: &str, items: &[Value]) {
-    if chat_id.is_empty() || chat_id == "ida" || chat_id.starts_with("untis:") || chat_id.starts_with("kept:") || items.is_empty() {
-        return;
-    }
-    match crate::keep::record_messages(s, chat_id, items) {
-        Ok(true) => {}
-        Ok(false) => {} // Phase 4: Statistik-Zeilen
-        Err(e) => tracing::warn!(target: "ida.chats", "Sichern beim Lesen: {e}"),
+    if let Err(e) = crate::stats::record_messages(s, chat_id, items) {
+        tracing::warn!(target: "ida.chats", "Sichern beim Lesen: {e}");
     }
 }
 
-/// `stats.invalidate_overview` (Phase 4). Neutral: nichts.
-pub fn stats_invalidate_overview() {}
+/// `stats.invalidate_overview`
+pub fn stats_invalidate_overview(st: &crate::state::Shared) {
+    crate::stats::invalidate_overview(&st.store)
+}
 
 /// Antwort von IDA, wenn `IDA_URL` leer ist (`ida.ida`).
 pub fn ida_off() -> ApiError {
@@ -75,14 +72,20 @@ pub async fn igstories_reply(_chat_id: &str, _story: &str, _text: &str) -> Resul
     Err(ApiError::new(501, "Noch nicht umgesetzt (Phase 5: igstories.reply)"))
 }
 
-/// `stats.on_chat_activity` (Phase 4): Chat für die Statistik als aktiv merken. Neutral: nichts.
-pub fn stats_on_chat_activity(_chat_id: &str, _at: &str) {}
+/// `stats.on_chat_activity`: Chat für die Statistik als geändert markieren.
+pub fn stats_on_chat_activity(st: &crate::state::Shared, chat_id: &str, _at: &str) {
+    crate::stats::on_chat_activity(&st.store, chat_id)
+}
 
-/// `stats.auto_schedule` (Phase 4): Chats der Startseite für die Statistik einplanen. Neutral: nichts.
-pub fn stats_auto_schedule(_ids: &[String]) {}
+/// `stats.auto_schedule`: Chats der Startseite für den Statistik-Abgleich einplanen.
+pub fn stats_auto_schedule(st: &crate::state::Shared, ids: &[String]) {
+    crate::stats::auto_schedule(st, ids)
+}
 
-/// `stats.refresh_if_complete` (Phase 4): nach einer fertigen Sicherung die Statistik auffrischen. Neutral: nichts.
-pub async fn stats_refresh_if_complete(_st: &crate::state::Shared, _cid: &str) {}
+/// `stats.refresh_if_complete`: nach einer fertigen Sicherung die Statistik auffrischen.
+pub async fn stats_refresh_if_complete(st: &crate::state::Shared, cid: &str) {
+    crate::stats::refresh_if_complete(st, cid).await
+}
 
 /// `mailcodes.from_chats` (Phase 4): Bestätigungscodes aus der Chatliste merken. Neutral: nichts (wie ohne `mail_codes`).
 pub fn mailcodes_from_chats(_items: &[Value]) {}

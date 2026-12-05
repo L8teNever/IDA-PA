@@ -42,6 +42,7 @@ class FakeBeeper:
         self.pinned: set[str] = {"2"}
         self.chats = CHATS
         self.msgs = MSGS
+        self.chat_msgs: dict[str, dict] = {}  # weitere Chats: id -> Antwort von /v1/chats/{id}/messages (erste Seite, danach leer)
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -53,7 +54,13 @@ class FakeBeeper:
                 u = urlparse(self.path)
                 if self.headers.get("authorization") != "Bearer tok":
                     self.send_response(401); self.end_headers(); return
-                if u.path == "/v1/chats/1/messages":
+                cm = u.path.removeprefix("/v1/chats/").removesuffix("/messages")
+                if u.path.endswith("/messages") and cm in outer.chat_msgs:
+                    q = {k: v[0] for k, v in parse_qs(u.query).items()}
+                    outer.calls.append(("rest_messages_" + cm, q))
+                    page = outer.chat_msgs[cm] if not q.get("cursor") else {"items": [], "hasMore": False}
+                    out, ct = json.dumps(page).encode(), "application/json"
+                elif u.path == "/v1/chats/1/messages":
                     outer.calls.append(("rest_messages", {k: v[0] for k, v in parse_qs(u.query).items()}))
                     out, ct = json.dumps(outer.msgs).encode(), "application/json"
                 elif u.path == "/v1/chats":

@@ -96,6 +96,8 @@ pub struct AppState {
     pub schedule: crate::schedule::Schedule,
     /// Sprachnachrichten als Text (`stt._flight`, `_fail`, `_gate`)
     pub stt: crate::stt::Stt,
+    /// Statistik (`stats._jobs`, `_bg_pending`, …)
+    pub stats: crate::stats::Stats,
     /// Live-Kanal zu Beeper (`live.ws_up`, `live._poke`)
     pub live: crate::live::Live,
     /// `None`, wenn `frontend/chats` fehlt (dann gibt es wie in Python keine Oberflächen-Routen)
@@ -118,6 +120,7 @@ impl AppState {
             push: crate::push::Push::default(),
             schedule: crate::schedule::Schedule::default(),
             stt: crate::stt::Stt::default(),
+            stats: crate::stats::Stats::default(),
             live: crate::live::Live::default(),
             frontend,
         }

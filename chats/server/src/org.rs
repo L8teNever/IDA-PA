@@ -120,12 +120,12 @@ pub async fn put_chat_name(st: Shared, r: Req) -> ApiResult<Response> {
     let val = head_chars(py_strip(&squash_ws(&body.name)), 100).to_string();
     if st.store.groups()?.contains_key(&chat_id) {
         st.store.set_meta(&chat_id, &crate::store::MetaPatch { name: Some(val.clone()), ..Default::default() })?;
-        hooks::stats_invalidate_overview();
+        hooks::stats_invalidate_overview(&st);
         st.bus.publish(&json!({"type": "merges"}));
         return Ok(json_resp(&json!({"ok": true, "id": chat_id, "name": val, "merged": true})));
     }
     let val = st.store.set_chat_name(&chat_id, &val)?;
-    hooks::stats_invalidate_overview();
+    hooks::stats_invalidate_overview(&st);
     st.bus.publish(&json!({"type": "names"}));
     Ok(json_resp(&json!({"ok": true, "id": chat_id, "name": val, "merged": false, "names": st.store.chat_names()?})))
 }

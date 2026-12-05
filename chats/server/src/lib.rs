@@ -1,7 +1,5 @@
 //! IDA Chats Backend in Rust (Umbau von chats/app/*.py, siehe docs/CHATS-RUST-PLAN.md).
 //! Ein Modul pro Python-Modul, gleiche Funktionsnamen.
-// Die Statistik-Bibliothek kommt mit Phase 4 (stats) zum Einsatz; sie hängt schon jetzt als Pfad-Abhängigkeit am Server.
-use ida_stats as _;
 
 pub mod api;
 pub mod app;
@@ -29,6 +27,7 @@ pub mod pyhtml;
 pub mod schedule;
 pub mod spell;
 pub mod state;
+pub mod stats;
 pub mod store;
 pub mod stt;
 pub mod untis;

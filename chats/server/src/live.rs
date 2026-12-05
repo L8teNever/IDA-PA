@@ -325,7 +325,7 @@ pub async fn check(st: Shared, state: Arc<Mutex<CheckState>>, timing: Timing) ->
         let quiet_sc = blocking(&st, |s| s.pref_flag("snaps_quiet", false)).await.unwrap_or(false);
         for c in &changed_items {
             if !c.get("network").map(py_str).unwrap_or_default().to_lowercase().contains("snapchat") || quiet_sc {
-                hooks::stats_on_chat_activity(&id_of(c), &c.get("at").filter(|v| truthy(v)).map(py_str).unwrap_or_default());
+                hooks::stats_on_chat_activity(&st, &id_of(c), &c.get("at").filter(|v| truthy(v)).map(py_str).unwrap_or_default());
             }
         }
     }
@@ -344,7 +344,7 @@ pub async fn check(st: Shared, state: Arc<Mutex<CheckState>>, timing: Timing) ->
         };
         if !top.is_empty() || !changed.is_empty() {
             crate::keep::auto_schedule(&st, if old.is_some() { &changed } else { &[] }, &top);
-            hooks::stats_auto_schedule(if top.is_empty() { &changed } else { &top });
+            hooks::stats_auto_schedule(&st, if top.is_empty() { &changed } else { &top });
         }
     }
     let Some(old) = old else {

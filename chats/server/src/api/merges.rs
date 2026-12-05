@@ -152,7 +152,7 @@ pub async fn merge_settings(st: Shared, r: Req) -> ApiResult<Response> {
         }
     }
     st.store.set_meta(grp, &MetaPatch { name: body.name.as_deref().map(|n| py_strip(n).to_string()), avatar: body.avatar.clone(), send: body.send.clone() })?;
-    hooks::stats_invalidate_overview();
+    hooks::stats_invalidate_overview(&st);
     st.bus.publish(&json!({"type": "merges"}));
     Ok(json_resp(&json!({"ok": true})))
 }
@@ -177,7 +177,7 @@ pub async fn merge(st: Shared, r: Req) -> ApiResult<Response> {
     let grp = st.store.merge(&chats)?;
     let owned: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
     expand_beeper_members(&st, &owned).await?; // ein Beeper-Sammelchat kommt als die Chats dahinter in die Gruppe
-    hooks::stats_invalidate_overview();
+    hooks::stats_invalidate_overview(&st);
     let id = st.store.group_of(&grp)?.filter(|g| !g.is_empty()).unwrap_or(grp);
     Ok(json_resp(&json!({"ok": true, "id": id})))
 }
@@ -191,7 +191,7 @@ pub async fn unmerge(st: Shared, r: Req) -> ApiResult<Response> {
     }
     check_ids(&ids)?;
     let res = st.store.split(&grp, if chat.is_empty() { None } else { Some(chat.as_str()) })?;
-    hooks::stats_invalidate_overview();
+    hooks::stats_invalidate_overview(&st);
     Ok(json_resp(&json!({"ok": true, "id": res})))
 }
 
@@ -459,7 +459,7 @@ pub async fn replace_dead_merges(st: Shared, r: Req) -> ApiResult<Response> {
         c.chats = None;
     }
     st.list.list_dirty();
-    hooks::stats_invalidate_overview();
+    hooks::stats_invalidate_overview(&st);
     st.bus.publish(&json!({"type": "merges"}));
     st.bus.publish(&json!({"type": "org"}));
     if res.ui {
