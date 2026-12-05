@@ -513,3 +513,25 @@ def test_http_stats_cache_kept_und_uebersicht(client, fake):
         fake.msgs = orig_msgs
         client.delete(f"{API}/kept/kept:k1")
         _clear_stats_state()
+
+
+def test_http_stats_sync(client, fake):
+    _clear_stats_state()
+    try:
+        n = _n_fetch(fake, "1")
+        r = client.post(f"{API}/chats/1/stats/sync")
+        assert r.status_code == 200
+        d = r.json()
+        assert d["enabled"] is True and "sync" in d
+        st = _wait_done(client, "1")
+        assert st["sync"]["complete"] is True and st["total"] == 2
+        assert _n_fetch(fake, "1") > n
+        # erneut erzwingen: fragt Beeper wieder, auch wenn gerade erst abgeglichen
+        n = _n_fetch(fake, "1")
+        assert client.post(f"{API}/chats/1/stats/sync").status_code == 200
+        _wait_done(client, "1")
+        assert _n_fetch(fake, "1") > n
+        assert client.post(f"{API}/chats/ida/stats/sync").json() == {"supported": False}
+        assert client.post(f"{API}/chats/untis:x/stats/sync").json() == {"supported": False}
+    finally:
+        _clear_stats_state()
