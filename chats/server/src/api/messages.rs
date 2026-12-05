@@ -179,7 +179,8 @@ pub async fn shape_messages(st: &Shared, d: &Value, chat_id: &str) -> ApiResult<
                 // darf das Laden nie verhindern
             }
         }
-        hooks::stats_record_messages(chat_id, &items); // Phase 4
+        let (c2, it2) = (chat_id.to_string(), items.clone());
+        db(st, move |s| hooks::stats_record_messages(s, &c2, &it2)).await; // Sicherung (keep), Statistik in Phase 4
         hooks::stt_after_messages(chat_id, &mut items); // Phase 4
     }
     Ok(
@@ -598,8 +599,10 @@ pub async fn search_chat(st: Shared, r: Req) -> ApiResult<Response> {
     let got: Vec<ApiResult<(String, Value)>> = join_all(todo.iter().map(|c| async move {
         let c = (*c).clone();
         if let Some(key) = c.strip_prefix("kept:") {
-            // gesicherter Chat: in der Sicherung suchen (keep.py, Phase 3)
-            return Ok((c.clone(), json!({"_untis_items": hooks::keep_search(key, qs2, kinds2, start2, end2)})));
+            // gesicherter Chat: in der Sicherung suchen
+            let (k, q, kinds, start, end) = (key.to_string(), qs2.to_string(), kinds2.clone(), start2.to_string(), end2.to_string());
+            let hits = db(st2, move |s| crate::keep::search(s, &k, &q, &kinds, &start, &end, 40)).await?;
+            return Ok((c.clone(), json!({"_untis_items": hits})));
         }
         if c.starts_with("untis:") {
             return Err(hooks::untis_off()); // `untis.messages` (Phase 3)

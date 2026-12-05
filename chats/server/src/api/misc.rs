@@ -251,8 +251,14 @@ pub async fn dm_of(st: Shared, r: Req) -> ApiResult<Response> {
 
 /// Kontakt- bzw. Gruppeninfo; bei zusammengeführten Chats eine Info pro Chat.
 pub async fn about(st: Shared, r: Req) -> ApiResult<Response> {
-    let chat_id = r.p("chat_id").to_string();
+    Ok(json_resp(&about_chats(&st, r.p("chat_id")).await?))
+}
+
+/// `api.about(chat_id)`: Kontakt- bzw. Gruppeninfo; bei zusammengeführten Chats eine Info pro Chat.
+pub async fn about_chats(st: &Shared, chat_id: &str) -> ApiResult<Value> {
+    let chat_id = chat_id.to_string();
     check_ids(&[&chat_id])?;
+    let st = st.clone();
     let mut ids = group_members(&st, &chat_id);
     if ids.is_empty() {
         ids = vec![chat_id.clone()];
@@ -262,7 +268,7 @@ pub async fn about(st: Shared, r: Req) -> ApiResult<Response> {
     if chats.is_empty() {
         return Err(ApiError::new(502, "Beeper: Info nicht lesbar"));
     }
-    Ok(json_resp(&json!({"chats": chats})))
+    Ok(json!({"chats": chats}))
 }
 
 /// Server-Sent Events: {"type": "chat", "id", "title", "new"} wenn sich ein Chat geändert hat, {"type": "list"} bei Sammeländerungen.

@@ -42,8 +42,17 @@ pub async fn snapdb_spaces() -> Value {
     Value::Object(Default::default())
 }
 
-/// `stats.record_messages` (Phase 4): Nachrichten für die Statistik merken. Neutral: nichts.
-pub fn stats_record_messages(_chat_id: &str, _items: &[Value]) {}
+/// `stats.record_messages`: erst die Sicherung (`keep.record_messages`), die Statistik-Zeilen in chat_msgs kommen mit Phase 4.
+pub fn stats_record_messages(s: &crate::store::Store, chat_id: &str, items: &[Value]) {
+    if chat_id.is_empty() || chat_id == "ida" || chat_id.starts_with("untis:") || chat_id.starts_with("kept:") || items.is_empty() {
+        return;
+    }
+    match crate::keep::record_messages(s, chat_id, items) {
+        Ok(true) => {}
+        Ok(false) => {} // Phase 4: Statistik-Zeilen
+        Err(e) => tracing::warn!(target: "ida.chats", "Sichern beim Lesen: {e}"),
+    }
+}
 
 /// `stats.invalidate_overview` (Phase 4). Neutral: nichts.
 pub fn stats_invalidate_overview() {}
@@ -66,11 +75,6 @@ pub fn untis_off() -> ApiError {
     ApiError::new(404, "WebUntis ist nicht verbunden (Einstellungen → WebUntis)")
 }
 
-/// `keep.search` (Phase 3): in einer gesicherten Unterhaltung suchen. Neutral: keine Treffer.
-pub fn keep_search(_key: &str, _q: &str, _kinds: &[String], _start: &str, _end: &str) -> Vec<Value> {
-    vec![]
-}
-
 // ---------------- Phase 2b: Senden, Lesen, Live ----------------
 
 /// `igstories.reply` (Phase 5): Antwort auf eine Instagram-Story als echte Story-Antwort. Bis dahin 501 (kommt nie vor, solange
@@ -85,8 +89,8 @@ pub fn stats_on_chat_activity(_chat_id: &str, _at: &str) {}
 /// `stats.auto_schedule` (Phase 4): Chats der Startseite für die Statistik einplanen. Neutral: nichts.
 pub fn stats_auto_schedule(_ids: &[String]) {}
 
-/// `keep.auto_schedule` (Phase 3): aktive Chats automatisch sichern. Neutral: nichts (wie ohne `auto_keep`).
-pub fn keep_auto_schedule(_changed: &[String], _top: &[String]) {}
+/// `stats.refresh_if_complete` (Phase 4): nach einer fertigen Sicherung die Statistik auffrischen. Neutral: nichts.
+pub async fn stats_refresh_if_complete(_st: &crate::state::Shared, _cid: &str) {}
 
 /// `mailcodes.from_chats` (Phase 4): Bestätigungscodes aus der Chatliste merken. Neutral: nichts (wie ohne `mail_codes`).
 pub fn mailcodes_from_chats(_items: &[Value]) {}

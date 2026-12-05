@@ -1,6 +1,6 @@
 # IDA Chats in Rust – Routen und Stand
 
-Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). **Phase 3: `ida` fertig** (`src/ida.rs`, Loop `ida::run`), `keep` und `untis` offen. Phase 4 bis 6 sind offen.
+Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). **Phase 3: `ida` und `keep` fertig** (`src/ida.rs` mit Loop `ida::run`, `src/keep.rs` mit automatischer Sicherung über `live`), `untis` offen. Phase 4 bis 6 sind offen.
 Status: *offen* / *fertig* / *getestet* / *Abweichung*. „getestet“ = durch einen Rust-Test oder den Vergleich mit Python belegt.
 
 ## Phase 1: was da ist
@@ -94,16 +94,16 @@ Alles liegt in `chats/server/` (Crate `ida-chats`, Binary `ida-chats`, Bibliothe
 | GET | `/api/v1/untis/file` | untis.py:659 (`file`) | untis.rs (Phase 3) | offen |  |
 | POST | `/api/v1/chats/` | untis.py:685 (`send`) | untis.rs (Phase 3) | offen |  |
 | POST | `/api/v1/chats/` | untis.py:697 (`upload`) | untis.rs (Phase 3) | offen |  |
-| GET | `/api/v1/kept` | keep.py:589 (`list_kept`) | keep.rs (Phase 3) | offen |  |
-| POST | `/api/v1/kept/{chat_id}` | keep.py:601 (`start`) | keep.rs (Phase 3) | offen |  |
-| GET | `/api/v1/kept/{chat_id}/job` | keep.py:611 (`job`) | keep.rs (Phase 3) | offen |  |
-| DELETE | `/api/v1/kept/{chat_id}` | keep.py:621 (`delete`) | keep.rs (Phase 3) | offen |  |
-| GET | `/api/v1/chats/` | keep.py:658 (`messages`) | keep.rs (Phase 3) | offen |  |
-| POST | `/api/v1/chats/` | keep.py:699 (`read`) | keep.rs (Phase 3) | offen |  |
-| GET | `/api/v1/chats/` | keep.py:705 (`about`) | keep.rs (Phase 3) | offen |  |
-| GET | `/api/v1/chats/` | keep.py:716 (`pins`) | keep.rs (Phase 3) | offen |  |
-| GET | `/api/v1/avatar/` | keep.py:721 (`avatar`) | keep.rs (Phase 3) | offen |  |
-| POST | `/api/v1/chats/{chat_id}/hide` | keep.py:734 (`hide`) | keep.rs (Phase 3) | offen |  |
+| GET | `/api/v1/kept` | keep.py:589 (`list_kept`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
+| POST | `/api/v1/kept/{chat_id}` | keep.py:601 (`start`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
+| GET | `/api/v1/kept/{chat_id}/job` | keep.py:611 (`job`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
+| DELETE | `/api/v1/kept/{chat_id}` | keep.py:621 (`delete`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
+| GET | `/api/v1/chats/` | keep.py:658 (`messages`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
+| POST | `/api/v1/chats/` | keep.py:699 (`read`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
+| GET | `/api/v1/chats/` | keep.py:705 (`about`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
+| GET | `/api/v1/chats/` | keep.py:716 (`pins`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
+| GET | `/api/v1/avatar/` | keep.py:721 (`avatar`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
+| POST | `/api/v1/chats/{chat_id}/hide` | keep.py:734 (`hide`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
 | POST | `/api/v1/chats/{chat_id}/igstories/{pk}/like` | igstories.py:345 (`put_like`) | igstories.rs (Phase 5) | offen |  |
 | POST | `/api/v1/igstories/challenge` | igstories.py:361 (`challenge`) | igstories.rs (Phase 5) | offen |  |
 | GET | `/api/v1/igstories/status` | igstories.py:373 (`status`) | igstories.rs (Phase 5) | offen |  |
@@ -364,7 +364,8 @@ Vergleichslauf `parity/compare.py`: 154 Anfragen, nur 2 Abweichungen (beide Phas
 
 Aufruf aus `chats/`: `CHATS_RS_BIN=$PWD/server/target/debug/ida-chats pytest -m "not python_only" tests/test_chats.py tests/test_dm.py tests/test_edits.py tests/test_edit_rule.py tests/test_last_shown.py tests/test_groupav.py tests/test_live_ws.py tests/test_ida.py`
 
-- Ergebnis: 55 grün, 4 rot. Die 4 roten gehören zu späteren Phasen: `test_bild_und_sprachnachricht` (stt, Phase 4), `test_spaeter_senden_anlegen_aendern_loeschen` (schedule, Phase 4), `test_automatisch_gelesen_pro_app` und `test_prefs_keys_roundtrip` (push, Phase 4).
+- Ergebnis (mit `tests/test_keep.py`): 60 grün, 4 rot. Die 4 roten gehören zu späteren Phasen: `test_bild_und_sprachnachricht` (stt, Phase 4), `test_spaeter_senden_anlegen_aendern_loeschen` (schedule, Phase 4), `test_automatisch_gelesen_pro_app` und `test_prefs_keys_roundtrip` (push, Phase 4).
 - 28 Tests sind jetzt mit `python_only` markiert, weil sie Python-Innereien ersetzen (`monkeypatch.setattr(api, "rest_get" | "fetch_messages" | "rest_chats" | …)`, `bus.subscribe()`, `api.RANGE_CHUNK`). Gegen Rust konnten sie nie laufen.
   **Offen:** Für diese Fälle fehlen noch Rust-Gegenstücke (am besten über den Ersatz-Beeper in `conftest.py` statt über Monkeypatch): Merges, `about`, Lesezeichen, `chats/alive`, Pins mit lokaler ID, angepinnte Nachrichten, Sammelchat aufteilen, tote Zusammenführungen, Lesen über Geräte, WhatsApp-Kanal/nur lesen, Communities, Range mit kleinem `RANGE_CHUNK`, Bearbeiten abgelehnt.
 - Neu: `conftest.rust_with_env(client, **env)` startet für einen Test einen zweiten Rust-Server mit geänderten Einstellungen (gleiche chats.db) – so laufen Tests, die in Python `get_settings()` umbiegen, auch gegen Rust (`test_ida.py`).
+- `keep`: `stats.mark_dirty`/`touch_known_at` sind als reines SQL schon in `keep.rs` (`stats_mark_dirty`, `stats_touch_known_at`); `stats.refresh_if_complete` ist `hooks::stats_refresh_if_complete` (Phase 4). `hooks::stats_record_messages` ruft schon `keep::record_messages` (Sichern beim Lesen), die Statistik-Zeilen kommen mit Phase 4.

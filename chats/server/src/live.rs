@@ -343,7 +343,7 @@ pub async fn check(st: Shared, state: Arc<Mutex<CheckState>>, timing: Timing) ->
             vec![]
         };
         if !top.is_empty() || !changed.is_empty() {
-            hooks::keep_auto_schedule(if old.is_some() { &changed } else { &[] }, &top);
+            crate::keep::auto_schedule(&st, if old.is_some() { &changed } else { &[] }, &top);
             hooks::stats_auto_schedule(if top.is_empty() { &changed } else { &top });
         }
     }
