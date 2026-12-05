@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{Notify, watch};
 use whatsapp_rust::download::DownloadLimits;
+use whatsapp_rust::wacore::download::Downloadable;
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::waproto::whatsapp as wa;
 use whatsapp_rust::{HistorySyncAdmission, HistorySyncDecision, HistorySyncMetadata};
@@ -56,6 +57,27 @@ struct StatusItem {
     text: String,
     /// Dateiname unter /data/media, leer bei Text
     #[serde(default)]
+    file: String,
+}
+
+/// Einmal-Medium (View-Once): Foto, Video oder Sprachnachricht, sofort entschlüsselt und dauerhaft behalten (data/viewonce/)
+#[derive(Clone, Serialize, Deserialize)]
+struct ViewOnceItem {
+    /// WhatsApp-Nachrichten-ID
+    id: String,
+    /// Gegenüber (LID und Nummer): bei empfangenen der Absender, bei eigenen der Einzelchat; bei eigenen in Gruppen leer
+    ids: Vec<String>,
+    /// Chat ist eine Gruppe
+    group: bool,
+    /// von mir (am Handy geschickt)
+    from_me: bool,
+    name: String,
+    at: i64,
+    /// image | video | audio
+    kind: String,
+    #[serde(default)]
+    text: String,
+    /// Dateiname unter /data/viewonce
     file: String,
 }
 
@@ -96,6 +118,7 @@ struct Inner {
     since: i64,
     error: String,
     statuses: Vec<StatusItem>,
+    viewonce: Vec<ViewOnceItem>,
     presence: HashMap<String, PresenceInfo>,
     /// wer gerade in einem Einzelchat schreibt/aufnimmt, unter LID und Nummer (Benutzerteil)
     typing: HashMap<String, TypingInfo>,
@@ -218,6 +241,15 @@ impl App {
     }
     fn status_file(&self) -> PathBuf {
         self.data.join("status.json")
+    }
+    fn save_viewonce(&self) {
+        let list = self.lock().viewonce.clone();
+        if let Ok(b) = serde_json::to_vec(&list) {
+            let tmp = self.data.join("viewonce.json.tmp");
+            if std::fs::write(&tmp, b).is_ok() {
+                let _ = std::fs::rename(tmp, self.data.join("viewonce.json"));
+            }
+        }
     }
     fn save_statuses(&self) {
         let list = self.lock().statuses.clone();
@@ -424,6 +456,95 @@ async fn on_status(app: Shared, client: Arc<Client>, st: StatusIn<'_>) {
     app.save_statuses();
 }
 
+/// Dateiendung und MIME-Typ der Einmal-Medien (Name: nur Buchstaben und Ziffern, dann ein Punkt, dann eine dieser Endungen)
+fn vo_ext_ok(name: &str) -> Option<&'static str> {
+    let (stem, ext) = name.split_once('.')?;
+    if stem.is_empty() || stem.len() > 64 || !stem.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    match ext {
+        "jpg" => Some("image/jpeg"),
+        "mp4" => Some("video/mp4"),
+        "ogg" => Some("audio/ogg"),
+        _ => None,
+    }
+}
+
+/// Einmal-Foto/-Video/-Sprachnachricht: sofort laden und entschlüsseln, bevor es abläuft oder am Handy geöffnet wird.
+/// Läuft in eigener Aufgabe, damit die Ereignisschleife nie am Download hängt.
+async fn on_view_once(app: Shared, client: Arc<Client>, msg: Arc<wa::Message>, info: Arc<MessageInfo>) {
+    let base = msg.get_base_message();
+    let (kind, ext, media): (&str, &str, &dyn Downloadable) = if let Some(i) = base.image_message.as_option() {
+        ("image", "jpg", i)
+    } else if let Some(v) = base.video_message.as_option() {
+        ("video", "mp4", v)
+    } else if let Some(a) = base.audio_message.as_option() {
+        ("audio", "ogg", a)
+    } else {
+        return;
+    };
+    let id = info.id.to_string();
+    if app.lock().viewonce.iter().any(|v| v.id == id) {
+        return;
+    }
+    // Das erste echte Einmal-Medium zeigt im Log, ob WhatsApp dem verknüpften Gerät Schlüssel und Pfad mitgibt
+    info!(
+        "Einmal-Medium ({kind}) von {}: Schlüssel {}, Pfad {}",
+        info.push_name,
+        if media.media_key().is_some() { "da" } else { "FEHLT" },
+        if media.direct_path().is_some() { "da" } else { "FEHLT" }
+    );
+    let src = &info.source;
+    let group = src.is_group;
+    let ids = if group && src.is_from_me {
+        vec![]
+    } else if src.is_from_me {
+        alt_ids(&client, &src.chat).await
+    } else {
+        let mut ids = alt_ids(&client, &src.sender).await;
+        if let Some(alt) = &src.sender_alt {
+            let u = alt.user.to_string();
+            if !ids.contains(&u) {
+                ids.push(u);
+            }
+        }
+        ids
+    };
+    let bytes = match client.download(media, DownloadLimits::new(MEDIA_MAX as u64, MEDIA_MAX as u64)).await {
+        Ok(b) => b,
+        Err(e) => {
+            warn!("Einmal-Medium laden: {e}");
+            return;
+        }
+    };
+    let stem: String = id.chars().filter(|c| c.is_ascii_alphanumeric()).take(64).collect();
+    if stem.is_empty() {
+        return;
+    }
+    let file = format!("{stem}.{ext}");
+    let dir = app.data.join("viewonce");
+    let _ = tokio::fs::create_dir_all(&dir).await;
+    if let Err(e) = tokio::fs::write(dir.join(&file), bytes).await {
+        warn!("Einmal-Medium speichern: {e}");
+        return;
+    }
+    let text = base.get_caption().unwrap_or("").to_string();
+    let item = ViewOnceItem {
+        id,
+        ids,
+        group,
+        from_me: src.is_from_me,
+        name: info.push_name.to_string(),
+        at: info.timestamp.as_secs(),
+        kind: kind.into(),
+        text,
+        file,
+    };
+    info!("Einmal-Medium gesichert ({kind})");
+    app.lock().viewonce.push(item);
+    app.save_viewonce();
+}
+
 async fn subscribe_missing(app: &Shared) {
     let (client, todo) = {
         let g = app.lock();
@@ -558,6 +679,9 @@ async fn on_event(app: Shared, event: Arc<Event>, client: Arc<Client>) {
         Event::Messages(_) => {
             for m in event.messages() {
                 let src = &m.info.source;
+                if src.chat.to_string() != "status@broadcast" && m.message.is_view_once() {
+                    tokio::spawn(on_view_once(app.clone(), client.clone(), m.message.clone(), m.info.clone()));
+                }
                 if src.chat.to_string() == "status@broadcast" {
                     on_live_status(app.clone(), client.clone(), m).await;
                 } else if !src.is_group && !src.is_from_me {
@@ -812,6 +936,18 @@ async fn list_statuses(State(app): State<Shared>) -> impl IntoResponse {
     Json(json!({ "items": app.lock().statuses.clone() }))
 }
 
+async fn list_viewonce(State(app): State<Shared>) -> impl IntoResponse {
+    Json(json!({ "items": app.lock().viewonce.clone() }))
+}
+
+async fn viewonce_media(State(app): State<Shared>, UrlPath(name): UrlPath<String>) -> Response {
+    let Some(ct) = vo_ext_ok(&name) else { return StatusCode::NOT_FOUND.into_response() };
+    match tokio::fs::read(app.data.join("viewonce").join(&name)).await {
+        Ok(b) => ([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, "private, max-age=86400")], b).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn media(State(app): State<Shared>, UrlPath(name): UrlPath<String>) -> Response {
     let ok = name.len() < 80
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')
@@ -860,6 +996,10 @@ fn main() {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
+    let viewonce: Vec<ViewOnceItem> = std::fs::read(data.join("viewonce.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
     let mut delivered: Delivered = std::fs::read(data.join("delivered.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -868,7 +1008,7 @@ fn main() {
         delivered.since = now();
     }
     let app: Shared = Arc::new(App {
-        inner: Mutex::new(Inner { state: "start".into(), statuses, since: now(), delivered, ..Default::default() }),
+        inner: Mutex::new(Inner { state: "start".into(), statuses, viewonce, since: now(), delivered, ..Default::default() }),
         data,
         token,
         restart: Notify::new(),
@@ -911,6 +1051,8 @@ fn main() {
             .route("/typing", get(typing))
             .route("/statuses", get(list_statuses))
             .route("/media/{name}", get(media))
+            .route("/viewonce", get(list_viewonce))
+            .route("/viewonce/{name}", get(viewonce_media))
             .layer(middleware::from_fn_with_state(app.clone(), auth));
         let app_end = app.clone();
         let router = Router::new().route("/health", get(|| async { "ok" })).merge(api).with_state(app);
@@ -933,4 +1075,21 @@ fn main() {
             let _ = tokio::time::timeout(Duration::from_secs(8), c.shutdown()).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vo_namen() {
+        assert_eq!(vo_ext_ok("3EB0ABC.jpg"), Some("image/jpeg"));
+        assert_eq!(vo_ext_ok("A1.mp4"), Some("video/mp4"));
+        assert_eq!(vo_ext_ok("A1.ogg"), Some("audio/ogg"));
+        assert_eq!(vo_ext_ok("A1.exe"), None);
+        assert_eq!(vo_ext_ok("../a.jpg"), None);
+        assert_eq!(vo_ext_ok("a/b.jpg"), None);
+        assert_eq!(vo_ext_ok(".jpg"), None);
+        assert_eq!(vo_ext_ok("a.jpg.jpg"), None);
+    }
 }

@@ -110,6 +110,8 @@ pub async fn fetch_messages(st: &Shared, chat_id: &str, cursor: &str, direction:
         if let Some(items) = d.get_mut("items").and_then(Value::as_array_mut) {
             // Snaps zum einmal Ansehen: Beeper liefert sie ohne Anhang – Bild aus Beepers Datenbank (BEEPER_SSH, Phase 4)
             hooks::snapdb_fill(st, items).await;
+            // WhatsApp-Einmalmedien: vom Dienst `whatsapp` sofort gesichert, hier als normale Bilder/Videos/Sprachnachrichten
+            hooks::whatsapp_viewonce(st, chat_id, items).await;
         }
     }
     Ok(d)

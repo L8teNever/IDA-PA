@@ -25,6 +25,11 @@ pub async fn snapdb_fill(st: &crate::state::Shared, items: &mut [Value]) {
     crate::snapdb::fill(st, items).await
 }
 
+/// WhatsApp-Einmalmedien (Foto, Video, Sprachnachricht) als normale Anhänge einsetzen (Dienst `whatsapp`).
+pub async fn whatsapp_viewonce(st: &crate::state::Shared, chat_id: &str, items: &mut [Value]) {
+    crate::whatsapp::viewonce_fill(st, chat_id, items).await
+}
+
 /// `snapdb.receipts` + `snapdb.apply`: geöffnet-Marken für Snapchat.
 pub async fn snapdb_receipts(st: &crate::state::Shared, chat_id: &str, items: &mut [Value]) {
     let rec = crate::snapdb::receipts(st, chat_id).await;

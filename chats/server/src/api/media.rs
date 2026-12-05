@@ -39,6 +39,7 @@ pub fn check_src(src: &str) -> ApiResult<()> {
         || crate::api::shape::is_local(src)
         || src.starts_with("untis:")
         || src.starts_with("ida:")
+        || crate::whatsapp::vo_src_ok(src)
         || re!(r"^igstory:\d{1,30}\.(jpg|mp4)\n?$").is_match(src))
     {
         return Err(ApiError::new(400, "Ungültige Adresse"));
@@ -60,6 +61,9 @@ pub async fn fetch_media(st: &Shared, src: &str, mime: &str) -> ApiResult<(Vec<u
         let data = crate::untis::file_bytes(st, src).await?;
         let ct = if safe_mime(mime) { mime_part(mime) } else { Some(sniff(&data)).filter(|s| !s.is_empty()).unwrap_or("application/octet-stream").to_string() };
         return Ok((data, ct));
+    }
+    if crate::whatsapp::vo_src_ok(src) {
+        return crate::whatsapp::viewonce_bytes(st, src).await;
     }
     if src.starts_with("ida:") {
         let data = crate::ida::file_bytes(st, src).await?;

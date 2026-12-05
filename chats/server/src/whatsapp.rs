@@ -74,6 +74,9 @@ struct Inner {
     note_last: HashMap<String, String>,
     note_sent: HashMap<(String, String), f64>,
     note_shown: HashMap<String, f64>,
+    /// gesicherte Einmal-Medien (GET /viewonce) und wann zuletzt geholt
+    vo: Vec<Value>,
+    vo_at: f64,
 }
 
 pub struct WhatsApp {
@@ -690,6 +693,153 @@ pub fn apply_list(st: &Shared, items: &mut [Value]) {
     }
 }
 
+// ---------------- Einmal-Medien (View-Once) ----------------
+/// so lange gilt die Liste der gesicherten Einmal-Medien als frisch
+const VO_S: f64 = 10.0;
+/// so weit dürfen Beeper-Nachricht und WhatsApp-Paket zeitlich auseinanderliegen (Sekunden)
+const VO_DT: f64 = 15.0;
+
+/// Quelle eines gesicherten Einmal-Mediums: `wavo:<Name>.(jpg|mp4|ogg)`
+pub fn vo_src_ok(s: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\Awavo:[A-Za-z0-9]{1,64}\.(jpg|mp4|ogg)\n?\z").expect("Muster")).is_match(s)
+}
+
+/// Bytes und Typ eines Einmal-Mediums vom WhatsApp-Dienst
+pub async fn viewonce_bytes(st: &Shared, src: &str) -> ApiResult<(Vec<u8>, String)> {
+    let name = src.trim_end().strip_prefix("wavo:").unwrap_or("");
+    if !enabled(st) || !vo_src_ok(src) {
+        return Err(ApiError::new(404, "Keine Datei"));
+    }
+    let resp = req(st, reqwest::Method::GET, &format!("/viewonce/{name}")).send().await.map_err(ApiError::internal)?;
+    if resp.status().as_u16() != 200 {
+        return Err(ApiError::new(404, "Keine Datei"));
+    }
+    let data = resp.bytes().await.map_err(ApiError::internal)?;
+    let ct = if name.ends_with(".mp4") {
+        "video/mp4"
+    } else if name.ends_with(".ogg") {
+        "audio/ogg"
+    } else {
+        "image/jpeg"
+    };
+    Ok((data.to_vec(), ct.into()))
+}
+
+fn gstr<'a>(m: &'a Value, k: &str) -> &'a str {
+    m.get(k).and_then(Value::as_str).unwrap_or("")
+}
+
+/// WhatsApp-Kennung (LID oder Nummer) aus einer Beeper-Absender-ID „@whatsapp_lid-123:…“
+fn sender_wa_id(sid: &str) -> Option<String> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"^@whatsapp_(?:lid-)?([0-9]{5,20}):").expect("Muster"));
+    re.captures(sid).map(|c| c[1].to_string())
+}
+
+/// Kann diese Beeper-Nachricht ein Einmal-Medium sein? WhatsApp, ohne Anhang, nicht gelöscht, und ein Platzhalter statt echtem Text.
+fn vo_candidate(m: &Value) -> bool {
+    if !m.is_object() || !gstr(m, "accountID").to_lowercase().contains("whatsapp") || m.get("isDeleted").is_some_and(truthy) {
+        return false;
+    }
+    if m.get("attachments").is_some_and(truthy) {
+        return false;
+    }
+    let t = gstr(m, "type").to_uppercase();
+    let text = gstr(m, "text").to_lowercase();
+    match t.as_str() {
+        "IMAGE" | "VIDEO" | "AUDIO" | "VOICE" | "UNKNOWN" | "FILE" => true,
+        "TEXT" | "" => {
+            text.trim().is_empty()
+                || ["once", "einmal", "view", "ansehen", "öffnen", "photo", "foto", "video", "voice", "sprach", "audio"].iter().any(|w| text.contains(w))
+        }
+        _ => false,
+    }
+}
+
+/// Zu welchem Einmal-Medium gehört die Nachricht? Absender (empfangen) bzw. Chat (eigene) müssen passen, Art und Zeit auch.
+/// Das nächste noch freie Paket gewinnt.
+fn vo_pick<'a>(m: &Value, chat_ids: &[String], vo: &'a [Value], used: &HashSet<String>) -> Option<&'a Value> {
+    let ts = crate::util::iso_to_ts(gstr(m, "timestamp"))?;
+    let mine = m.get("isSender").is_some_and(truthy);
+    let sender = sender_wa_id(gstr(m, "senderID"));
+    let want = match gstr(m, "type").to_uppercase().as_str() {
+        "IMAGE" => Some("image"),
+        "VIDEO" => Some("video"),
+        "AUDIO" | "VOICE" => Some("audio"),
+        _ => None,
+    };
+    vo.iter()
+        .filter(|v| !used.contains(gstr(v, "id")))
+        .filter(|v| v.get("from_me").is_some_and(truthy) == mine)
+        .filter(|v| want.is_none_or(|w| gstr(v, "kind") == w))
+        .filter(|v| {
+            let ids = strs(v.get("ids").unwrap_or(&Value::Null));
+            if mine {
+                ids.iter().any(|i| chat_ids.contains(i))
+            } else {
+                sender.as_ref().is_some_and(|s| ids.contains(s))
+            }
+        })
+        .map(|v| (v, (num(v.get("at")) - ts).abs()))
+        .filter(|(_, d)| *d <= VO_DT)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(v, _)| v)
+}
+
+/// Hängt gesicherte Einmal-Medien als normale Anhänge an die Platzhalter-Nachrichten von WhatsApp.
+pub async fn viewonce_fill(st: &Shared, chat_id: &str, items: &mut [Value]) {
+    if !enabled(st) || !items.iter().any(vo_candidate) {
+        return;
+    }
+    let stale = st.clock.now() - lk(st).vo_at > VO_S;
+    if stale {
+        match call_json(req(st, reqwest::Method::GET, "/viewonce")).await {
+            Ok(d) => {
+                let list = d.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+                let mut s = lk(st);
+                s.vo = list;
+                s.vo_at = st.clock.now();
+            }
+            Err(e) => {
+                tracing::warn!(target: "ida.chats", "WhatsApp-Einmalmedien: {e}");
+                lk(st).vo_at = st.clock.now();
+            }
+        }
+    }
+    let vo = lk(st).vo.clone();
+    if vo.is_empty() {
+        return;
+    }
+    let chat_ids = ids_for(st, chat_id).await;
+    let mut used: HashSet<String> = HashSet::new();
+    // Nachrichten kommen neueste zuerst; jedes Paket nur einmal vergeben
+    for m in items.iter_mut().filter(|m| vo_candidate(m)) {
+        let Some(v) = vo_pick(m, &chat_ids, &vo, &used).cloned() else { continue };
+        used.insert(gstr(&v, "id").to_string());
+        let (kind, ty, mime, ext) = match gstr(&v, "kind") {
+            "video" => ("video", "VIDEO", "video/mp4", "mp4"),
+            "audio" => ("audio", "VOICE", "audio/ogg", "ogg"),
+            _ => ("image", "IMAGE", "image/jpeg", "jpg"),
+        };
+        let src = format!("wavo:{}", gstr(&v, "file").split('.').next().unwrap_or(""));
+        let src = format!("{src}.{ext}");
+        if !vo_src_ok(&src) {
+            continue;
+        }
+        let mut a = json!({
+            "id": src, "srcURL": src, "type": if kind == "image" { "img" } else { kind }, "mimeType": mime,
+            "fileName": format!("einmal-{}.{ext}", gstr(&v, "id")),
+        });
+        if kind == "audio" {
+            a["isVoiceNote"] = json!(true);
+        }
+        m["attachments"] = json!([a]);
+        m["type"] = json!(ty);
+        m["text"] = json!(gstr(&v, "text"));
+    }
+}
+
 // ---------------- API für die Oberfläche ----------------
 fn media_url(name: &str) -> String {
     format!("/api/v1/whatsapp/media/{name}")
@@ -1031,6 +1181,48 @@ mod tests {
         assert_eq!(ids_of(&chat("@instagramgo_5:beeper.local", "single")), (vec![], String::new()));
         assert_eq!(ids_of(&chat(&format!("@whatsapp_lid-{LID}:beeper.local"), "group")), (vec![], String::new()));
         assert!(media_name_ok("3EB0AA.jpg") && !media_name_ok("../x.jpg") && !media_name_ok("a.png"));
+    }
+
+    #[test]
+    fn einmal_medien() {
+        assert!(vo_src_ok("wavo:3EB0AA.jpg") && vo_src_ok("wavo:A1.ogg") && vo_src_ok("wavo:A1.mp4"));
+        assert!(!vo_src_ok("wavo:../x.jpg") && !vo_src_ok("wavo:a.png") && !vo_src_ok("wavo:.jpg") && !vo_src_ok("x:a.jpg"));
+        assert_eq!(sender_wa_id("@whatsapp_lid-1234567:beeper.local").as_deref(), Some("1234567"));
+        assert_eq!(sender_wa_id("@whatsapp_491701234567:beeper.local").as_deref(), Some("491701234567"));
+        assert_eq!(sender_wa_id("@snapchat_x:beeper.local"), None);
+
+        let msg = |ty: &str, text: &str, ts: &str, mine: bool| {
+            json!({"accountID": "whatsapp", "type": ty, "text": text, "timestamp": ts, "isSender": mine, "senderID": "@whatsapp_lid-1234567:beeper.local"})
+        };
+        assert!(vo_candidate(&msg("IMAGE", "", "2026-12-05T20:00:00Z", false)));
+        assert!(vo_candidate(&msg("TEXT", "Einmal-Foto geöffnet", "2026-12-05T20:00:00Z", false)));
+        assert!(!vo_candidate(&msg("TEXT", "Hallo, wie gehts?", "2026-12-05T20:00:00Z", false)));
+        let mut mit = msg("IMAGE", "", "2026-12-05T20:00:00Z", false);
+        mit["attachments"] = json!([{"srcURL": "mxc://x/y"}]);
+        assert!(!vo_candidate(&mit));
+
+        let at = crate::util::iso_to_ts("2026-12-05T20:00:00Z").expect("Zeit") as i64;
+        let vo = vec![
+            json!({"id": "A", "ids": ["1234567"], "from_me": false, "kind": "image", "at": at + 3, "file": "A.jpg"}),
+            json!({"id": "B", "ids": ["1234567"], "from_me": false, "kind": "image", "at": at + 1, "file": "B.jpg"}),
+            json!({"id": "C", "ids": ["999999"], "from_me": false, "kind": "image", "at": at, "file": "C.jpg"}),
+            json!({"id": "D", "ids": ["1234567"], "from_me": true, "kind": "video", "at": at, "file": "D.mp4"}),
+        ];
+        let used = HashSet::new();
+        // der zeitlich nächste Treffer vom selben Absender; fremder Absender und eigene Pakete zählen nicht
+        let m = msg("IMAGE", "", "2026-12-05T20:00:00Z", false);
+        assert_eq!(vo_pick(&m, &[], &vo, &used).map(|v| gstr(v, "id")), Some("B"));
+        let mut used = HashSet::new();
+        used.insert("B".to_string());
+        assert_eq!(vo_pick(&m, &[], &vo, &used).map(|v| gstr(v, "id")), Some("A"));
+        // zu weit weg
+        assert!(vo_pick(&msg("IMAGE", "", "2026-12-05T21:00:00Z", false), &[], &vo, &HashSet::new()).is_none());
+        // Art muss passen
+        assert!(vo_pick(&msg("VIDEO", "", "2026-12-05T20:00:00Z", false), &[], &vo, &HashSet::new()).is_none());
+        // eigene: über die Chat-Kennungen
+        let mine = msg("VIDEO", "", "2026-12-05T20:00:00Z", true);
+        assert_eq!(vo_pick(&mine, &["1234567".to_string()], &vo, &HashSet::new()).map(|v| gstr(v, "id")), Some("D"));
+        assert!(vo_pick(&mine, &["555".to_string()], &vo, &HashSet::new()).is_none());
     }
 
     /// dieselben Fälle wie test_online_spans in Python
