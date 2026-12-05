@@ -26,6 +26,7 @@ pub mod mcp;
 pub mod org;
 pub mod push;
 pub mod pyhtml;
+pub mod schedule;
 pub mod spell;
 pub mod state;
 pub mod store;

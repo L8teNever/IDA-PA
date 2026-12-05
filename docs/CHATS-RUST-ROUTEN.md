@@ -1,6 +1,6 @@
 # IDA Chats in Rust – Routen und Stand
 
-Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). **Phase 4: `push` fertig** (`src/push.rs`: Web Push RFC 8291/8292, FCM). **Phase 3 fertig**: `src/ida.rs` (Loop `ida::run`), `src/keep.rs` (automatische Sicherung über `live`), `src/untis.rs` (Loop `untis::run`). Phase 4 bis 6 sind offen.
+Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). **Phase 4: `push` und `schedule` fertig** (`src/push.rs`: Web Push RFC 8291/8292, FCM). **Phase 3 fertig**: `src/ida.rs` (Loop `ida::run`), `src/keep.rs` (automatische Sicherung über `live`), `src/untis.rs` (Loop `untis::run`). Phase 4 bis 6 sind offen.
 Status: *offen* / *fertig* / *getestet* / *Abweichung*. „getestet“ = durch einen Rust-Test oder den Vergleich mit Python belegt.
 
 ## Phase 1: was da ist
@@ -188,11 +188,11 @@ Alles liegt in `chats/server/` (Crate `ida-chats`, Binary `ida-chats`, Bibliothe
 | GET | `/api/v1/stats/overview` | stats.py:768 (`stats_overview`) | stats.rs (Phase 4) | offen |  |
 | GET | `/api/v1/chats/{chat_id}/stats` | stats.py:876 (`chat_stats`) | stats.rs (Phase 4) | offen |  |
 | POST | `/api/v1/chats/{chat_id}/stats/sync` | stats.py:939 (`chat_stats_sync`) | stats.rs (Phase 4) | offen |  |
-| POST | `/api/v1/chats/{chat_id}/schedule` | schedule.py:108 (`create`) | schedule.rs (Phase 4) | offen |  |
-| GET | `/api/v1/scheduled` | schedule.py:138 (`list_scheduled`) | schedule.rs (Phase 4) | offen |  |
-| PATCH | `/api/v1/scheduled/{sid}` | schedule.py:144 (`edit`) | schedule.rs (Phase 4) | offen |  |
-| POST | `/api/v1/scheduled/{sid}/send` | schedule.py:170 (`send_now`) | schedule.rs (Phase 4) | offen |  |
-| DELETE | `/api/v1/scheduled/{sid}` | schedule.py:188 (`remove`) | schedule.rs (Phase 4) | offen |  |
+| POST | `/api/v1/chats/{chat_id}/schedule` | schedule.py:108 (`create`) | src/schedule.rs | getestet | `tests/test_schedule.py`, `test_chats.py::test_spaeter_senden_anlegen_aendern_loeschen` gegen Rust |
+| GET | `/api/v1/scheduled` | schedule.py:138 (`list_scheduled`) | src/schedule.rs | getestet | `tests/test_schedule.py`, `test_chats.py::test_spaeter_senden_anlegen_aendern_loeschen` gegen Rust |
+| PATCH | `/api/v1/scheduled/{sid}` | schedule.py:144 (`edit`) | src/schedule.rs | getestet | `tests/test_schedule.py`, `test_chats.py::test_spaeter_senden_anlegen_aendern_loeschen` gegen Rust |
+| POST | `/api/v1/scheduled/{sid}/send` | schedule.py:170 (`send_now`) | src/schedule.rs | getestet | `tests/test_schedule.py`, `test_chats.py::test_spaeter_senden_anlegen_aendern_loeschen` gegen Rust |
+| DELETE | `/api/v1/scheduled/{sid}` | schedule.py:188 (`remove`) | src/schedule.rs | getestet | `tests/test_schedule.py`, `test_chats.py::test_spaeter_senden_anlegen_aendern_loeschen` gegen Rust |
 | GET | `/api/v1/transcript` | stt.py:206 (`transcript`) | stt.rs (Phase 4) | offen |  |
 | GET | `/api/v1/stt/cloud` | stt.py:231 (`cloud_models`) | stt.rs (Phase 4) | offen |  |
 | GET | `/api/v1/stt/local` | stt.py:245 (`local_status`) | stt.rs (Phase 4) | offen |  |

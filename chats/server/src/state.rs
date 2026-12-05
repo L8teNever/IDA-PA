@@ -92,6 +92,8 @@ pub struct AppState {
     pub untis: crate::untis::Untis,
     /// Push (`push._fcm_tok`, `_dismissed`, `_noted`)
     pub push: crate::push::Push,
+    /// Später senden (`schedule._busy`)
+    pub schedule: crate::schedule::Schedule,
     /// Live-Kanal zu Beeper (`live.ws_up`, `live._poke`)
     pub live: crate::live::Live,
     /// `None`, wenn `frontend/chats` fehlt (dann gibt es wie in Python keine Oberflächen-Routen)
@@ -112,6 +114,7 @@ impl AppState {
             keep: crate::keep::Keep::default(),
             untis: crate::untis::Untis::default(),
             push: crate::push::Push::default(),
+            schedule: crate::schedule::Schedule::default(),
             live: crate::live::Live::default(),
             frontend,
         }

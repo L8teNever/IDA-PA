@@ -288,6 +288,36 @@ pub async fn send(st: Shared, r: Req) -> ApiResult<Response> {
     Ok(json_resp(&res))
 }
 
+/// `api.send(chat_id, Send(text, reply_to, mentions))` ohne Absender-Angabe (z. B. „Später senden“): derselbe Weg wie aus der App.
+pub async fn send_plain(st: &Shared, chat_id: &str, text: &str, reply_to: Option<&str>, mentions: &[Mention]) -> ApiResult<String> {
+    let text = py_strip(text).to_string();
+    if text.is_empty() {
+        return Err(ApiError::new(400, "Leere Nachricht"));
+    }
+    if hooks::igstories_is_story_id(reply_to) {
+        check_ids(&[chat_id])?;
+        hooks::igstories_reply(chat_id, reply_to.unwrap_or(""), &text).await?;
+        hooks::stats_on_chat_activity(chat_id, "");
+        return Ok("Story-Antwort".into());
+    }
+    let rich = if mentions.is_empty() { text.clone() } else { with_mentions(&text, mentions) };
+    let reply = reply_to.filter(|x| !x.is_empty());
+    let info = if rich != text {
+        check_ids(&[chat_id])?;
+        let mut b = json!({"text": rich});
+        if let Some(x) = reply {
+            b["replyToMessageID"] = json!(x);
+        }
+        let out = st.api.rest.call("POST", &format!("{}/messages", path_q(chat_id)), Some(&b)).await?;
+        head_chars(&py_str_any(&out), 300).to_string()
+    } else {
+        let args = json!({"chatID": chat_id, "text": text, "replyToMessageID": reply_to});
+        head_chars(&st.api.beeper.text("send_message", args).await?, 300).to_string()
+    };
+    hooks::stats_on_chat_activity(chat_id, "");
+    Ok(info)
+}
+
 // ---------------- Reaktionen ----------------
 /// Reaktion setzen (Emoji) – über die REST-API von Beeper Desktop.
 pub async fn react(st: Shared, r: Req) -> ApiResult<Response> {
