@@ -461,3 +461,29 @@ def test_caa_reason_ignores_bloks_parameter_values():
     assert eng.Engine._caa_reason(err) == ""
     msg = eng.Engine._final_login_error(err)
     assert msg.startswith("Instagram hat den Login abgelehnt, ohne einen Grund zu nennen") and "Deploy" not in msg and "null" not in msg
+
+
+def test_seen_marks_stories_and_greys_ring(monkeypatch):
+    """Als gesehen markieren: media_seen mit <story>_<person> für alle, und der gemerkte Ring der Person wird grau."""
+    monkeypatch.setattr(eng.Engine, "human_delay", staticmethod(lambda *a, **k: None))
+    monkeypatch.setattr(eng.vpn, "ensure", lambda: None)
+    calls = []
+
+    class FakeCl:
+        def media_seen(self, ids):
+            calls.append(ids)
+            return True
+        def __getattr__(self, name):
+            raise AssertionError(f"unerwartet: {name}")
+
+    db.set_meta("tray", json.dumps({"at": 1, "items": [{"pk": "77", "username": "a", "latest": 5, "seen": False},
+                                                       {"pk": "88", "username": "b", "latest": 6, "seen": False}]}))
+    e = eng.Engine()
+    e.cl = FakeCl()
+    assert e.seen([("501", "77"), ("502", "77")]) == {"ok": True, "seen": ["501", "502"]}
+    assert calls == [["501_77", "502_77"]]
+    seen = {t["pk"]: t["seen"] for t in e.tray()["items"]}
+    assert seen == {"77": True, "88": False}
+    e.halted = True
+    with pytest.raises(RuntimeError):
+        e.seen([("1", "2")])

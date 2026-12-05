@@ -44,6 +44,7 @@ pub const ROUTES: &[(&str, &str, &str, &str)] = &[
     ("igstories", "DELETE", "/api/v1/igstories/vpn", "del_vpn"),
     ("igstories", "GET", "/api/v1/igstories/tray", "tray"),
     ("igstories", "POST", "/api/v1/igstories/viewed", "mark_viewed"),
+    ("igstories", "POST", "/api/v1/igstories/seen", "mark_seen"),
     ("igstories", "GET", "/api/v1/igstories/avatar/{pk}", "avatar"),
     ("igstories", "GET", "/api/v1/igstories/user/{user_pk}", "user_stories"),
     ("igstories", "POST", "/api/v1/igstories/story/{pk}/like", "story_like"),

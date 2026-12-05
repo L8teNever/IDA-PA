@@ -390,7 +390,7 @@ class FakeIg:
                     return self.reply(200, {"at": 1700000000, "items": outer.tray})
                 if p.startswith("/api/v1/user/"):
                     return self.reply(200, {"cached": False})
-                if p in ("/api/v1/like", "/api/v1/reply", "/api/v1/login"):
+                if p in ("/api/v1/like", "/api/v1/reply", "/api/v1/login", "/api/v1/seen"):
                     return self.reply(200, {"ok": True})
                 if p == "/api/v1/vpn" and method == "PUT":
                     return self.reply(400, {"detail": outer.vpn_error or "Kein Internet über den Tunnel"})
@@ -527,6 +527,49 @@ def test_http_tray_view_save_like_reply(client, ig):
     # Speichern zurücknehmen
     assert client.post(f"{API}/igstories/story/101/save", json={"on": False}).json() == {"ok": True, "saved": False, "chat": "1"}
     assert _story_msgs(client) == []
+
+
+@pytest.mark.skipif(not RUST, reason="nur im Rust-Server")
+def test_http_seen_and_chat_by_search(client, ig, fake):
+    """„Als gesehen markieren“ geht an Instagram; fehlt jemand in der Chatliste, findet Beepers Suche den Instagram-Chat."""
+    now = int(time.time())
+    ig.stories = [{**_story("101", now - 600), "user_pk": "77", "seq": 1}, {**_story("102", now - 300), "user_pk": "77", "seq": 2},
+                  {**_story("103", now - 90000), "user_pk": "77", "seq": 3},
+                  {**_story("701", now - 60), "username": "hannah15", "full_name": "Hannah", "user_pk": "33", "seq": 4}]
+    ig.seq = 4
+    ig.tray = [{"username": "melwiesel80", "pk": "77", "full_name": "Meli", "latest": now - 300, "seen": False, "has_pic": False},
+               {"username": "hannah15", "pk": "33", "full_name": "Hannah", "latest": now - 60, "seen": False, "has_pic": False},
+               {"username": "ohnechat", "pk": "44", "full_name": "Niemand", "latest": now - 30, "seen": False, "has_pic": False}]
+    fake.chat_search = [
+        {"id": "50", "type": "single", "title": "Hannah", "accountID": "matrix",   # falsches Netz: zählt nicht
+         "participants": {"items": [{"id": "@h:x", "username": "hannah15"}, {"id": "@me:x", "isSelf": True}]}},
+        {"id": "51", "type": "single", "title": "Hannah", "accountID": "instagramgo.1784",
+         "participants": {"items": [{"id": "@h:ig", "username": "Hannah15"}, {"id": "@me:x", "isSelf": True}]}},
+        {"id": "52", "type": "single", "title": "Niemand", "accountID": "instagramgo.1784",   # andere Person mit gleichem Namen
+         "participants": {"items": [{"id": "@n:ig", "username": "jemand_anders"}, {"id": "@me:x", "isSelf": True}]}}]
+    try:
+        _touch(client, latest=0)
+        d = {x["username"]: x for x in client.get(f"{API}/igstories/tray").json()["items"]}
+        assert d["melwiesel80"]["chat"] == "1" and d["hannah15"]["chat"] == "51" and d["ohnechat"]["chat"] == ""
+        n = sum(1 for c in fake.calls if c[0] == "chat_search")
+        client.get(f"{API}/igstories/tray")
+        assert sum(1 for c in fake.calls if c[0] == "chat_search") == n   # gemerkt, auch der Fehlschlag
+        assert client.post(f"{API}/igstories/story/701/save", json={"on": True}).json()["chat"] == "51"
+
+        # als gesehen markieren: mit Person an den Dienst, danach auch in IDA Chats angesehen
+        assert client.post(f"{API}/igstories/seen", json={"pks": ["102", "101", "101"]}).json() == {"ok": True, "seen": ["101", "102"]}
+        assert [b for m, p, b in ig.bodies if p == "/api/v1/seen"] == [{"items": [{"pk": "101", "user_pk": "77"}, {"pk": "102", "user_pk": "77"}]}]
+        meli = next(x for x in client.get(f"{API}/igstories/tray").json()["items"] if x["username"] == "melwiesel80")
+        assert meli["viewed"] == ["101", "102"]
+        assert client.post(f"{API}/igstories/seen", json={"pks": ["103"]}).status_code == 409   # abgelaufen
+        assert client.post(f"{API}/igstories/seen", json={"pks": ["999"]}).status_code == 404
+        assert client.post(f"{API}/igstories/seen", json={"pks": []}).status_code == 400
+        assert client.post(f"{API}/igstories/seen", json={"pks": [str(i) for i in range(51)]}).status_code == 422
+        ig.down = {"/api/v1/seen"}
+        r = client.post(f"{API}/igstories/seen", json={"pks": ["701"]})
+        assert r.status_code == 502 and "kaputt" in r.json()["detail"]
+    finally:
+        fake.chat_search = None
 
 
 def test_http_missing_file_retried(client, ig):

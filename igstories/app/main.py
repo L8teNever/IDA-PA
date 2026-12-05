@@ -45,6 +45,10 @@ class Like(BaseModel):
     on: bool = True
 
 
+class Seen(BaseModel):
+    items: list[Like] = Field(min_length=1, max_length=50)   # je Story pk + user_pk (on wird nicht gebraucht)
+
+
 class LoginIn(BaseModel):
     sessionid: str = Field("", max_length=400)   # Cookie „sessionid“ aus dem Browser; leer = gemerkte Zugangsdaten bzw. .env
     username: str = Field("", max_length=100)    # Benutzername/E-Mail + Passwort aus IDA Chats: werden gemerkt (account.json)
@@ -137,6 +141,15 @@ def create_app(autostart: bool = True) -> FastAPI:
             return await asyncio.to_thread(engine.like, body.pk, body.user_pk, body.on)
         except Exception as e:  # noqa: BLE001
             log.warning("Story-Like %s: %s", body.pk, e)
+            raise HTTPException(502, str(e)[:300] or "Ging nicht") from e
+
+    @app.post("/api/v1/seen")
+    async def seen(body: Seen):
+        """Storys bei Instagram als gesehen markieren – nur auf ausdrücklichen Wunsch (Knopf „Als gesehen markieren“)."""
+        try:
+            return await asyncio.to_thread(engine.seen, [(i.pk, i.user_pk) for i in body.items])
+        except Exception as e:  # noqa: BLE001
+            log.warning("Gesehen %s: %s", [i.pk for i in body.items], e)
             raise HTTPException(502, str(e)[:300] or "Ging nicht") from e
 
     @app.post("/api/v1/challenge")

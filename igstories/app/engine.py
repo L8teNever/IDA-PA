@@ -1,7 +1,7 @@
 """Instagram-Anbindung (instagrapi): Login mit gemerkter Sitzung, Story-Leiste in Abständen wie ein Mensch, Storys sichern.
 
 Grundsätze:
-- Nichts gilt als gesehen: story_seen/media_seen nur, wenn du eine Story likst (wie in der App) – sonst sieht die Person nicht, dass du sie angeschaut hast.
+- Nichts gilt als gesehen: story_seen/media_seen nur, wenn du eine Story likst (wie in der App) oder ausdrücklich „Als gesehen markieren“ drückst – sonst sieht die Person nicht, dass du sie angeschaut hast.
 - Ohne beobachtete Personen (und ohne eingeschaltete Instagram-Liste) geht keine einzige Anfrage an Instagram.
 - Instagram-Liste an: die Story-Leiste wird ganz gemerkt, und jede Runde lädt die Storys aller mit Neuem vor (wie die App beim
   Öffnen) – so kommen sie beim Antippen sofort vom Server.
@@ -580,6 +580,39 @@ class Engine:
             raise RuntimeError("Instagram hat das Like nicht angenommen")
         log.info("Story %s %s", pk, "geliked" if on else "Like zurückgenommen")
         return {"ok": True, "liked": on}
+
+    def seen(self, items: list[tuple[str, str]]) -> dict:
+        """Storys bei Instagram als gesehen markieren (wie Anschauen in der App): die Person sieht dich dann bei den Zuschauern,
+        der Ring in der Story-Leiste wird grau. Nur auf ausdrücklichen Wunsch (Knopf im Betrachter) – sonst gilt nie etwas als gesehen."""
+        if self.halted:
+            raise RuntimeError(self.error or "Instagram-Login abgelehnt")
+        if not self._lock.acquire(timeout=90):
+            raise RuntimeError("Instagram ist gerade beschäftigt, gleich nochmal versuchen")
+        try:
+            try:
+                if self.cl is None and not self._login():
+                    raise RuntimeError(self.error or "Instagram nicht angemeldet")
+                vpn.ensure()
+            except VpnError as e:
+                raise RuntimeError(f"VPN getrennt: {e}") from e
+            self.human_delay(0.4, 1.2)
+            ok = self.cl.media_seen([f"{pk}_{user_pk}" for pk, user_pk in items])
+        finally:
+            self._lock.release()
+        if ok is False:
+            raise RuntimeError("Instagram hat „gesehen“ nicht angenommen")
+        users = {u for _, u in items}
+        try:   # gemerkte Leiste: Ring grau, bis die nächste Runde die Leiste neu holt
+            d = json.loads(db.get_meta("tray", "") or "{}")
+        except ValueError:
+            d = {}
+        if any(str(t.get("pk")) in users for t in d.get("items") or []):
+            for t in d["items"]:
+                if str(t.get("pk")) in users:
+                    t["seen"] = True
+            db.set_meta("tray", json.dumps(d, ensure_ascii=False))
+        log.info("Als gesehen markiert: %s", ", ".join(pk for pk, _ in items))
+        return {"ok": True, "seen": [pk for pk, _ in items]}
 
     def _cleanup_media(self) -> None:
         keep = get_settings().ig_media_keep_days * 86400

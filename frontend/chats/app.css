@@ -2128,4 +2128,4 @@ body.light .vid.round { box-shadow: 0 0 0 3px rgba(0,0,0,.08); }
 .igtrow { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 20px; cursor: pointer; transition: background-color .15s; }
 .igtrow:hover { background: var(--surface-high); }
 .igtrow .igtchat { flex: none; color: var(--muted); }
-.sv-top [data-sv=save].on .ms { font-variation-settings: "FILL" 1; }
+.sv-top [data-sv=save].on .ms, .sv-top [data-sv=igseen].on .ms { font-variation-settings: "FILL" 1; }

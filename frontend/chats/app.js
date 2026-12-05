@@ -4115,6 +4115,19 @@ async function storySave(m) {
   } catch (e) { toast(`Speichern ging nicht: ${e.message}`); }
   finally { st.saveBusy = false; }
 }
+// Als gesehen markieren: Instagram erfährt es wie beim Anschauen in der App – die Person sieht dich bei den Zuschauern
+async function storyIgSeen(m) {
+  const st = m.story; if (!st || st.seenBusy || st.igSeen) return;
+  st.seenBusy = true;
+  try {
+    await api("/igstories/seen", { method: "POST", body: JSON.stringify({ pks: [st.pk] }) });
+    st.igSeen = true; buzz(15);
+    const t = (IG_TRAY.items || []).find((x) => x.username === st.user);
+    if (t && (t.pks || []).every((p) => p === st.pk)) t.seen_ig = true;
+    toast(`Bei Instagram als gesehen markiert${st.user ? ` – @${st.user} sieht dich jetzt bei den Zuschauern` : ""}`);
+  } catch (e) { toast(`Als gesehen markieren ging nicht: ${e.message}`); }
+  finally { st.seenBusy = false; }
+}
 // Gespeicherte Story im Chat (gedrückt halten → „Aus dem Chat entfernen“); Antippen der Meldung legt sie wieder hinein
 async function storyDrop(m) {
   const id = S.id, chat = cid(m), path = `/igstories/story/${encodeURIComponent(m.story.pk)}/save`;
@@ -4138,6 +4151,7 @@ async function storyView(id, given, start = null) {
   d.className = "sview";
   d.innerHTML = `<button class="sv-nav l" data-sv="prev" aria-label="Vorherige Story"><span class="ms">chevron_left</span></button><div class="sv-frame"><div class="sv-bars">${items.map(() => "<i><b></b></i>").join("")}</div>
     <div class="sv-top"><span class="sv-who"><b></b><small></small></span><span class="sv-cf" hidden>Enge Freunde</span>
+      <button class="icon-btn" data-sv="igseen" aria-label="Bei Instagram als gesehen markieren" title="Bei Instagram als gesehen markieren" hidden><span class="ms">visibility</span></button>
       <button class="icon-btn" data-sv="save" aria-label="In den Chat speichern" title="In den Chat speichern" hidden><span class="ms">bookmark_add</span></button>
       <button class="icon-btn" data-sv="tags" aria-label="Markierte Personen" title="Markierte Personen"><span class="ms">info</span></button>
       <button class="icon-btn" data-sv="stop"><span class="ms"></span></button>
@@ -4182,7 +4196,7 @@ async function storyView(id, given, start = null) {
     else media.innerHTML = `<img alt="" src="${got(f)}">`;
     t0 = performance.now(); done = 0; paused = stop = false; syncStop();
     d.querySelector(".sv-reply").hidden = st.state !== "live";
-    syncSave();
+    syncSave(); syncSeen();
     const lk = d.querySelector(".sv-like"); lk.hidden = !!st.wa; lk.dataset.pk = st.pk; lk.classList.toggle("on", !!st.liked); lk.setAttribute("aria-pressed", !!st.liked);
     setBars(0); raf = requestAnimationFrame(tickFn);
   };
@@ -4191,6 +4205,12 @@ async function storyView(id, given, start = null) {
     b.hidden = !st.tray; b.classList.toggle("on", !!st.saved);
     b.querySelector(".ms").textContent = st.saved ? "bookmark_added" : "bookmark_add";
     b.setAttribute("aria-label", st.saved ? "Gespeichert – antippen nimmt sie wieder aus dem Chat" : "In den Chat speichern"); b.title = b.getAttribute("aria-label");
+  };
+  const syncSeen = () => {   // nur Instagram-Storys, die noch online sind
+    const st = items[i].story, b = d.querySelector("[data-sv=igseen]");
+    b.hidden = !!st.wa || st.state !== "live"; b.classList.toggle("on", !!st.igSeen);
+    b.querySelector(".ms").textContent = st.igSeen ? "check_circle" : "visibility";
+    b.setAttribute("aria-label", st.igSeen ? "Bei Instagram als gesehen markiert" : "Bei Instagram als gesehen markieren"); b.title = b.getAttribute("aria-label");
   };
   const syncMute = () => { d.querySelector("[data-sv=mute] .ms").textContent = muted ? "volume_off" : "volume_up"; };
   const pause = (on) => {
@@ -4242,6 +4262,7 @@ async function storyView(id, given, start = null) {
     else if (a === "stop") stopSet(!stop);
     else if (a === "mute") { muted = !muted; if (vid) vid.muted = muted; syncMute(); }
     else if (a === "like") storyLike(items[i], id);
+    else if (a === "igseen") { const m = items[i]; storyIgSeen(m).then(() => { if (items[i] === m) syncSeen(); }); }
     else if (a === "save") { const m = items[i]; storySave(m).then(() => { if (items[i] === m) syncSave(); }); }
   });
   inp.addEventListener("focus", () => pause(true));

@@ -403,6 +403,7 @@ fn handler(module: &str, name: &str) -> Option<Handler> {
         ("igstories", "del_vpn") => h!(crate::igstories::del_vpn),
         ("igstories", "tray") => h!(crate::igstories::tray),
         ("igstories", "mark_viewed") => h!(crate::igstories::mark_viewed),
+        ("igstories", "mark_seen") => h!(crate::igstories::mark_seen),
         ("igstories", "avatar") => h!(crate::igstories::avatar),
         ("igstories", "user_stories") => h!(crate::igstories::user_stories),
         ("igstories", "story_like") => h!(crate::igstories::story_like),

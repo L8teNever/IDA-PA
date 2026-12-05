@@ -46,6 +46,7 @@ class FakeBeeper:
         self.chat_msgs: dict[str, dict] = {}
         self.chat_meta: dict[str, dict] = {}  # weitere Chats: id -> Antwort von /v1/chats/{id}
         self.chat_list: list[dict] | None = None  # gesetzt: Antwort von /v1/chats (eine Seite) statt der fünf Standard-Chats
+        self.chat_search: list[dict] | None = None  # gesetzt: /v1/chats/search findet daraus die Chats, deren Titel query enthält
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -67,6 +68,11 @@ class FakeBeeper:
                     else:
                         page = e if not cur else {"items": [], "hasMore": False}
                     out, ct = json.dumps(page).encode(), "application/json"
+                elif u.path == "/v1/chats/search" and outer.chat_search is not None:
+                    q = (parse_qs(u.query).get("query") or [""])[0].lower()
+                    outer.calls.append(("chat_search", q))
+                    out = json.dumps({"items": [c for c in outer.chat_search if q and q in c.get("title", "").lower()], "hasMore": False}).encode()
+                    ct = "application/json"
                 elif u.path.removeprefix("/v1/chats/") in outer.chat_meta:
                     out, ct = json.dumps(outer.chat_meta[u.path.removeprefix("/v1/chats/")]).encode(), "application/json"
                 elif u.path == "/v1/chats/1/messages":

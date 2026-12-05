@@ -22,9 +22,11 @@ im Chat**, nur was du im Betrachter **speicherst**. Einen Story-Modus pro Person
     Hinweis stehen. Nochmal antippen nimmt sie wieder heraus, im Chat geht das auch:
     Story gedrückt halten → „Aus dem Chat entfernen“. Speichern geht nur, wenn es in Beeper einen Instagram-Einzelchat mit der
     Person gibt. Auf eine gespeicherte Story kannst du im Chat antworten und sie liken, solange sie online ist.
+  - **Als gesehen markieren** (Auge oben): sagt Instagram ausdrücklich, dass du die Story angeschaut hast (`media_seen`) – die
+    Person sieht dich dann bei den Zuschauern, der Ring in der App wird grau. Nur auf Knopfdruck, nur solange sie online ist.
   - **Markierte Personen** (i oben rechts): alle, die auf der Story markiert sind, auch im Bild unsichtbare. Kommt ohne eigene Anfrage
     mit der Story mit (`parse.tags`); Antippen öffnet das Instagram-Profil. Vor dieser Funktion geholte Storys kennen das noch nicht.
-- Die Person sieht nicht, dass du die Story angeschaut hast: `story_seen`/`media_seen` nur beim Liken.
+- Die Person sieht nicht, dass du die Story angeschaut hast: `story_seen`/`media_seen` nur beim Liken und bei „Als gesehen markieren“.
 - Keine Benachrichtigung und nichts ungelesen für neue Storys.
 
 ## Aufbau
@@ -38,12 +40,16 @@ im Chat**, nur was du im Betrachter **speicherst**. Einen Story-Modus pro Person
   - `GET /api/v1/media/{pk}/image|video`
   - `POST /api/v1/reply`: Antwort auf eine Story (`pk`, `user_pk`, `text`, `kind`)
   - `POST /api/v1/like`: Story liken oder Like zurücknehmen (`pk`, `user_pk`, `on`)
+  - `POST /api/v1/seen`: Storys bei Instagram als gesehen markieren (`items`: je `pk`, `user_pk`; höchstens 50)
   - `GET /api/v1/status`, `POST /api/v1/poll`, `POST /api/v1/challenge`
-- **`chats/app/igstories.py`** in IDA Chats:
+- **`chats/server/src/igstories.rs`** in IDA Chats (Rust):
   - Sagt dem Dienst „Story-Leiste merken, niemanden einzeln beobachten“ (`PUT /api/v1/watch` mit `users: [], tray: true`).
   - Holt alle 60 s Neues und sichert die Dateien als `igstory:<pk>.jpg|.mp4` in chats.db.
   - `GET /api/v1/igstories/tray` (Liste, Ring), `GET /igstories/user/{user_pk}?latest=` (Antippen; ist `latest` schon vorgeladen, ohne Anfrage an den Dienst),
-    `POST /igstories/story/{pk}/like|reply|save`. Instagram-Benutzername → Chat aus der Beeper-Chatliste (`chat_index`).
+    `POST /igstories/story/{pk}/like|reply|save`, `POST /igstories/seen` (`pks`, höchstens 50; geht an Instagram und gilt auch hier als angesehen).
+    Instagram-Benutzername → Chat (`find_chat`): Beeper-Chatliste (`chat_index`), sonst beobachteter Chat (`ig_watch`), sonst Beepers
+    Chat-Suche nach Anzeigename und Benutzername (`search_chat`, nur Instagram-Einzelchats mit genau dieser Person, 5 Minuten gemerkt).
+    Die Suche geht nur über den Chat-Titel: archivierte Chats und solche mit verziertem Namen (z. B. 𝐒𝐨𝐟𝐢𝐚) findet Beeper teils nicht.
   - Mischt nur gespeicherte Storys in den Verlauf (`inject`, nur auf der passenden Seite).
   - Meldet neue Storys über SSE als `igtray` (`announce`), ohne Push.
   - Storys landen nicht in Statistik oder Sicherung, weil sie erst nach `shape_messages` dazukommen.

@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::response::Response;
+use futures_util::StreamExt;
 use regex::Regex;
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
@@ -32,6 +33,10 @@ pub struct IgStories {
     sync_lock: tokio::sync::Mutex<()>,
     /// (wann gebaut, Instagram-Benutzername → Einzelchat)
     index: Mutex<Option<(f64, HashMap<String, String>)>>,
+    /// Ausweichweg, wenn die Chatliste die Person nicht liefert: Benutzername → (wann gesucht, Chat oder leer), 5 Minuten gemerkt
+    found: Mutex<HashMap<String, (f64, String)>>,
+    /// Anzeigename aus der Story-Leiste (für die Suche nach dem Chat): Benutzername → Name
+    names: Mutex<HashMap<String, String>>,
     http: reqwest::Client,
 }
 
@@ -41,6 +46,8 @@ impl Default for IgStories {
             watch_sent: Mutex::new(None),
             sync_lock: tokio::sync::Mutex::new(()),
             index: Mutex::new(None),
+            found: Mutex::new(HashMap::new()),
+            names: Mutex::new(HashMap::new()),
             http: reqwest::Client::builder().timeout(Duration::from_secs(30)).build().unwrap_or_default(),
         }
     }
@@ -593,14 +600,79 @@ async fn chat_index(st: &Shared, fresh: bool) -> ApiResult<HashMap<String, Strin
     Ok(idx)
 }
 
-async fn chat_for(st: &Shared, username: &str) -> String {
-    match chat_index(st, false).await {
-        Ok(i) => i.get(username).cloned().unwrap_or_default(),
-        Err(e) => {
-            tracing::info!(target: "ida.chats.igstories", "Instagram-Chats: {}", py_str(&e.detail));
-            String::new()
+/// Instagram-Einzelchat, in dem jemand anderes als du genau diesen Benutzernamen hat → Chat-ID.
+fn ig_chat_with(c: &Value, username: &str) -> Option<String> {
+    let net = [c.get("accountID"), c.get("network")].into_iter().flatten().find(|v| truthy(v)).map(py_str).unwrap_or_default();
+    if c.get("type").and_then(Value::as_str) != Some("single") || !net.to_lowercase().contains("instagram") {
+        return None;
+    }
+    let hit = c.pointer("/participants/items").and_then(Value::as_array).into_iter().flatten().any(|p| {
+        !p.get("isSelf").is_some_and(truthy) && p.get("username").is_some_and(|v| truthy(v) && py_str(v).to_lowercase().trim_start_matches('@') == username)
+    });
+    if !hit {
+        return None;
+    }
+    [c.get("localChatID"), c.get("id")].into_iter().flatten().find(|v| truthy(v)).map(py_str)
+}
+
+/// Ausweichweg für Personen, die Beepers Chatliste beim Blättern nicht mitliefert: Beepers Chat-Suche nach Anzeigename und
+/// Benutzername (die Suche geht nur über den Titel). Treffer zählen nur, wenn es ein Instagram-Einzelchat mit genau dieser Person ist.
+async fn search_chat(st: &Shared, username: &str) -> String {
+    if let Some((t, chat)) = lk(&st.igstories.found).get(username) {
+        if st.clock.now() - t < 300.0 {
+            return chat.clone();
         }
     }
+    let name = lk(&st.igstories.names).get(username).cloned().unwrap_or_default();
+    let mut queries: Vec<String> = vec![];
+    for q in [name.trim().to_string(), username.to_string()] {
+        if !q.is_empty() && !queries.contains(&q) {
+            queries.push(q);
+        }
+    }
+    let mut chat = String::new();
+    for q in queries {
+        let params: Vec<(&str, Param)> = vec![("query", q.into()), ("limit", Param::N(20))];
+        let Ok(r) = st.api.rest.get("/v1/chats/search", &params).await else { break };
+        if r.status != 200 {
+            break;
+        }
+        let d = r.json_or_empty();
+        if let Some(id) = d.get("items").and_then(Value::as_array).into_iter().flatten().find_map(|c| ig_chat_with(c, username)) {
+            chat = id;
+            break;
+        }
+    }
+    lk(&st.igstories.found).insert(username.to_string(), (st.clock.now(), chat.clone()));
+    chat
+}
+
+/// Chat mit der Person: zuerst die ganze Chatliste (`fresh`: höchstens 30 s alt), dann ein beobachteter Chat (ig_watch), zuletzt
+/// Beepers Suche. Leer = es gibt (für Beeper auffindbar) keinen Instagram-Chat mit der Person.
+async fn find_chat(st: &Shared, username: &str, fresh: bool) -> String {
+    let idx = match chat_index(st, fresh).await {
+        Ok(i) => i,
+        Err(e) => {
+            tracing::info!(target: "ida.chats.igstories", "Instagram-Chats: {}", py_str(&e.detail));
+            HashMap::new()
+        }
+    };
+    if let Some(c) = idx.get(username) {
+        return c.clone();
+    }
+    let watched: Option<String> =
+        st.store.db.lock().query_row("SELECT chat FROM ig_watch WHERE username=? LIMIT 1", [username], |r| r.get(0)).optional().ok().flatten();
+    if let Some(c) = watched.filter(|c| !c.is_empty()) {
+        return c;
+    }
+    if fresh {
+        lk(&st.igstories.found).remove(username);
+    }
+    search_chat(st, username).await
+}
+
+async fn chat_for(st: &Shared, username: &str) -> String {
+    find_chat(st, username, false).await
 }
 
 /// GET /igstories/tray: wer gerade Storys hat – neue (noch nicht angesehen) zuerst, dann die neuesten. pks = schon geholte,
@@ -632,12 +704,15 @@ pub async fn tray(st: Shared, _r: Req) -> ApiResult<Response> {
             "av": if t.get("has_pic").is_some_and(truthy) { format!("/api/v1/igstories/avatar/{pk}") } else { String::new() },
             "pks": rs.iter().map(|r| r.0.clone()).collect::<Vec<_>>(),
             "viewed": rs.iter().filter(|r| viewed.contains(&r.0)).map(|r| r.0.clone()).collect::<Vec<_>>(), "known": known});
+        if let Some(n) = t.get("full_name").filter(|v| truthy(v)).map(py_str) {
+            lk(&st.igstories.names).insert(u.clone(), n);
+        }
         if !items.contains_key(&u) {
             order.push(u.clone());
         }
         items.insert(u, it);
     }
-    let idx = if items.is_empty() {
+    let mut idx = if items.is_empty() {
         HashMap::new()
     } else {
         chat_index(&st, false).await.unwrap_or_else(|e| {
@@ -645,6 +720,21 @@ pub async fn tray(st: Shared, _r: Req) -> ApiResult<Response> {
             HashMap::new()
         })
     };
+    // Wen die Chatliste nicht liefert (z. B. ältere oder archivierte Chats): beobachtete Chats und Beepers Suche, je 4 gleichzeitig
+    let missing: Vec<String> = order.iter().filter(|u| !idx.contains_key(*u)).cloned().collect();
+    let st2 = st.clone();
+    let more: Vec<(String, String)> = futures_util::stream::iter(missing)
+        .map(|u| {
+            let st = st2.clone();
+            async move {
+                let c = find_chat(&st, &u, false).await;
+                (u, c)
+            }
+        })
+        .buffer_unordered(4)
+        .collect()
+        .await;
+    idx.extend(more.into_iter().filter(|(_, c)| !c.is_empty()));
     let mut out: Vec<Value> = order
         .into_iter()
         .filter_map(|u| {
@@ -676,6 +766,30 @@ pub async fn mark_viewed(st: Shared, r: Req) -> ApiResult<Response> {
         // Storys laufen nach 24 Std. ab
     }
     Ok(json_resp(&json!({"ok": true})))
+}
+
+/// POST /igstories/seen: Storys bei Instagram als gesehen markieren (Knopf „Als gesehen markieren“ im Betrachter). Anders als
+/// /viewed erfährt Instagram davon: die Person sieht dich bei den Zuschauern. Auch in IDA Chats gelten sie dann als angesehen.
+pub async fn mark_seen(st: Shared, r: Req) -> ApiResult<Response> {
+    let b = body_obj(&r)?;
+    let pks: BTreeSet<String> = str_list(&b, "pks", 50)?.into_iter().collect();
+    if pks.is_empty() {
+        return Err(ApiError::new(400, "Keine Story angegeben"));
+    }
+    let mut items: Vec<Value> = vec![];
+    for pk in &pks {
+        let s = live_story(&st, None, pk, "als gesehen markieren geht nicht mehr")?;
+        items.push(json!({"pk": pk, "user_pk": py_str(&s["user_pk"])}));
+    }
+    service_post(&st, "/api/v1/seen", &json!({"items": items}), "Als gesehen markieren").await?;
+    let now = st.clock.now();
+    {
+        let c = st.store.db.lock();
+        for p in &pks {
+            c.execute("INSERT OR IGNORE INTO ig_viewed (pk, ts) VALUES (?, ?)", params![p, now])?;
+        }
+    }
+    Ok(json_resp(&json!({"ok": true, "seen": pks.into_iter().collect::<Vec<_>>()})))
 }
 
 /// GET /igstories/avatar/{pk}
@@ -808,7 +922,7 @@ pub async fn story_save(st: Shared, r: Req) -> ApiResult<Response> {
     }
     let mut chat = if body_chat.is_empty() { chat_for(&st, &user).await } else { body_chat };
     if chat.is_empty() {
-        chat = chat_index(&st, true).await.ok().and_then(|i| i.get(&user).cloned()).unwrap_or_default();
+        chat = find_chat(&st, &user, true).await;
     }
     if chat.is_empty() {
         return Err(ApiError::new(409, format!("Kein Instagram-Chat mit @{user} – Speichern geht erst, wenn es einen Chat mit der Person gibt")));
