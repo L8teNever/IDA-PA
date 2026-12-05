@@ -1,5 +1,5 @@
 # Tests (IDA: SQLite + PostgreSQL, Kalender/Wiki: SQLite, Code), dann Images bauen und nach GHCR pushen
-# (ghcr.io/<owner>/<repo>:latest, ida-kalender:latest, ida-wiki:latest, ida-code:latest, ida-dashboard:latest, ida-tasks:latest, ida-html:latest, ida-docs:latest, ida-launcher:latest, ida-google-stack:latest, ida-mail:latest, ida-chats:latest, ida-korrektur:latest, ida-whisper:latest, ida-igstories:latest, ida-piper:latest, ida-health:latest, ida-info:latest, ida-whatsapp:latest).
+# (ghcr.io/<owner>/<repo>:latest, ida-kalender:latest, ida-wiki:latest, ida-code:latest, ida-dashboard:latest, ida-tasks:latest, ida-html:latest, ida-docs:latest, ida-launcher:latest, ida-google-stack:latest, ida-mail:latest, ida-chats:latest, ida-chats-rs:latest, ida-korrektur:latest, ida-whisper:latest, ida-igstories:latest, ida-piper:latest, ida-health:latest, ida-info:latest, ida-whatsapp:latest).
 name: Test & Docker-Image
 
 on:
@@ -321,6 +321,7 @@ jobs:
           - { name: google, dockerfile: google/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-google-stack" }
           - { name: mail, dockerfile: mail/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-mail" }
           - { name: chats, dockerfile: chats/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-chats" }
+          - { name: chats-rs, dockerfile: chats/Dockerfile.rs, image: "ghcr.io/${{ github.repository_owner }}/ida-chats-rs" }   # IDA Chats in Rust (chats/server), Umstellung über CHATS_IMAGE
           - { name: korrektur, dockerfile: korrektur/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-korrektur" }
           - { name: whisper, dockerfile: whisper/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-whisper" }
           - { name: igstories, dockerfile: igstories/Dockerfile, image: "ghcr.io/${{ github.repository_owner }}/ida-igstories" }
