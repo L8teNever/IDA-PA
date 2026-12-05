@@ -264,6 +264,17 @@ def requests_list(stid):
                    ("GET", "/chats/"), ("GET", "/nichts"), ("POST", "/nichts"), ("HEAD", "/health"), ("HEAD", "/chats"), ("PATCH", "/merges/dead"), ("OPTIONS", "/chats"),
                    ("PUT", "/avatar/ida"), ("PUT", "/avatar/a%20b")):
         R.append((mth, A + p, {}))
+    # Phase 3 bis 5: jede übrige GET-Route einmal (so, wie die Dienste hier eingerichtet sind – meist „aus“)
+    g("/chats/ida/messages"); g("/chats/ida/about"); g("/ida/file", params={"id": "x"}); g("/ida/file")
+    g("/untis"); g("/untis/schools", params={"q": "Winnenden"}); g("/untis/chats"); g("/untis/teachers"); g("/chats/untis:abc/messages"); g("/chats/untis:abc/about")
+    g("/avatar/untis:abc"); g("/untis/file", params={"id": "1"})
+    g("/kept"); g("/kept/1/job"); g("/chats/kept:1/messages"); g("/chats/kept:1/about"); g("/chats/kept:1/pins"); g("/avatar/kept:1")
+    g("/igstories/status"); g("/igstories/tray"); g("/igstories/avatar/22"); g("/igstories/user/22", params={"username": "mel"}); g("/igstories/user/22")
+    g("/chats/1/whatsapp"); g("/chats/1/whatsapp/online", params={"from": "1", "to": "2"}); g("/whatsapp/chats"); g("/whatsapp/media/3EB0AA.jpg"); g("/whatsapp/status"); g("/whatsapp/qr.svg")
+    g("/birthdays"); g("/chats/1/dm"); g("/chats/2/dm")
+    g("/stats/enabled"); g("/stats/overview"); g("/chats/1/stats"); g("/scheduled")
+    g("/transcript", params={"src": "mxc://x/voice?encryptedFileInfoJSON=abc"}); g("/transcript"); g("/stt/cloud"); g("/stt/local")
+    g("/codes"); g("/push"); g("/prefs"); g("/fcm"); g("/fcm/client"); g("/mutes"); g("/autoread"); g("/export/x"); g("/export/x/file")
     return R
 
 
@@ -277,6 +288,8 @@ def norm(v, key=""):
         return [norm(x, key) for x in v]
     if key in ("saved",) and isinstance(v, (int, float)):
         return "<zeit>"
+    if key == "key" and isinstance(v, str) and re.fullmatch(r"B[A-Za-z0-9_-]{86}", v):
+        return "<vapid>"   # Push-Schlüssel: beim ersten Aufruf zufällig erzeugt (jede Seite hat ihre eigene Datenbank-Kopie)
     if key == "created" and isinstance(v, str):
         return "<id>"
     if key == "id" and isinstance(v, str) and re.fullmatch(r"[0-9a-f]{12}", v):

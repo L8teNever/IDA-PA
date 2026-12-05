@@ -104,29 +104,29 @@ Alles liegt in `chats/server/` (Crate `ida-chats`, Binary `ida-chats`, Bibliothe
 | GET | `/api/v1/chats/kept:{key}/…` | keep.py:716 (`pins`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
 | GET | `/api/v1/avatar/kept:{key}` | keep.py:721 (`avatar`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
 | POST | `/api/v1/chats/{chat_id}/hide` | keep.py:734 (`hide`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
-| POST | `/api/v1/chats/{chat_id}/igstories/{pk}/like` | igstories.py:345 (`put_like`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| POST | `/api/v1/igstories/challenge` | igstories.py:361 (`challenge`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| GET | `/api/v1/igstories/status` | igstories.py:373 (`status`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| POST | `/api/v1/igstories/login` | igstories.py:407 (`login`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| PUT | `/api/v1/igstories/vpn` | igstories.py:413 (`put_vpn`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| DELETE | `/api/v1/igstories/vpn` | igstories.py:419 (`del_vpn`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| GET | `/api/v1/igstories/tray` | igstories.py:471 (`tray`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| POST | `/api/v1/igstories/viewed` | igstories.py:510 (`mark_viewed`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| GET | `/api/v1/igstories/avatar/{pk}` | igstories.py:525 (`avatar`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| GET | `/api/v1/igstories/user/{user_pk}` | igstories.py:540 (`user_stories`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| POST | `/api/v1/igstories/story/{pk}/like` | igstories.py:593 (`story_like`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| POST | `/api/v1/igstories/story/{pk}/reply` | igstories.py:599 (`story_reply`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| POST | `/api/v1/igstories/story/{pk}/save` | igstories.py:606 (`story_save`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| GET | `/api/v1/chats/{chat_id}/whatsapp` | whatsapp.py:441 (`chat_info`) | whatsapp.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| GET | `/api/v1/chats/{chat_id}/whatsapp/online` | whatsapp.py:522 (`online_history`) | whatsapp.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| GET | `/api/v1/whatsapp/chats` | whatsapp.py:549 (`status_chats`) | whatsapp.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| POST | `/api/v1/whatsapp/seen` | whatsapp.py:571 (`mark_seen`) | whatsapp.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| GET | `/api/v1/whatsapp/media/{name}` | whatsapp.py:585 (`media`) | whatsapp.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| GET | `/api/v1/whatsapp/status` | whatsapp.py:596 (`status`) | whatsapp.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| GET | `/api/v1/whatsapp/qr.svg` | whatsapp.py:613 (`qr`) | whatsapp.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| POST | `/api/v1/whatsapp/login` | whatsapp.py:625 (`login`) | whatsapp.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| POST | `/api/v1/whatsapp/logout` | whatsapp.py:637 (`logout`) | whatsapp.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
-| GET | `/api/v1/birthdays` | birthdays.py:171 (`birthdays`) | birthdays.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| POST | `/api/v1/chats/{chat_id}/igstories/{pk}/like` | igstories.py:345 (`put_like`) | igstories.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| POST | `/api/v1/igstories/challenge` | igstories.py:361 (`challenge`) | igstories.rs | getestet | nur Prüfung der Eingabe (422) über HTTP; Weitergabe an den Dienst wie `_forward`, nicht eigens getestet |
+| GET | `/api/v1/igstories/status` | igstories.py:373 (`status`) | igstories.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| POST | `/api/v1/igstories/login` | igstories.py:407 (`login`) | igstories.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| PUT | `/api/v1/igstories/vpn` | igstories.py:413 (`put_vpn`) | igstories.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| DELETE | `/api/v1/igstories/vpn` | igstories.py:419 (`del_vpn`) | igstories.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| GET | `/api/v1/igstories/tray` | igstories.py:471 (`tray`) | igstories.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| POST | `/api/v1/igstories/viewed` | igstories.py:510 (`mark_viewed`) | igstories.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| GET | `/api/v1/igstories/avatar/{pk}` | igstories.py:525 (`avatar`) | igstories.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| GET | `/api/v1/igstories/user/{user_pk}` | igstories.py:540 (`user_stories`) | igstories.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| POST | `/api/v1/igstories/story/{pk}/like` | igstories.py:593 (`story_like`) | igstories.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| POST | `/api/v1/igstories/story/{pk}/reply` | igstories.py:599 (`story_reply`) | igstories.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| POST | `/api/v1/igstories/story/{pk}/save` | igstories.py:606 (`story_save`) | igstories.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| GET | `/api/v1/chats/{chat_id}/whatsapp` | whatsapp.py:441 (`chat_info`) | whatsapp.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| GET | `/api/v1/chats/{chat_id}/whatsapp/online` | whatsapp.py:522 (`online_history`) | whatsapp.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| GET | `/api/v1/whatsapp/chats` | whatsapp.py:549 (`status_chats`) | whatsapp.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| POST | `/api/v1/whatsapp/seen` | whatsapp.py:571 (`mark_seen`) | whatsapp.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| GET | `/api/v1/whatsapp/media/{name}` | whatsapp.py:585 (`media`) | whatsapp.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| GET | `/api/v1/whatsapp/status` | whatsapp.py:596 (`status`) | whatsapp.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| GET | `/api/v1/whatsapp/qr.svg` | whatsapp.py:613 (`qr`) | whatsapp.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| POST | `/api/v1/whatsapp/login` | whatsapp.py:625 (`login`) | whatsapp.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| POST | `/api/v1/whatsapp/logout` | whatsapp.py:637 (`logout`) | whatsapp.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
+| GET | `/api/v1/birthdays` | birthdays.py:171 (`birthdays`) | birthdays.rs | getestet | Python-Tests über HTTP auf beiden Servern, Vergleichslauf 6.2 |
 | GET | `/api/v1/communities` | communities.py:107 (`list_communities`) | communities.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
 | GET | `/api/v1/health` | api.py:388 (`health`) | app.rs | getestet | `{"ok":true}`; HEAD und andere Methoden 405 wie FastAPI. Tests: `tests/http.rs` (`health_wie_python`), Vergleich `parity/probe_frontend.py` |
 | POST | `/api/v1/chats/alive` | api.py:464 (`chats_alive`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
@@ -243,7 +243,7 @@ Alles liegt in `chats/server/` (Crate `ida-chats`, Binary `ida-chats`, Bibliothe
 | `mailcodes.loop` | immer | `mailcodes::run` | gebaut |
 | `stats.startup_loop` | `archive_poll_s > 0` | `stats::startup` | gebaut |
 | `igstories.loop` | `igstories_url` gesetzt | `igstories::run` | gebaut (sofort ein Abgleich, dann alle 60 s) |
-| `whatsapp.loop`, `whatsapp.typing_loop` | `whatsapp_url` gesetzt | `whatsapp::run`, `whatsapp::typing_run` | gebaut |
+| `whatsapp.loop`, `whatsapp.typing_loop` | `whatsapp_url` gesetzt | `whatsapp::run`, `whatsapp::typing_run` | getestet (Live-Ereignisse in `test_whatsapp.py::test_http_*` kommen vom Takt) |
 | `compact.loop` | immer | `compact::run` | **fertig** (startet in `main.rs`, wird beim Beenden abgebrochen) |
 
 ## `python_only`-Tests
@@ -286,9 +286,36 @@ Nur belegt: `CHATS_RS_BIN=… pytest tests/test_chats.py::test_oberflaeche` (Obe
 - Die Python-Vergleichswerkzeuge: `chats/server/tests/parity/ops.py` (Store-Vergleich; neue Store-Funktionen dort eintragen) und `chats/server/parity/probe_frontend.py` (Oberfläche gegen zwei laufende Server).
 - Toolchain: `rustfmt.toml` im Server-Ordner (`max_width = 160`); `cargo clippy --all-targets -- -D warnings` ist sauber.
 
-## Messwerte (Abschnitt 6.4)
+## Messwerte (Abschnitt 6.4), Stand 05.12.2026
 
-Noch keine (Phase 2 hat noch keine Routen, die sich vergleichen ließen).
+`server/parity/perf.py` (Release-Binary, dieselben Ersatz-Server und Start-Datenbank wie `compare.py`; 200 Anfragen nacheinander, dazu 400 mit 8 gleichzeitig):
+
+| Server | RAM Leerlauf | RAM danach | /chats Median / p95 | /chats/1/messages Median / p95 | messages, 8 gleichzeitig |
+|---|---|---|---|---|---|
+| Python | 69 MB | 70 MB | 6.6 / 10.6 ms | 9.2 / 11.4 ms | 159 Anfragen/s |
+| Rust | 13 MB | 24 MB | 2.0 / 3.0 ms | 3.5 / 5.1 ms | 361 Anfragen/s |
+
+Der Ersatz-Beeper (Python-Thread-Server) bremst beide; der echte Abstand dürfte größer sein.
+
+## Vergleichslauf 6.2 und echte Datenbank 6.3, Stand 05.12.2026
+
+- **6.2** `server/parity/compare.py`: jetzt **203 Anfragen** (jede GET-Route mindestens einmal, dazu alle früheren), **0 abweichend**. Maskiert: der Push-Schlüssel (VAPID), den jede Seite beim ersten Aufruf zufällig erzeugt.
+- **6.3** `server/parity/realdb.py <chats.db>`: Stichprobe der echten `chats.db` vom Server (Schema vollständig, je Tabelle bis 80 der neuesten Zeilen; große Dateien und das Ida-Profilbild weggelassen; Original nur lesend geöffnet, Stichprobe danach im Container gelöscht). Python, Rust und Python nach Rust liefern bei 27 Anfragen dieselben Antworten. Rust ändert die Datei genauso wie Python (Beeper-Sammelchats übernommen, Statistik-Speicher); Unterschiede nur bei `computed_at` (Zeitpunkt der Berechnung) und der Schlüssel-Reihenfolge in `kv.chat_ro` (Inhalt gleich). `user_version` und Schema unverändert. Wichtig fürs Skript: 3 s nach dem Start warten, sonst Wettlauf mit dem ersten Abgleich im Hintergrund (beide Server).
+- Einstellungen: Python `Settings` und Rust `config.rs` haben genau dieselben Felder (geprüft).
+
+## Umstellung (Plan Abschnitt 9) – vorbereitet, nicht scharf
+
+- **`chats/Dockerfile.rs`**: Stage 1 `rust:1-slim-bookworm` (passt zur glibc des Laufzeit-Images) baut `chats/server` mit `chats/rust` und eingebettetem `chats/app/snapdb.ps1`; Stage 2 `debian:bookworm-slim` mit `tini`, `ffmpeg`, `ca-certificates`, Oberfläche wie im Python-Image, Nutzer `ida` (1000), `/data`, Port 8000, Healthcheck `ida-chats --health 8000`. Docker gibt es in der Entwicklungsumgebung nicht: geprüft wurde, dass genau die kopierten Dateien mit `cargo build --locked` bauen und das Programm mit `FRONTEND_DIR` Oberfläche, API und Healthcheck liefert.
+- **Vorschlag für den Workflow** (noch nicht eingetragen): in `.github/workflows/docker-publish.yml` in der Matrix des Jobs `image` eine Zeile neben `chats`:
+  ```yaml
+          - { name: chats-rs, dockerfile: chats/Dockerfile.rs, image: "ghcr.io/${{ github.repository_owner }}/ida-chats-rs" }
+  ```
+  und den Job `chats-rs-test` aus dem Abschnitt unten (in `needs` von `image` aufnehmen).
+- **Umschalten auf dem Server:** Die Server-Compose (`/opt/stacks/ida-pa/docker-compose.yml`, geprüft 05.12.2026) nimmt für `chats` das Image aus `CHATS_IMAGE` und hat weder `command` noch `healthcheck` noch `user` – das Rust-Image bringt beides selbst mit. Also nur in der Server-`.env` `CHATS_IMAGE=ghcr.io/l8tenever/ida-chats-rs:latest` setzen und `up` (gleiches Volume `chats-data`, gleiche Variablen; Rust kennt genau dieselben Einstellungen wie Python).
+- **Vorher sichern:** `chats.db` (~3,9 GB) nicht mit `cp` im laufenden Betrieb kopieren (Journal-Modus `delete`), sondern im laufenden Container mit Pythons `sqlite3`-`backup()` in eine zweite Datei im Volume, oder `chats` kurz stoppen und dann kopieren. Vorher mit `df` prüfen, ob im Volume Platz für eine zweite Kopie ist.
+- **Rückweg:** `CHATS_IMAGE` aus der `.env` nehmen (Standard ist `ida-chats:latest`), `up`. Die Datenbank bleibt gleich (6.3), Python liest sie nach Rust ohne Unterschied.
+- **Proxy-Header:** Python startet mit `--proxy-headers`, Rust hat dafür nichts. Der Python-Code wertet weder Client-Adresse noch `X-Forwarded-*` aus (geprüft per grep: kein `request.client`, `url_for`, `forwarded`), es fehlt also nichts.
+- `.dockerignore` im Repo-Root schließt nichts aus, was `Dockerfile.rs` braucht (nur `*.db`, Tests, `.git` …).
 
 ## Vorschlag für die CI (nur als Text, nicht in `.github/workflows/`)
 
@@ -298,14 +325,16 @@ Noch keine (Phase 2 hat noch keine Routen, die sich vergleichen ließen).
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with: { components: "clippy, rustfmt" }
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: "chats/server" }
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r chats/requirements.txt -r chats/requirements-dev.txt
-      - run: cd chats/server && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+      - run: cd chats/server && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked
         env: { CHATS_PYTHON: python }
-      - run: cd chats/server && cargo build --release
-      # erst, wenn Phase 2 bis 5 fertig und die Tests markiert sind (Abschnitt 6.1 des Plans):
-      # - run: cd chats && CHATS_RS_BIN=$PWD/server/target/release/ida-chats pytest -m "not python_only"
+      - run: cd chats/server && cargo build --locked --release
+      - run: cd chats && CHATS_RS_BIN=$PWD/server/target/release/ida-chats pytest -m "not python_only"
 ```
 
 
