@@ -301,13 +301,13 @@ pub async fn build_list(st: &Shared, q: &str, unread: bool, inbox: &str, cursor:
     }
     for c in &mut items {
         let group = gs(c, "type") == "group";
-        c["last"] = preview(prev.get(&id_of(c)), group);
+        c["last"] = preview(prev.get(&id_of(c)), group)?;
     }
-    let mut items = skip_deleted(st, items, &prev).await;
-    items = split_merged(st, items, true, true, None).await;
+    let mut items = skip_deleted(st, items, &prev).await?;
+    items = split_merged(st, items, true, true, None).await?;
     fill_nets(st, &mut items).await;
     if st.store.pref_flag("snaps_quiet", false).unwrap_or(false) {
-        items = quiet_snaps(st, items).await;
+        items = quiet_snaps(st, items).await?;
     }
     fill_kinds(st, &mut items).await;
     apply_read_hold(st, &mut items);
@@ -365,10 +365,10 @@ async fn snap_state(st: &Shared, c: &Value) -> Option<Value> {
 }
 
 /// Snapchat-Chats auf ihre letzte echte Nachricht setzen (Zeit, Ungelesen, Vorschau) und die Liste danach neu sortieren.
-async fn quiet_snaps(st: &Shared, mut items: Vec<Value>) -> Vec<Value> {
+async fn quiet_snaps(st: &Shared, mut items: Vec<Value>) -> ApiResult<Vec<Value>> {
     let idx: Vec<usize> = (0..items.len()).filter(|i| gs(&items[*i], "network").contains("snapchat")).collect();
     if idx.is_empty() {
-        return items;
+        return Ok(items);
     }
     let states = join_all(idx.iter().map(|i| snap_state(st, &items[*i]))).await;
     for (i, state) in idx.into_iter().zip(states) {
@@ -380,11 +380,11 @@ async fn quiet_snaps(st: &Shared, mut items: Vec<Value>) -> Vec<Value> {
         c["snaps"] = s["snaps"].clone();
         if c.get("last").is_some() {
             let group = gs(c, "type") == "group";
-            c["last"] = preview(s.get("last").filter(|v| !v.is_null()), group);
+            c["last"] = preview(s.get("last").filter(|v| !v.is_null()), group)?;
         }
     }
     sort_by_at_desc(&mut items);
-    items
+    Ok(items)
 }
 
 // ---------------- Gelöschte letzte Nachricht ----------------
@@ -413,7 +413,7 @@ async fn before_gone(st: &Shared, chat_id: &str, pid: &str, single: bool) -> Opt
     out
 }
 
-pub async fn skip_deleted(st: &Shared, mut items: Vec<Value>, prev: &HashMap<String, Value>) -> Vec<Value> {
+pub async fn skip_deleted(st: &Shared, mut items: Vec<Value>, prev: &HashMap<String, Value>) -> ApiResult<Vec<Value>> {
     static NOISE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     let noise = NOISE.get_or_init(|| Regex::new(r"(?is)^.{1,120} (?:joined|was invited to|was removed from) the chat\.?$").expect("gültig"));
     let mut todo: Vec<(usize, String)> = vec![];
@@ -430,7 +430,7 @@ pub async fn skip_deleted(st: &Shared, mut items: Vec<Value>, prev: &HashMap<Str
         }
     }
     if todo.is_empty() {
-        return items;
+        return Ok(items);
     }
     let got = join_all(todo.iter().map(|(i, pid)| {
         let cid = id_of(&items[*i]);
@@ -445,11 +445,11 @@ pub async fn skip_deleted(st: &Shared, mut items: Vec<Value>, prev: &HashMap<Str
             let c = &mut items[i];
             c["at"] = if m.get("timestamp").is_some_and(truthy) { m["timestamp"].clone() } else { c.get("at").cloned().unwrap_or(Value::Null) };
             let group = gs(c, "type") == "group";
-            c["last"] = preview(Some(&m), group);
+            c["last"] = preview(Some(&m), group)?;
         }
     }
     sort_by_at_desc(&mut items);
-    items
+    Ok(items)
 }
 
 // ---------------- Beeper-Sammelchats ----------------
@@ -521,7 +521,7 @@ pub fn maybe_merged(c: &Value) -> bool {
 }
 
 /// Letzte Nachricht eines Unterchats (für die Vorschau) – Beeper liefert sie dort nicht mit.
-async fn sub_last(st: &Shared, sid: &str, at: &str) -> Option<Value> {
+pub(crate) async fn sub_last(st: &Shared, sid: &str, at: &str) -> Option<Value> {
     if let Some((a, v)) = st.api.c().last.get(sid) {
         if a == at {
             return v.clone();
@@ -657,16 +657,16 @@ pub fn adopt_beeper_merges(st: &Shared, found: &[(String, String, Vec<Value>)]) 
 
 /// Beeper-Sammelchats in der Liste durch die Chats dahinter ersetzen (doppelte raus, mit `sort` neu nach Aktivität sortiert).
 /// `with_last`: Vorschau („last“) der Unterchats mitliefern; `extra`: Felder, die jeder Unterchat zusätzlich bekommt (z. B. pinned).
-pub async fn split_merged(st: &Shared, items: Vec<Value>, with_last: bool, sort: bool, extra: Option<&Value>) -> Vec<Value> {
+pub async fn split_merged(st: &Shared, items: Vec<Value>, with_last: bool, sort: bool, extra: Option<&Value>) -> ApiResult<Vec<Value>> {
     let todo: Vec<&Value> = items.iter().filter(|c| maybe_merged(c)).collect();
     if todo.is_empty() {
-        return items;
+        return Ok(items);
     }
     let ids: Vec<String> = todo.iter().map(|c| id_of(c)).collect();
     let subs = join_all(todo.iter().map(|c| beeper_subs(st, c))).await;
     let got: HashMap<String, Option<Vec<Value>>> = ids.iter().cloned().zip(subs).collect();
     if !got.values().any(|v| v.as_ref().is_some_and(|v| !v.is_empty())) {
-        return items;
+        return Ok(items);
     }
     let found: Vec<(String, String, Vec<Value>)> = todo
         .iter()
@@ -689,7 +689,7 @@ pub async fn split_merged(st: &Shared, items: Vec<Value>, with_last: bool, sort:
             if x.get("beeper_merged").is_some() {
                 if with_last {
                     let group = gs(&x, "type") == "group";
-                    x["last"] = preview(last.as_ref(), group);
+                    x["last"] = preview(last.as_ref(), group)?;
                 }
                 if let (Some(e), Some(o)) = (extra.and_then(Value::as_object), x.as_object_mut()) {
                     o.extend(e.clone());
@@ -701,7 +701,7 @@ pub async fn split_merged(st: &Shared, items: Vec<Value>, with_last: bool, sort:
     if sort {
         sort_by_at_desc(&mut out);
     }
-    out
+    Ok(out)
 }
 
 // ---------------- Vorschau ohne Text ----------------
@@ -815,11 +815,11 @@ fn local_pins(st: &Shared) -> Vec<String> {
 }
 
 /// Angepinnte Chats aus der REST-Liste von Beeper + lokale Pins (Ida, WebUntis).
-pub async fn pinned(st: &Shared) -> Vec<Value> {
+pub async fn pinned(st: &Shared) -> ApiResult<Vec<Value>> {
     let cached = st.api.c().pins.as_ref().filter(|(t, _)| now(st) - t < PINS_TTL).map(|(_, v)| v.clone());
     if let Some(mut out) = cached {
         hooks::whatsapp_apply_list(&mut out);
-        return out;
+        return Ok(out);
     }
     // lokale Pins (Ida, WebUntis): `resolve_local_pin` ist Sache von ida/untis (Phase 3) – ohne die Module gibt es keine
     let loc: Vec<Value> = local_pins(st).iter().filter_map(|c| resolve_local_pin(c)).collect();
@@ -831,14 +831,15 @@ pub async fn pinned(st: &Shared) -> Vec<Value> {
                 // Die Chatliste (MCP) nutzt die lokale ID ("66736"), REST die Matrix-ID – lokal nehmen, sonst steht der Chat doppelt da
                 let id = [c.get("localChatID"), c.get("id")].into_iter().flatten().find(|v| truthy(v)).map(py_str).unwrap_or_default();
                 let unread = c.get("unreadCount").filter(|v| truthy(v)).and_then(crate::util::py_int).unwrap_or(0);
-                json!({"id": id, "title": py_strip(gs(c, "title")), "network": c.get("accountID").filter(|v| truthy(v)).or_else(|| c.get("network")).map(py_str).unwrap_or_default().to_lowercase(),
+                let last = preview(c.get("preview"), gs(c, "type") == "group")?;
+                Ok(json!({"id": id, "title": py_strip(gs(c, "title")), "network": c.get("accountID").filter(|v| truthy(v)).or_else(|| c.get("network")).map(py_str).unwrap_or_default().to_lowercase(),
                        "type": c.get("type").filter(|v| truthy(v)).cloned().unwrap_or(json!("")), "at": c.get("lastActivity").filter(|v| truthy(v)).cloned().unwrap_or(json!("")),
-                       "unread": unread, "muted": gb(c, "isMuted"), "pinned": true, "last": preview(c.get("preview"), gs(c, "type") == "group")})
+                       "unread": unread, "muted": gb(c, "isMuted"), "pinned": true, "last": last}))
             })
-            .collect(),
+            .collect::<ApiResult<_>>()?,
         Err(_) => vec![],
     };
-    let b_pins = split_merged(st, b_pins, true, false, Some(&json!({"pinned": true}))).await;
+    let b_pins = split_merged(st, b_pins, true, false, Some(&json!({"pinned": true}))).await?;
     let seen: HashSet<String> = loc.iter().map(id_of).collect();
     let mut out: Vec<Value> = loc.into_iter().chain(b_pins.into_iter().filter(|x| !seen.contains(&id_of(x)))).take(PIN_MAX).collect();
     fill_nets(st, &mut out).await;
@@ -847,7 +848,7 @@ pub async fn pinned(st: &Shared) -> Vec<Value> {
     apply_ro(st, &mut out);
     hooks::whatsapp_apply_list(&mut out);
     st.api.c().pins = Some((now(st), out.clone()));
-    out
+    Ok(out)
 }
 
 /// `resolve_local_pin`: Zeile für einen lokal angepinnten Chat (Ida, WebUntis). Ohne diese Module (Phase 3): keine.
@@ -856,5 +857,5 @@ fn resolve_local_pin(_cid: &str) -> Option<Value> {
 }
 
 pub async fn pins(st: Shared, _r: Req) -> ApiResult<Response> {
-    Ok(json_resp(&json!({"items": pinned(&st).await, "max": PIN_MAX})))
+    Ok(json_resp(&json!({"items": pinned(&st).await?, "max": PIN_MAX})))
 }

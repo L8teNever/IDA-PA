@@ -4,6 +4,8 @@
 use base64::Engine;
 use sha1::{Digest, Sha1};
 
+use crate::util::{py_cos, py_hypot, py_sin, py_sum};
+
 pub const SIZE: i64 = 100; // viewBox 100×100, großer Kreis r=50
 pub const MAX_PEOPLE: usize = 8; // mehr wird im kleinen Profilbild unlesbar
 const BG: &str = "#242629";
@@ -123,16 +125,16 @@ pub fn pack(weights: &[f64], seed: &str) -> Vec<(f64, f64, f64)> {
     let mut pos = vec![[0.0f64; 2]; n];
     for (k, &i) in order.iter().enumerate() {
         let (a, d) = (ang0 + k as f64 * 2.39996, 0.6 * ((k as f64 + 0.5) / n as f64).sqrt()); // Sonnenblumen-Spirale
-        pos[i] = [d * a.cos(), d * a.sin()];
+        pos[i] = [d * py_cos(a), d * py_sin(a)];
     }
-    let sumsq: f64 = weights.iter().fold(0.0, |acc, w| acc + w * w);
+    let sumsq = py_sum(weights.iter().map(|w| w * w));
     let mut s = (0.75 / sumsq).sqrt();
     for _ in 0..600 {
         let mut worst = 0.0f64;
         for i in 0..n {
             for j in i + 1..n {
                 let (dx, dy) = (pos[j][0] - pos[i][0], pos[j][1] - pos[i][1]);
-                let mut d = dx.hypot(dy);
+                let mut d = py_hypot(&[dx, dy]);
                 if d == 0.0 {
                     d = 1e-6;
                 }
@@ -149,7 +151,7 @@ pub fn pack(weights: &[f64], seed: &str) -> Vec<(f64, f64, f64)> {
             }
         }
         for i in 0..n {
-            let d = pos[i][0].hypot(pos[i][1]);
+            let d = py_hypot(&[pos[i][0], pos[i][1]]);
             let m = d + weights[i] * s - 1.0;
             if m > 0.0 {
                 worst = worst.max(m);
@@ -165,20 +167,20 @@ pub fn pack(weights: &[f64], seed: &str) -> Vec<(f64, f64, f64)> {
         s *= if worst > 1e-4 { 0.997 } else { 1.004 };
     }
     // sicherer Maßstab aus den Endpositionen
-    let mut best = (0..n).map(|i| (1.0 - pos[i][0].hypot(pos[i][1])) / weights[i]).fold(f64::INFINITY, f64::min);
+    let mut best = (0..n).map(|i| (1.0 - py_hypot(&[pos[i][0], pos[i][1]])) / weights[i]).fold(f64::INFINITY, f64::min);
     for i in 0..n {
         for j in i + 1..n {
-            best = best.min((pos[j][0] - pos[i][0]).hypot(pos[j][1] - pos[i][1]) / (weights[i] + weights[j]));
+            best = best.min(py_hypot(&[pos[j][0] - pos[i][0], pos[j][1] - pos[i][1]]) / (weights[i] + weights[j]));
         }
     }
     best = best.max(0.01);
     // Haufen in die Mitte rücken und so weit vergrößern, wie der große Kreis es erlaubt
-    let cx = pos.iter().fold(0.0, |a, p| a + p[0]) / n as f64;
-    let cy = pos.iter().fold(0.0, |a, p| a + p[1]) / n as f64;
-    let reach = (0..n).map(|i| (pos[i][0] - cx).hypot(pos[i][1] - cy) + weights[i] * best).fold(f64::NEG_INFINITY, f64::max);
+    let cx = py_sum(pos.iter().map(|p| p[0])) / n as f64;
+    let cy = py_sum(pos.iter().map(|p| p[1])) / n as f64;
+    let reach = (0..n).map(|i| py_hypot(&[pos[i][0] - cx, pos[i][1] - cy]) + weights[i] * best).fold(f64::NEG_INFINITY, f64::max);
     let mut k = if reach > 0.0 { 1.0 / reach } else { 1.0 };
     let (mut cx, mut cy) = (cx, cy);
-    if (0..n).any(|i| (pos[i][0] - cx).hypot(pos[i][1] - cy) * k + weights[i] * best * k > 1.0 + 1e-9) {
+    if (0..n).any(|i| py_hypot(&[pos[i][0] - cx, pos[i][1] - cy]) * k + weights[i] * best * k > 1.0 + 1e-9) {
         cx = 0.0;
         cy = 0.0;
         k = 1.0;
@@ -277,7 +279,7 @@ mod tests {
             for (i, a) in c.iter().enumerate() {
                 assert!(a.0.hypot(a.1) + a.2 <= 1.0 + 1e-9);
                 for b in &c[i + 1..] {
-                    assert!((a.0 - b.0).hypot(a.1 - b.1) >= a.2 + b.2 - 1e-9);
+                    assert!(py_hypot(&[a.0 - b.0, a.1 - b.1]) >= a.2 + b.2 - 1e-9);
                 }
             }
         }

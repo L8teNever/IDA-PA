@@ -1,5 +1,5 @@
 //! Kleinkram der Schnittstelle: health, Oberflächen-Einstellungen und Hintergrundbilder, App-Meldungen, Entwürfe, Chat-Info, Ereignisstrom (SSE).
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -13,7 +13,8 @@ use super::list::{beeper_nets, BEEPER_ONLY};
 use super::media::chat_info as chat_info_impl;
 use super::messages::{chat_caps, group_members};
 use super::shape::{caps_edit, gs, plain};
-use super::{bytes_resp, check_ids, db, json_resp, ApiResult, Req};
+use super::{bytes_resp, check_ids, db, json_resp, now, ApiResult, Req};
+use crate::beeper::Param;
 use crate::error::ApiError;
 use crate::hooks;
 use crate::state::Shared;
@@ -175,6 +176,77 @@ async fn about_one(st: &Shared, chat_id: &str) -> ApiResult<Value> {
               "archived": d.get("isArchived").is_some_and(truthy), "pinned": d.get("isPinned").is_some_and(truthy),
               "expiry": d.get("messageExpirySeconds").filter(|v| truthy(v)).cloned().unwrap_or(json!(0)),
               "can_edit": caps_edit(d.get("capabilities")) != Some(false), "total": total as i64, "people": people.into_iter().take(300).collect::<Vec<_>>()}))
+}
+
+// ---------------- Einzelchat mit einem Gruppenmitglied (Gruppeninfo → Mitglied antippen) ----------------
+// Beeper kann nicht nach Teilnehmern suchen; die ganze Chatliste (alle Seiten, ~1 s für 500 Chats) gibt aber zu jedem Einzelchat
+// den Gegenüber. Daraus ein Verzeichnis Konto + Person → Chat, 5 Minuten gemerkt (bei einem Fehltreffer frühestens nach 30 s neu).
+async fn dm_index(st: &Shared, fresh: bool) -> ApiResult<Vec<(String, String, String)>> {
+    let t = now(st);
+    let hit = st.api.c().dm_index.as_ref().filter(|(at, _)| t - at < if fresh { 30.0 } else { 300.0 }).map(|(_, v)| v.clone());
+    if let Some(v) = hit {
+        return Ok(v);
+    }
+    let mut idx: Vec<(String, String, String)> = vec![];
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut cur: Option<String> = None;
+    for _ in 0..25 {
+        let mut kw: Vec<(&str, Param)> = vec![("limit", Param::N(200))];
+        if let Some(c) = &cur {
+            kw.push(("cursor", c.as_str().into()));
+            kw.push(("direction", "before".into()));
+        }
+        let r = st.api.rest.get("/v1/chats", &kw).await?;
+        if r.status != 200 {
+            return Err(ApiError::new(502, "Beeper: Chats nicht lesbar"));
+        }
+        // Python: `r.json()` – kein JSON bzw. kein Objekt scheitert dort mit einer Ausnahme (500)
+        let d = r.json().filter(Value::is_object).ok_or_else(|| ApiError::internal("dm_index: keine JSON-Antwort"))?;
+        for c in d.get("items").filter(|v| truthy(v)).and_then(Value::as_array).map_or(&[][..], Vec::as_slice) {
+            if !(c.is_object() && c.get("type").and_then(Value::as_str) == Some("single")) {
+                continue;
+            }
+            let people = c.get("participants").filter(|v| truthy(v)).and_then(|p| p.get("items")).filter(|v| truthy(v)).and_then(Value::as_array);
+            for p in people.map_or(&[][..], Vec::as_slice) {
+                if p.is_object() && p.get("id").is_some_and(truthy) && !p.get("isSelf").is_some_and(truthy) {
+                    let acc = c.get("accountID").filter(|v| truthy(v)).map(py_str).unwrap_or_default();
+                    let key = (acc, py_str(&p["id"]));
+                    if seen.insert(key.clone()) {
+                        let chat = c.get("localChatID").filter(|v| truthy(v)).or_else(|| c.get("id")).map(py_str).unwrap_or_else(|| "None".into());
+                        idx.push((key.0, key.1, chat));
+                    }
+                }
+            }
+        }
+        cur = d.get("oldestCursor").filter(|v| truthy(v)).map(py_str);
+        let has_items = d.get("items").is_some_and(truthy);
+        if !d.get("hasMore").is_some_and(truthy) || !has_items || cur.is_none() {
+            break;
+        }
+    }
+    st.api.c().dm_index = Some((now(st), idx.clone()));
+    Ok(idx)
+}
+
+/// Der Einzelchat mit einem Mitglied der Gruppe chat_id (gleiches Konto, also gleiche App) – 404, wenn es keinen gibt.
+pub async fn dm_of(st: Shared, r: Req) -> ApiResult<Response> {
+    let chat_id = r.p("chat_id").to_string();
+    let user = r.req_q("user")?;
+    let g = st.api.rest.get(&format!("/v1/chats/{}", crate::util::quote(&chat_id)), &[]).await?;
+    let acc = if g.status == 200 {
+        let d = g.json().filter(Value::is_object).ok_or_else(|| ApiError::internal("dm_of: keine JSON-Antwort"))?;
+        d.get("accountID").filter(|v| truthy(v)).map(py_str).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    for fresh in [false, true] {
+        let idx = dm_index(&st, fresh).await?;
+        let hit = idx.iter().find(|(a, u, _)| *a == acc && *u == user).or_else(|| idx.iter().find(|(_, u, _)| *u == user)).map(|x| x.2.clone());
+        if let Some(h) = hit.filter(|h| !h.is_empty()) {
+            return Ok(json_resp(&json!({"id": h})));
+        }
+    }
+    Err(ApiError::new(404, "Noch kein Einzelchat mit dieser Person"))
 }
 
 /// Kontakt- bzw. Gruppeninfo; bei zusammengeführten Chats eine Info pro Chat.

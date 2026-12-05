@@ -26,13 +26,16 @@ use crate::state::Shared;
 use cache::OMap;
 
 pub mod cache;
+pub mod korrektur;
 pub mod link;
 pub mod list;
 pub mod media;
 pub mod merges;
 pub mod messages;
 pub mod misc;
+pub mod read;
 pub mod routes_table;
+pub mod send;
 pub mod shape;
 
 pub type BoxFut = Pin<Box<dyn Future<Output = ApiResult<Response>> + Send>>;
@@ -147,6 +150,9 @@ pub fn valid_id(i: &str) -> bool {
     crate::util::word_run(i, "!:.@=+$-", 1, 300)
 }
 
+/// `_dm_index`: Zeit und [(Konto, Person, Einzelchat)]
+pub type DmIndex = (f64, Vec<(String, String, String)>);
+
 /// Daten mit Medientyp im Speicher.
 pub type Bytes = (Arc<Vec<u8>>, String);
 
@@ -182,6 +188,8 @@ pub struct Caches {
     pub read_hold: HashMap<String, (String, f64, bool)>,
     pub pins: Option<(f64, Vec<Value>)>,
     pub communities: Option<(f64, Vec<Value>)>,
+    /// `_dm_index`: (Zeit, [(Konto, Person, Einzelchat)] in Einfügereihenfolge, je Konto + Person nur der erste)
+    pub dm_index: Option<DmIndex>,
     /// `_snap_saving`: Snaps, die gerade im Hintergrund gesichert werden
     pub snap_saving: HashSet<String>,
 }
@@ -204,6 +212,16 @@ pub struct Api {
     pub comm_busy: AtomicBool,
     /// `RANGE_CHUNK`: so viel wird bei „ab hier bis Ende“ höchstens geschickt (2 MB; Tests stellen es kleiner)
     range_chunk: std::sync::atomic::AtomicUsize,
+    /// `_fix`: Anfragen an IDA (Haiku, Stil, Antwort) und an den T5-Dienst `korrektur` (20 s)
+    pub fix: reqwest::Client,
+    /// `_engine`: Einstellungen der Korrektur aus IDA, 30 s gemerkt
+    engine: Mutex<korrektur::Engine>,
+    /// `_park`: der Park-Chat in Beeper Desktop (einmal gesucht)
+    pub park: Mutex<Option<String>>,
+    /// `_open_lock`: Beeper Desktop zeigt nur einen Chat – nacheinander öffnen
+    pub open_lock: tokio::sync::Mutex<()>,
+    /// `SENT_WAIT`, `SENT_WAIT_BG` (Tests stellen sie kürzer)
+    sent_waits: Mutex<(Vec<f64>, Vec<f64>)>,
 }
 
 impl Api {
@@ -230,6 +248,11 @@ impl Api {
             comm_lock: tokio::sync::Mutex::new(()),
             comm_busy: AtomicBool::new(false),
             range_chunk: std::sync::atomic::AtomicUsize::new(media::RANGE_CHUNK),
+            fix: reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build().unwrap_or_default(),
+            engine: Mutex::new(korrektur::Engine::default()),
+            park: Mutex::new(None),
+            open_lock: tokio::sync::Mutex::new(()),
+            sent_waits: Mutex::new((send::SENT_WAIT.to_vec(), send::SENT_WAIT_BG.to_vec())),
         }
     }
 
@@ -239,6 +262,23 @@ impl Api {
 
     pub fn set_range_chunk(&self, n: usize) {
         self.range_chunk.store(n, Ordering::Relaxed);
+    }
+
+    pub fn sent_wait(&self) -> Vec<f64> {
+        self.sent_waits.lock().unwrap_or_else(|e| e.into_inner()).0.clone()
+    }
+
+    pub fn sent_wait_bg(&self) -> Vec<f64> {
+        self.sent_waits.lock().unwrap_or_else(|e| e.into_inner()).1.clone()
+    }
+
+    /// Wartezeiten beim Zuordnen der gesendeten Nachricht (direkt, im Hintergrund) – für Tests.
+    pub fn set_sent_waits(&self, direct: Vec<f64>, bg: Vec<f64>) {
+        *self.sent_waits.lock().unwrap_or_else(|e| e.into_inner()) = (direct, bg);
+    }
+
+    pub fn engine(&self) -> MutexGuard<'_, korrektur::Engine> {
+        self.engine.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Zwischenspeicher sperren (nie über `.await` halten).
@@ -317,6 +357,7 @@ fn handler(module: &str, name: &str) -> Option<Handler> {
         ("api", "sticker_check") => h!(media::sticker_check),
         ("api", "sticker_file") => h!(media::sticker_file),
         ("api", "sticker_del") => h!(media::sticker_del),
+        ("api", "dm_of") => h!(misc::dm_of),
         ("api", "about") => h!(misc::about),
         ("api", "avatar") => h!(media::avatar),
         ("api", "own_avatars") => h!(media::own_avatars),
@@ -325,6 +366,20 @@ fn handler(module: &str, name: &str) -> Option<Handler> {
         ("api", "stream") => h!(misc::stream),
         ("api", "link_preview") => h!(link::link_preview),
         ("api", "link_img") => h!(link::link_img),
+        ("api", "delete_message") => h!(send::delete_message),
+        ("api", "send") => h!(send::send),
+        ("api", "react") => h!(send::react),
+        ("api", "unreact") => h!(send::unreact),
+        ("api", "upload") => h!(send::upload),
+        ("api", "edit") => h!(send::edit),
+        ("api", "forward") => h!(send::forward),
+        ("api", "archive_chat") => h!(read::archive_chat),
+        ("api", "mark_read") => h!(read::mark_read),
+        ("api", "pin") => h!(read::pin),
+        ("api", "mark_unread") => h!(read::mark_unread),
+        ("api", "korrektur") => h!(korrektur::korrektur),
+        ("api", "korrektur_stil") => h!(korrektur::korrektur_stil),
+        ("api", "korrektur_antwort") => h!(korrektur::korrektur_antwort),
         ("org", "get_org") => h!(crate::org::get_org),
         ("org", "get_names") => h!(crate::org::get_names),
         ("org", "put_chat_name") => h!(crate::org::put_chat_name),
@@ -412,6 +467,85 @@ pub struct UploadedFile {
     pub data: Vec<u8>,
     pub content_type: Option<String>,
     pub filename: Option<String>,
+}
+
+/// Ein ganzes `multipart/form-data`-Formular: Dateien und Textfelder (bei doppelten Namen gilt wie bei Starlette der letzte).
+#[derive(Default)]
+pub struct Form {
+    pub files: HashMap<String, UploadedFile>,
+    pub fields: HashMap<String, String>,
+}
+
+impl Form {
+    /// `x: str = Form(default)`
+    pub fn text(&self, k: &str, default: &str) -> String {
+        self.fields.get(k).cloned().unwrap_or_else(|| default.to_string())
+    }
+
+    /// `x: bool = Form(False)` (pydantic: 1/true/on/yes/t/y und 0/false/off/no/f/n)
+    pub fn flag(&self, k: &str) -> ApiResult<bool> {
+        match self.fields.get(k) {
+            None => Ok(false),
+            Some(v) => lax_bool(&json!(v), &["body", k]),
+        }
+    }
+
+    /// `x: float = Form(0)`
+    pub fn float(&self, k: &str) -> ApiResult<f64> {
+        match self.fields.get(k) {
+            None => Ok(0.0),
+            Some(v) => crate::util::py_strip(v).parse::<f64>().map_err(|_| {
+                ApiError::validation(vec![json!({"type": "float_parsing", "loc": ["body", k], "msg": "Input should be a valid number, unable to parse string as a number", "input": v})])
+            }),
+        }
+    }
+}
+
+/// Das ganze Formular lesen. Kein mehrteiliger Körper: leer (Pflichtfelder fehlen dann mit 422).
+pub async fn multipart_form(r: &Req) -> Form {
+    let mut out = Form::default();
+    let Ok(boundary) = multer::parse_boundary(r.header("content-type")) else { return out };
+    let body = r.body.clone();
+    let mut mp = multer::Multipart::new(futures_util::stream::once(async move { Ok::<_, std::convert::Infallible>(body) }), boundary);
+    while let Ok(Some(f)) = mp.next_field().await {
+        let name = f.name().unwrap_or("").to_string();
+        let content_type = f.content_type().map(|m| m.to_string());
+        let filename = f.file_name().map(String::from);
+        let Ok(data) = f.bytes().await else { break };
+        if filename.is_some() {
+            out.files.insert(name, UploadedFile { data: data.to_vec(), content_type, filename });
+        } else {
+            out.fields.insert(name, String::from_utf8_lossy(&data).into_owned());
+        }
+    }
+    out
+}
+
+/// pydantic-`bool` im lockeren Modus: true/false, 0/1 (auch 0.0/1.0) und die Wörter 1/true/on/yes/t/y bzw. 0/false/off/no/f/n.
+pub fn lax_bool(v: &Value, loc: &[&str]) -> ApiResult<bool> {
+    let bad = |t: &str, msg: &str| ApiError::validation(vec![json!({"type": t, "loc": loc, "msg": msg, "input": v})]);
+    match v {
+        Value::Bool(b) => Ok(*b),
+        Value::Number(n) => match n.as_f64() {
+            Some(0.0) => Ok(false),
+            Some(1.0) => Ok(true),
+            _ => Err(bad("bool_parsing", "Input should be a valid boolean, unable to interpret input")),
+        },
+        Value::String(s) => match s.to_lowercase().as_str() {
+            "1" | "true" | "on" | "yes" | "t" | "y" => Ok(true),
+            "0" | "false" | "off" | "no" | "f" | "n" => Ok(false),
+            _ => Err(bad("bool_parsing", "Input should be a valid boolean, unable to interpret input")),
+        },
+        _ => Err(bad("bool_type", "Input should be a valid boolean")),
+    }
+}
+
+/// Ein Feld des Körpers als lockeres bool (`Field(default)`); fehlt es, gilt `default`.
+pub fn body_bool(raw: &Value, k: &str, default: bool) -> ApiResult<bool> {
+    match raw.get(k) {
+        None => Ok(default),
+        Some(v) => lax_bool(v, &["body", k]),
+    }
 }
 
 /// Das Formularfeld `field` als Datei lesen; fehlt es, 422 wie FastAPI („Field required“ am Körper).

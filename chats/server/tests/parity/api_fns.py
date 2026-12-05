@@ -4,6 +4,7 @@ import base64
 import difflib
 import html
 import json
+import math
 import os
 import sys
 import tempfile
@@ -77,6 +78,29 @@ def run(fn, a):
         return groupav.render(members(a[0]), a[1]).decode()
     if fn == "pack":
         return [list(x) for x in groupav.pack(tuple(a[0]), a[1])]
+    if fn == "hypot":
+        return math.hypot(*a[0])
+    if fn == "sum":
+        return sum(a[0])
+    if fn == "looks_ok":
+        return api.looks_ok(a[0])
+    if fn == "is_question":
+        return api.is_question(a[0])
+    if fn == "word_parts":
+        return api.word_parts(a[0], a[1])
+    if fn == "with_qmark":
+        return api.with_qmark(a[0], a[1])
+    if fn == "skip_words":
+        return api.WORD.findall(api.SKIP.sub(" ", a[0]))
+    if fn == "ratio_nojunk":
+        return difflib.SequenceMatcher(None, a[0], a[1], autojunk=False).ratio()
+    if fn == "repr":
+        return str(a[0])
+    if fn == "with_mentions":
+        return api.with_mentions(a[0], [api.Mention(**m) for m in a[1]])
+    if fn == "what":
+        from app import live
+        return live._what(a[0])
     if fn == "enc_dec":
         return api._dec(api._enc(a[0]))
     raise SystemExit(f"unbekannte Funktion {fn}")

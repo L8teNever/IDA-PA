@@ -1,4 +1,6 @@
 //! Kleine Nachbauten von Python-Verhalten (strip, truthy, int(), JSON-Ausgabe, ISO-Zeit), damit gespeicherte Werte byte-gleich bleiben.
+use std::sync::OnceLock;
+
 use serde::Serialize;
 use serde_json::Value;
 
@@ -121,6 +123,159 @@ pub fn py_float(v: &Value) -> Option<f64> {
         Value::String(s) => py_strip(s).replace('_', "").parse::<f64>().ok(),
         _ => None,
     }
+}
+
+/// Zahl, wie Python sie zurückgibt: `int` oder `float` (wichtig für die JSON-Form: `0` gegenüber `0.0`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum PyNum {
+    Int(i64),
+    Float(f64),
+}
+
+impl PyNum {
+    pub fn as_f64(self) -> f64 {
+        match self {
+            PyNum::Int(i) => i as f64,
+            PyNum::Float(f) => f,
+        }
+    }
+}
+
+/// Python `sum(xs)` über Gleitkommazahlen (3.12: Neumaier-Summe, die Rundungsfehler werden mitgeführt und am Ende addiert).
+/// Ausnahme: `sum([])` ist in Python die ganze Zahl 0 – hier 0.0.
+pub fn py_sum(xs: impl IntoIterator<Item = f64>) -> f64 {
+    let (mut f, mut c) = (0.0f64, 0.0f64);
+    for x in xs {
+        let t = f + x;
+        if f.abs() >= x.abs() {
+            c += (f - t) + x;
+        } else {
+            c += (x - t) + f;
+        }
+        f = t;
+    }
+    if c != 0.0 && c.is_finite() {
+        f += c;
+    }
+    f
+}
+
+/// `ldexp(1.0, k)`: genau 2^k (auch im subnormalen Bereich).
+fn pow2(k: i32) -> f64 {
+    if k > 1023 {
+        f64::INFINITY
+    } else if k >= -1022 {
+        f64::from_bits(((k + 1023) as u64) << 52)
+    } else if k >= -1074 {
+        f64::from_bits(1u64 << (k + 1074))
+    } else {
+        0.0
+    }
+}
+
+/// C `frexp(x)`: Exponent e mit x = m·2^e, 0.5 ≤ |m| < 1 (x endlich, ≠ 0).
+fn frexp_exp(x: f64) -> i32 {
+    let e = ((x.to_bits() >> 52) & 0x7ff) as i32;
+    if e == 0 {
+        // subnormal: erst in den normalen Bereich schieben
+        return frexp_exp(x * pow2(54)) - 54;
+    }
+    e - 1022
+}
+
+/// `a·b` genau als Summe hi + lo (CPython `dl_mul`, über fma).
+fn dl_mul(a: f64, b: f64) -> (f64, f64) {
+    let hi = a * b;
+    (hi, a.mul_add(b, -hi))
+}
+
+/// `a + b` genau als hi + lo, wenn |a| ≥ |b| (CPython `dl_fast_sum`).
+fn dl_fast_sum(a: f64, b: f64) -> (f64, f64) {
+    let hi = a + b;
+    (hi, (a - hi) + b)
+}
+
+/// Python `math.hypot(*xs)` (3.12, `vector_norm` in mathmodule.c). Nicht libm-`hypot`: CPython rechnet genauer und weicht dort um
+/// eine Stelle ab – über viele Runden (groupav.pack) wird daraus ein anderes Ergebnis.
+pub fn py_hypot(xs: &[f64]) -> f64 {
+    let v: Vec<f64> = xs.iter().map(|x| x.abs()).collect();
+    if v.iter().any(|x| x.is_infinite()) {
+        return f64::INFINITY;
+    }
+    if v.iter().any(|x| x.is_nan()) {
+        return f64::NAN;
+    }
+    let max = v.iter().copied().fold(0.0f64, f64::max);
+    vector_norm(v, max)
+}
+
+fn vector_norm(mut v: Vec<f64>, max: f64) -> f64 {
+    if max == 0.0 || v.len() <= 1 {
+        return max;
+    }
+    let max_e = frexp_exp(max);
+    if max_e < -1023 {
+        // subnormale Werte erst normal machen
+        let m = f64::MIN_POSITIVE;
+        for x in &mut v {
+            *x /= m;
+        }
+        return m * vector_norm(v, max / m);
+    }
+    let scale = pow2(-max_e);
+    let (mut csum, mut frac1, mut frac2) = (1.0f64, 0.0f64, 0.0f64);
+    for x in &v {
+        let x = x * scale; // verlustfrei skaliert
+        let pr = dl_mul(x, x); // verlustfrei quadriert
+        let sm = dl_fast_sum(csum, pr.0); // verlustfrei addiert
+        csum = sm.0;
+        frac1 += pr.1;
+        frac2 += sm.1;
+    }
+    let mut h = (csum - 1.0 + (frac1 + frac2)).sqrt();
+    let pr = dl_mul(-h, h);
+    let sm = dl_fast_sum(csum, pr.0);
+    csum = sm.0;
+    frac1 += pr.1;
+    frac2 += sm.1;
+    let x = csum - 1.0 + (frac1 + frac2);
+    h += x / (2.0 * h); // Korrektur
+    h / scale
+}
+
+type MathFn = extern "C" fn(f64) -> f64;
+
+/// `cos`/`sin` aus der libm des Systems (glibc), wie Python sie nimmt. Nötig, weil Debug-Builds über `zig cc` (Toolchain hier) Zigs
+/// `compiler_rt` mitlinken: dessen schwache `cos`/`sin` gewinnen dann gegen glibc und liegen manchmal eine Stelle daneben (z. B.
+/// cos(8.919021807246143)). Ohne `libm.so.6` (anderes System): `f64::cos`/`f64::sin`.
+fn libm_trig() -> Option<(MathFn, MathFn)> {
+    static F: OnceLock<Option<(MathFn, MathFn)>> = OnceLock::new();
+    *F.get_or_init(|| {
+        // SAFETY: dlopen/dlsym mit festen, nullterminierten Namen; die Handles bleiben bis zum Prozessende offen. `cos`/`sin` aus libm
+        // haben genau die Signatur `double f(double)`, die Umwandlung des Zeigers ist deshalb gültig.
+        unsafe {
+            let h = libc::dlopen(c"libm.so.6".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+            if h.is_null() {
+                return None;
+            }
+            let (c, s) = (libc::dlsym(h, c"cos".as_ptr()), libc::dlsym(h, c"sin".as_ptr()));
+            if c.is_null() || s.is_null() {
+                return None;
+            }
+            Some((std::mem::transmute::<*mut libc::c_void, MathFn>(c), std::mem::transmute::<*mut libc::c_void, MathFn>(s)))
+        }
+    })
+}
+
+/// Python `math.cos` (siehe `libm_trig`).
+pub fn py_cos(x: f64) -> f64 {
+    libm_trig().map_or_else(|| x.cos(), |(c, _)| c(x))
+}
+
+/// Python `math.sin` (siehe `libm_trig`).
+pub fn py_sin(x: f64) -> f64 {
+    libm_trig().map_or_else(|| x.sin(), |(_, s)| s(x))
 }
 
 /// Python `round(x, 2)` (korrekt gerundet auf den genauen Wert, gleich wie CPython).
@@ -377,6 +532,134 @@ pub fn word_run(s: &str, extra: &str, min: usize, max: usize) -> bool {
     let s = s.strip_suffix('\n').unwrap_or(s);
     let n = s.chars().count();
     n >= min && n <= max && s.chars().all(|c| is_word(c) || extra.contains(c))
+}
+
+/// Python `\d` für ein Zeichen (Unicode-Dezimalziffer, Kategorie Nd).
+pub fn is_decimal(c: char) -> bool {
+    use unicode_general_category::{get_general_category as g, GeneralCategory as C};
+    g(c) == C::DecimalNumber
+}
+
+fn is_titlecase(c: char) -> bool {
+    use unicode_general_category::{get_general_category as g, GeneralCategory as C};
+    g(c) == C::TitlecaseLetter
+}
+
+/// Python `str.isupper()`: alle Zeichen mit Groß-/Kleinschreibung sind groß, und es gibt mindestens eins.
+pub fn py_isupper(s: &str) -> bool {
+    let mut cased = false;
+    for c in s.chars() {
+        if c.is_lowercase() || is_titlecase(c) {
+            return false;
+        }
+        cased |= c.is_uppercase();
+    }
+    cased
+}
+
+/// Python `str.islower()`: alle Zeichen mit Groß-/Kleinschreibung sind klein, und es gibt mindestens eins.
+pub fn py_islower(s: &str) -> bool {
+    let mut cased = false;
+    for c in s.chars() {
+        if c.is_uppercase() || is_titlecase(c) {
+            return false;
+        }
+        cased |= c.is_lowercase();
+    }
+    cased
+}
+
+/// Python `str.isprintable()` für ein Zeichen (für `repr`): alles außer Steuer-, Format-, Ersatz-, privaten, nicht vergebenen und
+/// Trennzeichen (Leerzeichen selbst ist druckbar).
+fn py_printable(c: char) -> bool {
+    use unicode_general_category::{get_general_category as g, GeneralCategory as C};
+    if c == ' ' {
+        return true;
+    }
+    !matches!(g(c), C::Control | C::Format | C::Surrogate | C::PrivateUse | C::Unassigned | C::LineSeparator | C::ParagraphSeparator | C::SpaceSeparator)
+}
+
+/// Python `repr(str)`: einfache Anführungszeichen (doppelte, wenn nur ' vorkommt), Escapes wie CPython.
+pub fn py_repr_str(s: &str) -> String {
+    let q = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push(q);
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == q => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if c.is_ascii() || py_printable(c) => out.push(c),
+            c if (c as u32) <= 0xff => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if (c as u32) <= 0xffff => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push_str(&format!("\\U{:08x}", c as u32)),
+        }
+    }
+    out.push(q);
+    out
+}
+
+/// Python `repr(float)`: kürzeste Darstellung; Exponent ab 1e16 bzw. unter 1e-4 (`1e+16`, `1e-05`), sonst mit `.0`.
+pub fn py_repr_float(f: f64) -> String {
+    if f.is_nan() {
+        return "nan".into();
+    }
+    if f.is_infinite() {
+        return if f > 0.0 { "inf".into() } else { "-inf".into() };
+    }
+    if f == 0.0 {
+        return if f.is_sign_negative() { "-0.0".into() } else { "0.0".into() };
+    }
+    // kürzeste Ziffernfolge und Exponent aus Rusts `{:e}` (ebenfalls kürzeste, rundungsgenaue Darstellung)
+    let e = format!("{:e}", f.abs());
+    let (mant, exp) = e.split_once('e').unwrap_or((&e, "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    let digits: String = mant.chars().filter(char::is_ascii_digit).collect();
+    let sign = if f < 0.0 { "-" } else { "" };
+    if !(-4..16).contains(&exp) {
+        let m = if digits.len() > 1 { format!("{}.{}", &digits[..1], &digits[1..]) } else { digits.clone() };
+        return format!("{sign}{m}e{}{:02}", if exp < 0 { '-' } else { '+' }, exp.abs());
+    }
+    let n = digits.len() as i32;
+    let body = if exp < 0 {
+        format!("0.{}{}", "0".repeat((-exp - 1) as usize), digits)
+    } else if exp + 1 >= n {
+        format!("{}{}.0", digits, "0".repeat((exp + 1 - n) as usize))
+    } else {
+        format!("{}.{}", &digits[..(exp + 1) as usize], &digits[(exp + 1) as usize..])
+    };
+    format!("{sign}{body}")
+}
+
+/// Python `str(x)` für einen JSON-Wert aus `json.loads`: Texte unverändert, alles andere wie `repr` (`str(out)` in api.send).
+pub fn py_str_any(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => py_repr(other),
+    }
+}
+
+/// Python `repr(x)` für einen JSON-Wert, wie er aus `json.loads` kommt (dict/list mit `repr` der Teile).
+pub fn py_repr(v: &Value) -> String {
+    match v {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::Number(n) => match (n.as_i64(), n.as_u64()) {
+            (Some(i), _) => i.to_string(),
+            (_, Some(u)) => u.to_string(),
+            _ => py_repr_float(n.as_f64().unwrap_or(0.0)),
+        },
+        Value::String(s) => py_repr_str(s),
+        Value::Array(a) => format!("[{}]", a.iter().map(py_repr).collect::<Vec<_>>().join(", ")),
+        Value::Object(o) => format!("{{{}}}", o.iter().map(|(k, v)| format!("{}: {}", py_repr_str(k), py_repr(v))).collect::<Vec<_>>().join(", ")),
+    }
 }
 
 #[cfg(test)]

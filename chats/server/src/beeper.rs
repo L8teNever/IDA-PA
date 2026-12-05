@@ -134,6 +134,33 @@ impl Rest {
         Self::finish(req).await
     }
 
+    /// `POST /v1/assets/upload` (mehrteilig: `fileName`, `mimeType`, `file`), 300 s. `Err` mit der Art des Netzfehlers (fürs Log).
+    pub async fn upload(&self, name: &str, data: Vec<u8>, mime: &str) -> ApiResult<Result<RestResponse, String>> {
+        self.need_base()?;
+        let part = reqwest::multipart::Part::bytes(data).file_name(name.to_string());
+        let part = part.mime_str(mime).unwrap_or_else(|_| reqwest::multipart::Part::bytes(Vec::new()));
+        let form = reqwest::multipart::Form::new().text("fileName", name.to_string()).text("mimeType", mime.to_string()).part("file", part);
+        let req = self.auth(self.client.post(format!("{}/v1/assets/upload", self.base))).multipart(form).timeout(Duration::from_secs(300));
+        let r = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                return Ok(Err(if e.is_timeout() {
+                    "ReadTimeout".into()
+                } else if e.is_connect() {
+                    "ConnectError".into()
+                } else {
+                    "HTTPError".into()
+                }))
+            }
+        };
+        let status = r.status().as_u16();
+        let content_type = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        match r.bytes().await {
+            Ok(b) => Ok(Ok(RestResponse { status, content_type, body: b.to_vec() })),
+            Err(_) => Ok(Err("ReadError".into())),
+        }
+    }
+
     /// `rest_call(method, path, json_body)`: Fehler werden zu 400/502 mit Beepers Meldung, sonst die JSON-Antwort.
     pub async fn call(&self, method: &str, path: &str, json_body: Option<&Value>) -> ApiResult<Value> {
         self.need_base()?;

@@ -12,7 +12,7 @@ use ida_chats::db::Db;
 use ida_chats::frontend::Frontend;
 use ida_chats::state::AppState;
 use ida_chats::store::Store;
-use ida_chats::{app, compact};
+use ida_chats::{app, compact, live};
 
 /// `--health`: einmal `/api/v1/health` abfragen, ohne zusätzliche Programme im Image.
 fn health_check(port: u16) -> bool {
@@ -106,6 +106,7 @@ async fn main() {
 
     // Hintergrund-Loops (lifespan in main.py); jede Runde fängt Fehler selbst ab
     let compact_task = tokio::spawn(compact::run(store.clone(), clock.clone()));
+    let live_task = tokio::spawn(live::run(state.clone()));
 
     let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
         Ok(l) => l,
@@ -119,4 +120,5 @@ async fn main() {
         tracing::error!(target: "chats", "Server beendet: {e}");
     }
     compact_task.abort();
+    live_task.abort();
 }

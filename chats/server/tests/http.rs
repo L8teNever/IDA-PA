@@ -176,7 +176,8 @@ async fn oberflaeche_wie_python() {
         let (r, b) = req(&st, Method::GET, &p, &[]).await;
         assert_eq!((r.status(), h(&r, "cache-control"), b.as_slice()), (StatusCode::NOT_FOUND, "".into(), br#"{"detail":"Not Found"}"#.as_slice()), "{p}");
     }
-    for p in ["/s/0000000000/app.js", "/s/x", "/s/", &format!("/s/{ver}"), "/api/nope", "/api/", "/api/v1/chats"] {
+    for p in ["/s/0000000000/app.js", "/s/x", "/s/", &format!("/s/{ver}"), "/api/nope", "/api/", "/api/v1/gibtsnicht"] {
+        // /api/v1/chats ist seit Phase 2a eine Route
         let (r, b) = req(&st, Method::GET, p, &[]).await;
         assert_eq!((r.status(), b.as_slice()), (StatusCode::NOT_FOUND, br#"{"detail":"Nicht gefunden"}"#.as_slice()), "{p}");
     }

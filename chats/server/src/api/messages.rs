@@ -144,7 +144,7 @@ pub async fn add_receipts(st: &Shared, chat_id: &str, mut d: Value) -> Value {
 }
 
 /// Eine Seite Beeper-Nachrichten für die Oberfläche.
-pub async fn shape_messages(st: &Shared, d: &Value, chat_id: &str) -> Value {
+pub async fn shape_messages(st: &Shared, d: &Value, chat_id: &str) -> ApiResult<Value> {
     let raw: Vec<&Value> = d.get("items").and_then(Value::as_array).map(|a| a.iter().filter(|m| upper(m, "type") != "REACTION").collect()).unwrap_or_default();
     let me: HashSet<String> = raw.iter().filter(|m| gb(m, "isSender") && gb(m, "senderID")).map(|m| py_str(&m["senderID"])).collect();
     let names: HashMap<String, String> = raw
@@ -153,7 +153,7 @@ pub async fn shape_messages(st: &Shared, d: &Value, chat_id: &str) -> Value {
         .map(|m| (py_str(&m["senderID"]), py_str(&m["senderName"])))
         .collect();
     let hash = hash_of(st);
-    let mut items: Vec<Value> = raw.iter().map(|m| message(m, &me, &names, &hash)).collect();
+    let mut items: Vec<Value> = raw.iter().map(|m| message(m, &me, &names, &hash)).collect::<Result<_, _>>()?;
     items.reverse(); // Beeper liefert neueste zuerst; die Seite will alt → neu
     {
         // Sprachnachrichten: gespeicherten Text einsetzen, Beepers eigenen sichern (stt.py)
@@ -182,7 +182,9 @@ pub async fn shape_messages(st: &Shared, d: &Value, chat_id: &str) -> Value {
         hooks::stats_record_messages(chat_id, &items); // Phase 4
         hooks::stt_after_messages(chat_id, &mut items); // Phase 4
     }
-    json!({"items": items, "more": gb(d, "hasMore"), "oldest": d.get("oldestCursor").cloned().unwrap_or(Value::Null), "newest": d.get("newestCursor").cloned().unwrap_or(Value::Null)})
+    Ok(
+        json!({"items": items, "more": gb(d, "hasMore"), "oldest": d.get("oldestCursor").cloned().unwrap_or(Value::Null), "newest": d.get("newestCursor").cloned().unwrap_or(Value::Null)}),
+    )
 }
 
 /// Merkt sich alle Nachrichten; bei gelöschten hängt es an, was vorher drinstand („was“), bei bearbeiteten die früheren Fassungen („prev“).
@@ -304,18 +306,19 @@ pub fn dec(c: &str) -> Map<String, Value> {
 }
 
 /// Eine Seite (der Form von `shape_messages`) mit Chat-Teil der Zusammenführung.
-async fn page_of(st: &Shared, c: &str, cursor: &str, first: bool) -> Option<Value> {
+/// `Err` nur, wo Python nicht `HTTPException` wirft (dann scheitert die ganze Anfrage, wie dort).
+async fn page_of(st: &Shared, c: &str, cursor: &str, first: bool) -> ApiResult<Option<Value>> {
     if c.starts_with("untis:") {
         let _ = hooks::untis_off(); // `untis.messages` (Phase 3): ohne Anmeldung wirft Python 404, `one()` macht daraus „keine Seite“
-        return None;
+        return Ok(None);
     }
-    let d = fetch_messages(st, c, cursor, "before", true).await.ok()?;
+    let Ok(d) = fetch_messages(st, c, cursor, "before", true).await else { return Ok(None) };
     let d = add_receipts(st, c, d).await;
-    let mut p = shape_messages(st, &d, c).await;
+    let mut p = shape_messages(st, &d, c).await?;
     let mut its = arr(&p, "items");
     mark_failed_edits(st, c, &mut its).await;
     p["items"] = Value::Array(its);
-    Some(hooks::igstories_inject(c, p, first))
+    Ok(Some(hooks::igstories_inject(c, p, first)))
 }
 
 /// Alle Chats der Gruppe als ein Verlauf. Jede Nachricht trägt ihren Chat ("chat") und die echte ID ("mid"); "id" ist chat~id, weil IDs nur
@@ -328,10 +331,11 @@ pub async fn group_messages(st: &Shared, members: &[String], cursor: &str) -> Ap
         let c = (*c).clone();
         let cu: String = py_str(&cur[&c]).chars().take(300).collect();
         let first = py_str(&cur[&c]).is_empty();
-        let p = page_of(st, &c, &cu, first).await;
-        (c, p)
+        page_of(st, &c, &cu, first).await.map(|p| (c, p))
     }))
-    .await;
+    .await
+    .into_iter()
+    .collect::<ApiResult<_>>()?;
     if !pages.is_empty() && pages.iter().all(|(_, p)| p.is_none()) {
         return Err(ApiError::new(502, "Beeper: Chats nicht lesbar"));
     }
@@ -427,7 +431,7 @@ pub async fn messages(st: Shared, r: Req) -> ApiResult<Response> {
         }
     }
     let d = add_receipts(&st, &chat_id, fetch_messages(&st, &chat_id, &cur300, direction, true).await?).await;
-    let mut out = shape_messages(&st, &d, &chat_id).await;
+    let mut out = shape_messages(&st, &d, &chat_id).await?;
     let mut its = arr(&out, "items");
     mark_failed_edits(&st, &chat_id, &mut its).await;
     let caps = chat_caps(&st, &chat_id).await;
@@ -473,7 +477,7 @@ pub async fn message_pins(st: Shared, r: Req) -> ApiResult<Response> {
     let after = &after;
     let parts = join_all(chats.iter().map(|c| async move {
         if c.starts_with("untis:") || c == "ida" {
-            return vec![];
+            return Ok(vec![]);
         }
         let params: Vec<(&str, Param)> = vec![
             ("query", "pinned".into()),
@@ -485,10 +489,10 @@ pub async fn message_pins(st: Shared, r: Req) -> ApiResult<Response> {
         let hits: Vec<Value> = match st2.api.rest.get("/v1/messages/search", &params).await {
             Ok(r) if r.status == 200 => match r.json() {
                 Some(j) => arr(&j, "items"),
-                None => return vec![],
+                None => return Ok(vec![]),
             },
             Ok(_) => vec![],
-            Err(_) => return vec![],
+            Err(_) => return Ok(vec![]),
         };
         let mut notes: Vec<&Value> = hits
             .iter()
@@ -513,7 +517,7 @@ pub async fn message_pins(st: Shared, r: Req) -> ApiResult<Response> {
             let Some(raw) = raw.filter(|r| r.is_object() && !gb(r, "isDeleted")) else { continue };
             let me: HashSet<String> = if gb(&raw, "isSender") && gb(&raw, "senderID") { [py_str(&raw["senderID"])].into() } else { HashSet::new() };
             let hash = hash_of(st2);
-            let mut x = message(&raw, &me, &HashMap::new(), &hash);
+            let mut x = message(&raw, &me, &HashMap::new(), &hash)?;
             if grouped {
                 let mid = x["id"].clone();
                 x["chat"] = json!(c);
@@ -527,9 +531,11 @@ pub async fn message_pins(st: Shared, r: Req) -> ApiResult<Response> {
                 break;
             }
         }
-        out
+        Ok(out)
     }))
-    .await;
+    .await
+    .into_iter()
+    .collect::<ApiResult<Vec<_>>>()?;
     let mut items: Vec<Value> = parts.into_iter().flatten().collect();
     items.sort_by(|a, b| gs(b, "pinned_at").cmp(gs(a, "pinned_at")));
     items.truncate(PIN_MAX_SHOWN);
@@ -622,7 +628,7 @@ pub async fn search_chat(st: Shared, r: Req) -> ApiResult<Response> {
         let raw: Vec<Value> = arr(&d, "items").into_iter().filter(|m| m.is_object() && upper(m, "type") != "REACTION").collect();
         let me: HashSet<String> = raw.iter().filter(|m| gb(m, "isSender") && gb(m, "senderID")).map(|m| py_str(&m["senderID"])).collect();
         for m in &raw {
-            let mut x = message(m, &me, &HashMap::new(), &hash);
+            let mut x = message(m, &me, &HashMap::new(), &hash)?;
             x["chat"] = json!(c);
             items.push(x);
         }

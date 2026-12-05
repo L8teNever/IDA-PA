@@ -22,7 +22,7 @@ use crate::difflib;
 use crate::error::ApiError;
 use crate::hooks;
 use crate::state::Shared;
-use crate::util::{head_chars, py_isalnum, py_isspace, py_strip, squash_ws, truthy};
+use crate::util::{head_chars, py_isalnum, py_isspace, py_split, py_strip, squash_ws, truthy, PyNum};
 
 const CHAT_VIS: [&str; 3] = ["show", "new", "hidden"];
 const NET_VIS: [&str; 2] = ["new", "hidden"];
@@ -328,29 +328,29 @@ struct Cand {
     norm: String,
 }
 
-/// Wie ähnlich sind zwei Namen? (Wert, Grund); 0 = gar nicht.
-pub fn score(a: &str, a_type: &str, b: &str) -> (f64, &'static str) {
+/// Wie ähnlich sind zwei Namen? (Wert, Grund); 0 = gar nicht. Wie Python: „gar nicht“ ist die ganze Zahl `0`, sonst eine Gleitkommazahl.
+pub fn score(a: &str, a_type: &str, b: &str) -> (PyNum, &'static str) {
     if a.chars().count() < 2 || b.chars().count() < 2 {
-        return (0.0, "");
+        return (PyNum::Int(0), "");
     }
     if a == b {
-        return (1.0, "Gleicher Name");
+        return (PyNum::Float(1.0), "Gleicher Name");
     }
     if a.replace(' ', "") == b.replace(' ', "") {
-        return (0.95, "Gleicher Name");
+        return (PyNum::Float(0.95), "Gleicher Name");
     }
     let r = difflib::ratio(a, b);
     if r >= 0.86 && a.chars().count().min(b.chars().count()) >= 4 {
-        return (r * 0.9, "Ähnlicher Name");
+        return (PyNum::Float(r * 0.9), "Ähnlicher Name");
     }
-    let (ta, tb): (Vec<&str>, Vec<&str>) = (a.split_whitespace().collect(), b.split_whitespace().collect());
+    let (ta, tb) = (py_split(a), py_split(b));
     // „Luka“ und „Luka Meier“: Vorname gleich, einer hat nur den Vornamen (nur Einzelchats – bei Gruppen zu ungenau)
     if let (Some(fa), Some(fb)) = (ta.first(), tb.first()) {
         if a_type != "group" && fa == fb && fa.chars().count() >= 3 && (ta.len() == 1 || tb.len() == 1) {
-            return (0.7, "Gleicher Vorname");
+            return (PyNum::Float(0.7), "Gleicher Vorname");
         }
     }
-    (0.0, "")
+    (PyNum::Int(0), "")
 }
 
 fn pair(a: &str, b: &str) -> (String, String) {
@@ -381,6 +381,7 @@ pub fn suggest(chats: &[Value], grouped: &HashSet<String>, nope: &HashSet<(Strin
                 continue;
             }
             let (s, why) = score(&x.norm, &x.typ, &y.norm);
+            let s = s.as_f64();
             if s != 0.0 {
                 pairs.push((s, why, i, j));
             }
@@ -415,7 +416,7 @@ pub fn suggest(chats: &[Value], grouped: &HashSet<String>, nope: &HashSet<(Strin
         }
         let fits = groups[g].chats.iter().all(|m| {
             let (a, b) = (&items[*m], &items[new]);
-            score(&a.norm, &a.typ, &b.norm).0 != 0.0 && !nope.contains(&pair(&a.id, &b.id))
+            score(&a.norm, &a.typ, &b.norm).0.as_f64() != 0.0 && !nope.contains(&pair(&a.id, &b.id))
         });
         if fits {
             groups[g].chats.push(new);
@@ -459,7 +460,7 @@ pub async fn merge_suggestions(st: Shared, _r: Req) -> ApiResult<Response> {
                    "unread": c.get("unreadCount").filter(|v| truthy(v)).and_then(crate::util::py_int).unwrap_or(0)})
         })
         .collect();
-    let chats = split_merged(&st, chats, false, false, None).await; // Beeper-Sammelchats: die Chats dahinter vorschlagen, wie in der Liste
+    let chats = split_merged(&st, chats, false, false, None).await?; // Beeper-Sammelchats: die Chats dahinter vorschlagen, wie in der Liste
     let grouped: HashSet<String> = st.store.groups()?.values().flat_map(|g| g.iter().map(|m| m.id.clone())).collect();
     let nope = nopes(&st)?;
     Ok(json_resp(&json!({"items": suggest(&chats, &grouped, &nope)})))
@@ -511,9 +512,9 @@ mod tests {
 
     #[test]
     fn aehnliche_namen() {
-        assert_eq!(score("luka", "single", "luka"), (1.0, "Gleicher Name"));
+        assert_eq!(score("luka", "single", "luka"), (PyNum::Float(1.0), "Gleicher Name"));
         assert_eq!(score("luka", "single", "luka meier").1, "Gleicher Vorname");
-        assert_eq!(score("luka", "group", "luka meier").0, 0.0);
-        assert_eq!(score("l", "single", "l").0, 0.0);
+        assert_eq!(score("luka", "group", "luka meier").0, PyNum::Int(0));
+        assert_eq!(score("l", "single", "l").0, PyNum::Int(0));
     }
 }

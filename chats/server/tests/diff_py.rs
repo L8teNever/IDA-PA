@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use base64::Engine as _;
-use ida_chats::api::shape;
+use ida_chats::api::{korrektur, shape};
 use ida_chats::{difflib, groupav, org, pyhtml, util};
 use serde_json::{json, Value};
 
@@ -36,9 +36,14 @@ fn names(v: &Value) -> HashMap<String, String> {
     v.as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect()).unwrap_or_default()
 }
 
-/// Dasselbe in Rust.
-fn rust(fn_: &str, a: &[Value]) -> Value {
-    match fn_ {
+fn floats(v: &Value) -> Vec<f64> {
+    v.as_array().map(|x| x.iter().filter_map(Value::as_f64).collect()).unwrap_or_default()
+}
+
+/// Dasselbe in Rust. `Err`, wo die Rust-Funktion meldet, dass Python hier mit einer Ausnahme ausgestiegen wäre (`shape::PyErr`).
+fn rust(fn_: &str, a: &[Value]) -> Result<Value, String> {
+    let err = |e: shape::PyErr| e.0.to_string();
+    Ok(match fn_ {
         "parse_chats" => {
             let (items, nxt) = shape::parse_chats(a[0].as_str().unwrap_or(""));
             json!({"items": items, "next": nxt})
@@ -54,11 +59,11 @@ fn rust(fn_: &str, a: &[Value]) -> Value {
         "caps_edit" => json!(shape::caps_edit(Some(&a[0]).filter(|v| !v.is_null()))),
         "edit_rule" => shape::edit_rule(Some(&a[0]).filter(|v| !v.is_null())).unwrap_or(Value::Null),
         "ro_kind" => json!(shape::ro_kind(&a[0])),
-        "kind" => json!(shape::kind(&a[0])),
+        "kind" => json!(shape::kind(&a[0]).map_err(err)?),
         "reactions" => json!(shape::reactions(&a[0], &set(&a[1]))),
         "seen_by" => json!(shape::seen_by(&a[0], &set(&a[1]), &names(&a[2]))),
-        "message" => shape::message(&a[0], &set(&a[1]), &names(&a[2]), &|_| None),
-        "preview" => shape::preview(Some(&a[0]), a[1].as_bool().unwrap_or(false)),
+        "message" => shape::message(&a[0], &set(&a[1]), &names(&a[2]), &|_| None).map_err(err)?,
+        "preview" => shape::preview(Some(&a[0]), a[1].as_bool().unwrap_or(false)).map_err(err)?,
         "last_shown" => shape::last_shown(a[0].as_array().map_or(&[], Vec::as_slice), &set(&a[1]), a[2].as_bool().unwrap_or(false)).unwrap_or(Value::Null),
         "uniq_links" => json!(shape::uniq_links(a[0].as_array().cloned().unwrap_or_default())),
         "norm_name" => json!(org::norm_name(a[0].as_str().unwrap_or(""))),
@@ -68,7 +73,10 @@ fn rust(fn_: &str, a: &[Value]) -> Value {
             json!([s, why])
         }
         "suggest" => {
-            let nope: HashSet<(String, String)> = a[2].as_array().map(|x| x.iter().map(|p| (p[0].as_str().unwrap_or("").to_string(), p[1].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default();
+            let nope: HashSet<(String, String)> = a[2]
+                .as_array()
+                .map(|x| x.iter().map(|p| (p[0].as_str().unwrap_or("").to_string(), p[1].as_str().unwrap_or("").to_string())).collect())
+                .unwrap_or_default();
             json!(org::suggest(a[0].as_array().map_or(&[], Vec::as_slice), &set(&a[1]), &nope))
         }
         "ratio" => json!(difflib::ratio(a[0].as_str().unwrap_or(""), a[1].as_str().unwrap_or(""))),
@@ -82,7 +90,12 @@ fn rust(fn_: &str, a: &[Value]) -> Value {
                         .map(|m| groupav::Member {
                             key: m["key"].as_str().unwrap_or("").to_string(),
                             name: m["name"].as_str().unwrap_or("").to_string(),
-                            img: m.get("img").and_then(Value::as_array).map(|i| (base64::engine::general_purpose::STANDARD.decode(i[0].as_str().unwrap_or("")).unwrap_or_default(), i[1].as_str().unwrap_or("").to_string())),
+                            img: m.get("img").and_then(Value::as_array).map(|i| {
+                                (
+                                    base64::engine::general_purpose::STANDARD.decode(i[0].as_str().unwrap_or("")).unwrap_or_default(),
+                                    i[1].as_str().unwrap_or("").to_string(),
+                                )
+                            }),
                         })
                         .collect()
                 })
@@ -93,8 +106,17 @@ fn rust(fn_: &str, a: &[Value]) -> Value {
             let w: Vec<f64> = a[0].as_array().map(|x| x.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
             json!(groupav::pack(&w, a[1].as_str().unwrap_or("")).into_iter().map(|(x, y, r)| json!([x, y, r])).collect::<Vec<_>>())
         }
+        "looks_ok" => json!(korrektur::looks_ok(a[0].as_str().unwrap_or("")).map_err(|e| e.to_string())?),
+        "is_question" => json!(korrektur::is_question(a[0].as_str().unwrap_or(""))),
+        "word_parts" => json!(korrektur::word_parts(a[0].as_str().unwrap_or(""), a[1].as_str().unwrap_or(""))),
+        "with_qmark" => korrektur::with_qmark(a[0].as_str().unwrap_or(""), a[1].as_str().unwrap_or("")),
+        "skip_words" => json!(korrektur::words(&korrektur::skip_sub(a[0].as_str().unwrap_or("")))),
+        "ratio_nojunk" => json!(difflib::ratio_with(a[0].as_str().unwrap_or(""), a[1].as_str().unwrap_or(""), false)),
+        "repr" => json!(util::py_str_any(&a[0])),
+        "hypot" => json!(util::py_hypot(&floats(&a[0]))),
+        "sum" => json!(util::py_sum(floats(&a[0]))),
         other => panic!("unbekannt: {other}"),
-    }
+    })
 }
 
 /// Einfacher, wiederholbarer Zufall (LCG) für gemischte Eingaben.
@@ -118,10 +140,13 @@ fn compare(py: &str, cases: Vec<Value>) {
         let args = c["args"].as_array().cloned().unwrap_or_default();
         let got = std::panic::catch_unwind(|| rust(c["fn"].as_str().unwrap_or(""), &args));
         let expect = w.get("ok");
+        // gleich: dasselbe Ergebnis, oder beide steigen aus (Python mit Ausnahme, Rust mit `Err` – der Handler macht daraus wie Python eine 500)
         match (got, expect) {
-            (Ok(g), Some(e)) if g == *e => {}
-            (Ok(g), Some(e)) => bad.push(format!("{} {}\n  Python: {e}\n  Rust:   {g}", c["fn"], c["args"])),
-            (Ok(g), None) => bad.push(format!("{} {}\n  Python: Fehler {}\n  Rust:   {g}", c["fn"], c["args"], w["err"])),
+            (Ok(Ok(g)), Some(e)) if g == *e => {}
+            (Ok(Err(_)), None) => {}
+            (Ok(Ok(g)), Some(e)) => bad.push(format!("{} {}\n  Python: {e}\n  Rust:   {g}", c["fn"], c["args"])),
+            (Ok(Ok(g)), None) => bad.push(format!("{} {}\n  Python: Fehler {}\n  Rust:   {g}", c["fn"], c["args"], w["err"])),
+            (Ok(Err(e)), Some(x)) => bad.push(format!("{} {}\n  Python: {x}\n  Rust:   Fehler {e}", c["fn"], c["args"])),
             (Err(_), _) => bad.push(format!("{} {}: Rust-Panic", c["fn"], c["args"])),
         }
     }
@@ -148,9 +173,55 @@ fn case(f: &str, args: Vec<Value>) -> Value {
 fn test_html_wird_zu_text() {
     let py = need_python!();
     let parts = [
-        "<p>", "</p>", "<br>", "<br/>\n", "<a href=\"https://x.de/a?b=1&amp;c\">", "</a>", "<A HREF='mailto:a@b.c'>", "&quot;", "&amp;", "&#65;", "&#x1F600;", "&copy", "&notin;", "Text", " ", "\n", "[Anna](https://matrix.to/#/@anna:x)",
-        "[x](https://matrix.to/#/!room:x)", "<img data-mx-emoticon src=\"mxc://x/e\" alt=\":Na me:\">", "<img data-mx-emoticon=\"\" title=':T:' src='https://evil/x'>", "<li>", "</li>", "<ul>", "</ul>", "<mx-reply>q</mx-reply>", "ä ö ü", "<b>", "</b>", "<code>",
-        "&lt;b&gt;", "&", "<", ">", "&#0;", "&#128;", "&#xD800;", "&unbekannt;", "&amp", "<a href=\"x\">https://x</a>", "<a href=\"https://a\"></a>", "<div>", "</div>", "<h1>", "</h1>", "<pre>", "\u{a0}", "\t", "<font color=red>", "\r\n",
+        "<p>",
+        "</p>",
+        "<br>",
+        "<br/>\n",
+        "<a href=\"https://x.de/a?b=1&amp;c\">",
+        "</a>",
+        "<A HREF='mailto:a@b.c'>",
+        "&quot;",
+        "&amp;",
+        "&#65;",
+        "&#x1F600;",
+        "&copy",
+        "&notin;",
+        "Text",
+        " ",
+        "\n",
+        "[Anna](https://matrix.to/#/@anna:x)",
+        "[x](https://matrix.to/#/!room:x)",
+        "<img data-mx-emoticon src=\"mxc://x/e\" alt=\":Na me:\">",
+        "<img data-mx-emoticon=\"\" title=':T:' src='https://evil/x'>",
+        "<li>",
+        "</li>",
+        "<ul>",
+        "</ul>",
+        "<mx-reply>q</mx-reply>",
+        "ä ö ü",
+        "<b>",
+        "</b>",
+        "<code>",
+        "&lt;b&gt;",
+        "&",
+        "<",
+        ">",
+        "&#0;",
+        "&#128;",
+        "&#xD800;",
+        "&unbekannt;",
+        "&amp",
+        "<a href=\"x\">https://x</a>",
+        "<a href=\"https://a\"></a>",
+        "<div>",
+        "</div>",
+        "<h1>",
+        "</h1>",
+        "<pre>",
+        "\u{a0}",
+        "\t",
+        "<font color=red>",
+        "\r\n",
     ];
     let mut rng = Lcg(7);
     let mut cases = vec![];
@@ -222,8 +293,20 @@ fn test_echo_der_bruecke_ist_keine_bearbeitung() {
 #[test]
 fn test_fahigkeit_bearbeiten() {
     let py = need_python!();
-    let caps = [json!(null), json!({"reply": 2, "delete": 2}), json!({"edit": 2}), json!({"edit": 0}), json!({"edit": -1}), json!({"edit": true}), json!({"edit": false}), json!({"edit": 1.5, "editMaxAge": 900, "editMaxCount": 5}),
-                json!({"edit": 2, "editMaxAge": 0, "editMaxCount": -3}), json!({"edit": 2, "editMaxAge": 900.7}), json!("x"), json!({"edit": "ja"})];
+    let caps = [
+        json!(null),
+        json!({"reply": 2, "delete": 2}),
+        json!({"edit": 2}),
+        json!({"edit": 0}),
+        json!({"edit": -1}),
+        json!({"edit": true}),
+        json!({"edit": false}),
+        json!({"edit": 1.5, "editMaxAge": 900, "editMaxCount": 5}),
+        json!({"edit": 2, "editMaxAge": 0, "editMaxCount": -3}),
+        json!({"edit": 2, "editMaxAge": 900.7}),
+        json!("x"),
+        json!({"edit": "ja"}),
+    ];
     let mut cases = vec![];
     for c in &caps {
         cases.push(case("caps_edit", vec![c.clone()]));
@@ -241,7 +324,26 @@ fn test_edit_rule_networks() {
 fn test_norm_name_unsichtbare_zeichen() {
     let py = need_python!();
     let mut cases = vec![];
-    for t in ["Le\u{ad}na\u{200b}\u{200f} \u{200c}Müller\u{feff}", "꧁☬Moro☬꧂", "Lúka  Meier (Arbeit)", "Ünï [x] çödé", "a_b-c", "ＡＢＣ", "ﬁ ligature", "x²y", "٣٤", "日本語 テスト", "👍🏽 Emoji", "", "   ", "a\tb\nc", "Åsa", "ǅ", "ß", "İstanbul"] {
+    for t in [
+        "Le\u{ad}na\u{200b}\u{200f} \u{200c}Müller\u{feff}",
+        "꧁☬Moro☬꧂",
+        "Lúka  Meier (Arbeit)",
+        "Ünï [x] çödé",
+        "a_b-c",
+        "ＡＢＣ",
+        "ﬁ ligature",
+        "x²y",
+        "٣٤",
+        "日本語 テスト",
+        "👍🏽 Emoji",
+        "",
+        "   ",
+        "a\tb\nc",
+        "Åsa",
+        "ǅ",
+        "ß",
+        "İstanbul",
+    ] {
         cases.push(case("norm_name", vec![json!(t)]));
     }
     for n in ["whatsapp.49", "WhatsApp", "instagramgo.1", "facebookgo", "twitter", "x", "", "gmessages.x", "Signal"] {
@@ -253,7 +355,16 @@ fn test_norm_name_unsichtbare_zeichen() {
     cases.push(case("suggest", vec![sugg.clone(), json!([]), json!([])]));
     cases.push(case("suggest", vec![sugg.clone(), json!(["a"]), json!([])]));
     cases.push(case("suggest", vec![sugg, json!([]), json!([["a", "b"]])]));
-    for (a, b) in [("luka", "luka"), ("luka meier", "luka"), ("klasse 4b", "klasse 4 b"), ("anna", "annika"), ("moro", "moroo"), ("", "x"), ("ab", "ba"), ("lena", "lenaa")] {
+    for (a, b) in [
+        ("luka", "luka"),
+        ("luka meier", "luka"),
+        ("klasse 4b", "klasse 4 b"),
+        ("anna", "annika"),
+        ("moro", "moroo"),
+        ("", "x"),
+        ("ab", "ba"),
+        ("lena", "lenaa"),
+    ] {
         cases.push(case("score", vec![json!(a), json!("single"), json!(b), json!("single")]));
         cases.push(case("score", vec![json!(a), json!("group"), json!(b), json!("group")]));
         cases.push(case("ratio", vec![json!(a), json!(b)]));
@@ -280,7 +391,10 @@ fn test_chatliste_von_beeper_lesen() {
     let py = need_python!();
     let text = "# Chats\n\nFound 2+ chats (showing 2)\nNext page (older): cursor='abc', direction='before'\n\n## Luka (chatID: 1)\nChat on snapchat with Luka, me.\n**Type**: single\n**Last Activity**: 2026-11-12T10:38:01.465Z\n\n## Maurice (chatID: 2)\nChat on Beeper (Matrix) (matrix) with me. It has 4 unread messages.\n**Type**: group\n**Last Activity**: 2026-11-12T10:35:40.548Z\nThis chat is muted.\n";
     let more = "## A (chatID: x)  \nChat on whatsapp.49 in me. It has 12 unread messages\n**Type**:group\n## B (chatID: y)\nChat on Foo called Bar\nIt has 3 unread\n**Last Activity**: z\n## ohne Ende (chatID: z\r\n## (chatID: q)\n  This chat is muted.  \nChat on a (b) with c\nChat on d (e) with f\n";
-    let mut cases: Vec<Value> = [text, more, "", "kein Chat", "## X (chatID: 1)\x0bChat on a (b) with c\n**Type**: x\u{2028}**Last Activity**: y"].iter().map(|t| case("parse_chats", vec![json!(t)])).collect();
+    let mut cases: Vec<Value> = [text, more, "", "kein Chat", "## X (chatID: 1)\x0bChat on a (b) with c\n**Type**: x\u{2028}**Last Activity**: y"]
+        .iter()
+        .map(|t| case("parse_chats", vec![json!(t)]))
+        .collect();
     cases.push(case("parse_chats", vec![json!(format!("{text}{more}"))]));
     compare(&py, cases);
 }
@@ -322,7 +436,17 @@ fn test_nachricht_fuer_die_oberflaeche() {
     }
     cases.retain(|c| c["fn"] != "is_round");
     cases.push(case("preview", vec![json!(null), json!(true)]));
-    for u in ["mxc://x/a", "http://x", "file:///C:/Users/x/AppData/Roaming/BeeperTexts/media/a/b", "file:///C:/Users/x/AppData/Roaming/BeeperTexts/media/../b", "mxc://x/a\n", "beeper-mcp://a", "", "mxc://", "localmxc://ä"] {
+    for u in [
+        "mxc://x/a",
+        "http://x",
+        "file:///C:/Users/x/AppData/Roaming/BeeperTexts/media/a/b",
+        "file:///C:/Users/x/AppData/Roaming/BeeperTexts/media/../b",
+        "mxc://x/a\n",
+        "beeper-mcp://a",
+        "",
+        "mxc://",
+        "localmxc://ä",
+    ] {
         cases.push(case("media_src", vec![json!(u)]));
     }
     let links = json!([{"url": "https://a.de/x/", "title": "T", "img": ""}, {"url": "http://www.a.de/x#y", "title": "", "img": ""}, {"url": "https://b.de", "title": "T", "img": ""}, {"url": "https://c.de", "title": "U", "img": "i"}]);
@@ -367,6 +491,27 @@ fn test_bruecken_hinweise_im_einzelchat_zaehlen_nicht() {
     test_geloeschte_letzte_nachricht_schiebt_den_chat_nicht_nach_oben();
 }
 
+/// Bausteine von `pack`: `math.hypot` (CPython rechnet genauer als libm) und `sum()` (3.12: Neumaier) müssen bitgleich sein.
+#[test]
+fn test_hypot_und_sum_wie_python() {
+    let py = need_python!();
+    let mut rng = Lcg(11);
+    let mut f = || (rng.next(2_000_001) as f64 - 1_000_000.0) / 7_777.0 * [1.0, 1e-3, 1e-300, 1e300, 0.1][rng.next(5)];
+    let mut cases = vec![];
+    for _ in 0..3000 {
+        cases.push(case("hypot", vec![json!([f(), f()])]));
+    }
+    for _ in 0..300 {
+        cases.push(case("sum", vec![json!((0..8).map(|_| f()).collect::<Vec<_>>())]));
+    }
+    cases.push(case("hypot", vec![json!([])])); // `sum([])` ist in Python die ganze Zahl 0 – kommt in `pack` nicht vor (n ≥ 2)
+    for v in [json!([0.0, 0.0]), json!([3.0, 4.0]), json!([-0.0, 1e-320]), json!([5e-324, 5e-324]), json!([1e300, 1e300]), json!([0.1, 0.2, 0.3])] {
+        cases.push(case("hypot", vec![v.clone()]));
+        cases.push(case("sum", vec![v]));
+    }
+    compare(&py, cases);
+}
+
 #[test]
 fn test_pack_fits_without_overlap() {
     let py = need_python!();
@@ -401,4 +546,122 @@ fn test_render_letters_and_images() {
         }
     }
     compare(&py, cases);
+}
+
+/// Korrektur: Vorab-Check mit den eingebetteten Wörterbüchern, Fragen, markierte Wörter, Fragezeichen-Regel, Ähnlichkeit ohne autojunk.
+#[test]
+fn test_korrektur_funktionen_wie_python() {
+    let py = need_python!();
+    let parts = [
+        "Hallo",
+        "hallo",
+        "wie",
+        "geht's",
+        "gibt’s",
+        "Haustür",
+        "Sonnenschein",
+        "Bahnhofstraße",
+        "Rosskopf",
+        "eknn",
+        "Tsch",
+        "morgen",
+        "Zeit",
+        "hast",
+        "du",
+        " ",
+        "  ",
+        "\n",
+        ".",
+        "?",
+        "!",
+        "😂",
+        "https://x.de/a",
+        "www.y.de",
+        "a@b.de",
+        "@anna",
+        ":smile:",
+        "Kühlschrankmagnet",
+        "x-y",
+        "12",
+        "²",
+        "über",
+        "the",
+        "house",
+        "Ünterwegs",
+        "Kannst",
+        "und",
+        "ok",
+        "ja",
+        "is",
+        "it",
+        "are",
+        "you",
+        "NASA",
+        "ǅemal",
+        "İstanbul",
+        "Straße",
+        "Mädchen",
+        "_",
+        "café",
+        "naïve",
+        "Ⅻ",
+        "\t",
+        "Grüße",
+    ];
+    let mut rng = Lcg(21);
+    let mut cases = vec![];
+    for _ in 0..1200 {
+        let t = mix(&mut rng, &parts, 7);
+        cases.push(case("looks_ok", vec![json!(t)]));
+        cases.push(case("is_question", vec![json!(t)]));
+        cases.push(case("skip_words", vec![json!(t)]));
+        let u = mix(&mut rng, &parts, 7);
+        cases.push(case("word_parts", vec![json!(t), json!(u)]));
+        cases.push(case("with_qmark", vec![json!(t), json!(u)]));
+        cases.push(case("ratio_nojunk", vec![json!(t), json!(u)]));
+    }
+    for t in [
+        "",
+        "hast du morgen Zeit",
+        "ich habe morgen Zeit",
+        "Hi wie geht's",
+        "Wie geil ist das denn",
+        "wie ist es 😂",
+        "Ok und wann kommst du",
+        "a.  b\n\nwie geht es dir",
+        "Ich war in Bahnhofstraße",
+        "Kühlschrankmagnet",
+        "Tsch",
+        "Ünterwegsxyz",
+        "?",
+        "   ",
+        "ab:cd:ef",
+        "a@",
+        "x@@y",
+    ] {
+        cases.push(case("looks_ok", vec![json!(t)]));
+        cases.push(case("is_question", vec![json!(t)]));
+        cases.push(case("skip_words", vec![json!(t)]));
+        cases.push(case("with_qmark", vec![json!(t), json!(t)]));
+    }
+    let long: String = (0..400).map(|i| ["a", "b", " ", "c"][i % 4]).collect();
+    cases.push(case("ratio_nojunk", vec![json!(long.clone()), json!(format!("{long}x"))]));
+    for v in [
+        json!({"success": true, "pendingMessageID": "p7"}),
+        json!({"a": [1, 2.5, null, false], "b": "it's", "c": "say \"hi\"", "d": "both ' and \"", "e": "ä\u{85}\u{200b}\n\\", "f": 1e16, "g": 1.5e-5, "h": 0.0001, "i": 123456789.0}),
+        json!([]),
+        json!({}),
+        json!("x"),
+        json!(-0.0),
+        json!(1e22),
+        json!(-2.5e-7),
+    ] {
+        cases.push(case("repr", vec![v]));
+    }
+    compare(&py, cases);
+}
+
+#[test]
+fn test_question_mark_added() {
+    test_korrektur_funktionen_wie_python();
 }

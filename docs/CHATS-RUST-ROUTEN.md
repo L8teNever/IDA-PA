@@ -1,6 +1,6 @@
 # IDA Chats in Rust – Routen und Stand
 
-Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a in Arbeit** (Lese-Teil der Kern-API; Zwischenstand siehe unten „Phase 2a“). Phase 2b bis 6 sind offen.
+Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). Phase 3 bis 6 sind offen.
 Status: *offen* / *fertig* / *getestet* / *Abweichung*. „getestet“ = durch einen Rust-Test oder den Vergleich mit Python belegt.
 
 ## Phase 1: was da ist
@@ -127,62 +127,62 @@ Alles liegt in `chats/server/` (Crate `ida-chats`, Binary `ida-chats`, Bibliothe
 | POST | `/api/v1/whatsapp/login` | whatsapp.py:625 (`login`) | whatsapp.rs (Phase 5) | offen |  |
 | POST | `/api/v1/whatsapp/logout` | whatsapp.py:637 (`logout`) | whatsapp.rs (Phase 5) | offen |  |
 | GET | `/api/v1/birthdays` | birthdays.py:171 (`birthdays`) | birthdays.rs (Phase 5) | offen |  |
-| GET | `/api/v1/communities` | communities.py:107 (`list_communities`) | communities.rs (Phase 2) | offen |  |
+| GET | `/api/v1/communities` | communities.py:107 (`list_communities`) | communities.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
 | GET | `/api/v1/health` | api.py:388 (`health`) | app.rs | getestet | `{"ok":true}`; HEAD und andere Methoden 405 wie FastAPI. Tests: `tests/http.rs` (`health_wie_python`), Vergleich `parity/probe_frontend.py` |
-| POST | `/api/v1/chats/alive` | api.py:464 (`chats_alive`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/chats` | api.py:471 (`chats`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/chats/{chat_id}/messages` | api.py:908 (`messages`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/chats/{chat_id}/pins` | api.py:1088 (`message_pins`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/chats/{chat_id}/search` | api.py:1139 (`search_chat`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/bookmarks` | api.py:1263 (`bookmark_list`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/chats/{chat_id}/bookmarks` | api.py:1269 (`chat_bookmarks`) | api/*.rs (Phase 2) | offen |  |
-| PUT | `/api/v1/bookmarks/{chat_id}/{msg_id}` | api.py:1276 (`bookmark_save`) | api/*.rs (Phase 2) | offen |  |
-| DELETE | `/api/v1/bookmarks/{chat_id}/{msg_id}` | api.py:1285 (`bookmark_delete`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/merges` | api.py:1380 (`merges`) | api/*.rs (Phase 2) | offen |  |
-| PATCH | `/api/v1/merges/{grp}` | api.py:1399 (`merge_settings`) | api/*.rs (Phase 2) | offen |  |
-| POST | `/api/v1/merges` | api.py:1415 (`merge`) | api/*.rs (Phase 2) | offen |  |
-| DELETE | `/api/v1/merges/{grp}` | api.py:1446 (`unmerge`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/merges/dead` | api.py:1507 (`dead_merges`) | api/*.rs (Phase 2) | offen |  |
-| POST | `/api/v1/merges/replace` | api.py:1581 (`replace_dead_merges`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/ui` | api.py:1607 (`ui_get`) | api/*.rs (Phase 2) | offen |  |
-| PUT | `/api/v1/ui` | api.py:1612 (`ui_put`) | api/*.rs (Phase 2) | offen |  |
-| PUT | `/api/v1/bg/image` | api.py:1622 (`bg_image_put`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/bg/image/{bid}` | api.py:1635 (`bg_image_get`) | api/*.rs (Phase 2) | offen |  |
-| DELETE | `/api/v1/chats/{chat_id}/messages/{msg_id}` | api.py:1656 (`delete_message`) | api/*.rs (Phase 2) | offen |  |
-| POST | `/api/v1/chats/{chat_id}/send` | api.py:1693 (`send`) | api/*.rs (Phase 2) | offen |  |
-| POST | `/api/v1/korrektur` | api.py:1915 (`korrektur`) | api/*.rs (Phase 2) | offen |  |
-| POST | `/api/v1/korrektur/stil` | api.py:1956 (`korrektur_stil`) | api/*.rs (Phase 2) | offen |  |
-| POST | `/api/v1/korrektur/antwort` | api.py:1992 (`korrektur_antwort`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/media` | api.py:2113 (`media`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/video` | api.py:2148 (`ig_video`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/image` | api.py:2178 (`image`) | api/*.rs (Phase 2) | offen |  |
-| POST | `/api/v1/chats/{chat_id}/messages/{msg_id}/react` | api.py:2292 (`react`) | api/*.rs (Phase 2) | offen |  |
-| DELETE | `/api/v1/chats/{chat_id}/messages/{msg_id}/react` | api.py:2300 (`unreact`) | api/*.rs (Phase 2) | offen |  |
-| POST | `/api/v1/chats/{chat_id}/archive` | api.py:2313 (`archive_chat`) | api/*.rs (Phase 2) | offen |  |
-| POST | `/api/v1/chats/{chat_id}/read` | api.py:2385 (`mark_read`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/pins` | api.py:2655 (`pins`) | api/*.rs (Phase 2) | offen |  |
-| POST | `/api/v1/chats/{chat_id}/pin` | api.py:2664 (`pin`) | api/*.rs (Phase 2) | offen |  |
-| POST | `/api/v1/chats/{chat_id}/unread` | api.py:2689 (`mark_unread`) | api/*.rs (Phase 2) | offen |  |
-| POST | `/api/v1/chats/{chat_id}/upload` | api.py:2764 (`upload`) | api/*.rs (Phase 2) | offen |  |
-| POST | `/api/v1/clientlog` | api.py:2855 (`client_log`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/drafts` | api.py:2863 (`draft_list`) | api/*.rs (Phase 2) | offen |  |
-| POST | `/api/v1/drafts` | api.py:2868 (`draft_save`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/stickers` | api.py:2874 (`sticker_list`) | api/*.rs (Phase 2) | offen |  |
-| POST | `/api/v1/stickers` | api.py:2879 (`sticker_add`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/stickers/check` | api.py:2892 (`sticker_check`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/stickers/{sid}` | api.py:2904 (`sticker_file`) | api/*.rs (Phase 2) | offen |  |
-| DELETE | `/api/v1/stickers/{sid}` | api.py:2911 (`sticker_del`) | api/*.rs (Phase 2) | offen |  |
-| PUT | `/api/v1/chats/{chat_id}/messages/{msg_id}` | api.py:2924 (`edit`) | api/*.rs (Phase 2) | offen |  |
-| POST | `/api/v1/chats/{chat_id}/forward` | api.py:2957 (`forward`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/chats/{chat_id}/dm` | api.py:3057 (`dm_of`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/chats/{chat_id}/about` | api.py:3070 (`about`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/avatar/{chat_id}` | api.py:3093 (`avatar`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/avatars` | api.py:3118 (`own_avatars`) | api/*.rs (Phase 2) | offen |  |
-| PUT | `/api/v1/avatar/{chat_id}` | api.py:3124 (`put_own_avatar`) | api/*.rs (Phase 2) | offen |  |
-| DELETE | `/api/v1/avatar/{chat_id}` | api.py:3136 (`delete_own_avatar`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/stream` | api.py:3144 (`stream`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/link` | api.py:3226 (`link_preview`) | api/*.rs (Phase 2) | offen |  |
-| GET | `/api/v1/link/img` | api.py:3254 (`link_img`) | api/*.rs (Phase 2) | offen |  |
+| POST | `/api/v1/chats/alive` | api.py:464 (`chats_alive`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/chats` | api.py:471 (`chats`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/chats/{chat_id}/messages` | api.py:908 (`messages`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/chats/{chat_id}/pins` | api.py:1088 (`message_pins`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/chats/{chat_id}/search` | api.py:1139 (`search_chat`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/bookmarks` | api.py:1263 (`bookmark_list`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/chats/{chat_id}/bookmarks` | api.py:1269 (`chat_bookmarks`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| PUT | `/api/v1/bookmarks/{chat_id}/{msg_id}` | api.py:1276 (`bookmark_save`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| DELETE | `/api/v1/bookmarks/{chat_id}/{msg_id}` | api.py:1285 (`bookmark_delete`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/merges` | api.py:1380 (`merges`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| PATCH | `/api/v1/merges/{grp}` | api.py:1399 (`merge_settings`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| POST | `/api/v1/merges` | api.py:1415 (`merge`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| DELETE | `/api/v1/merges/{grp}` | api.py:1446 (`unmerge`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/merges/dead` | api.py:1507 (`dead_merges`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| POST | `/api/v1/merges/replace` | api.py:1581 (`replace_dead_merges`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/ui` | api.py:1607 (`ui_get`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| PUT | `/api/v1/ui` | api.py:1612 (`ui_put`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| PUT | `/api/v1/bg/image` | api.py:1622 (`bg_image_put`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/bg/image/{bid}` | api.py:1635 (`bg_image_get`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| DELETE | `/api/v1/chats/{chat_id}/messages/{msg_id}` | api.py:1656 (`delete_message`) | api/send.rs | getestet (Phase 2b) | Vergleich mit Python: `tests/routes_py.rs` → `tests/parity/routes_2b.py` (Antwort, Aufrufe an Beeper, Ereignisse) |
+| POST | `/api/v1/chats/{chat_id}/send` | api.py:1693 (`send`) | api/send.rs | getestet (Phase 2b) | Vergleich mit Python: `tests/routes_py.rs` → `tests/parity/routes_2b.py` (Antwort, Aufrufe an Beeper, Ereignisse) |
+| POST | `/api/v1/korrektur` | api.py:1915 (`korrektur`) | api/korrektur.rs | getestet (Phase 2b) | Vergleich mit Python: `tests/routes_py.rs` (Engines haiku/t5/aus, mit/ohne Vorfilter und Kontext) und `tests/diff_py.rs` (looks_ok, is_question, word_parts, with_qmark) |
+| POST | `/api/v1/korrektur/stil` | api.py:1956 (`korrektur_stil`) | api/korrektur.rs | getestet (Phase 2b) | Vergleich mit Python: `tests/routes_py.rs` (Engines haiku/t5/aus, mit/ohne Vorfilter und Kontext) und `tests/diff_py.rs` (looks_ok, is_question, word_parts, with_qmark) |
+| POST | `/api/v1/korrektur/antwort` | api.py:1992 (`korrektur_antwort`) | api/korrektur.rs | getestet (Phase 2b) | Vergleich mit Python: `tests/routes_py.rs` (Engines haiku/t5/aus, mit/ohne Vorfilter und Kontext) und `tests/diff_py.rs` (looks_ok, is_question, word_parts, with_qmark) |
+| GET | `/api/v1/media` | api.py:2113 (`media`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/video` | api.py:2148 (`ig_video`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/image` | api.py:2178 (`image`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| POST | `/api/v1/chats/{chat_id}/messages/{msg_id}/react` | api.py:2292 (`react`) | api/send.rs | getestet (Phase 2b) | Vergleich mit Python: `tests/routes_py.rs` → `tests/parity/routes_2b.py` (Antwort, Aufrufe an Beeper, Ereignisse) |
+| DELETE | `/api/v1/chats/{chat_id}/messages/{msg_id}/react` | api.py:2300 (`unreact`) | api/send.rs | getestet (Phase 2b) | Vergleich mit Python: `tests/routes_py.rs` → `tests/parity/routes_2b.py` (Antwort, Aufrufe an Beeper, Ereignisse) |
+| POST | `/api/v1/chats/{chat_id}/archive` | api.py:2313 (`archive_chat`) | api/read.rs | getestet (Phase 2b) | Vergleich mit Python: `tests/routes_py.rs` → `tests/parity/routes_2b.py` (Antwort, Aufrufe an Beeper, Ereignisse) |
+| POST | `/api/v1/chats/{chat_id}/read` | api.py:2385 (`mark_read`) | api/read.rs | getestet (Phase 2b) | Vergleich mit Python: `tests/routes_py.rs` → `tests/parity/routes_2b.py` (Antwort, Aufrufe an Beeper, Ereignisse) |
+| GET | `/api/v1/pins` | api.py:2655 (`pins`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| POST | `/api/v1/chats/{chat_id}/pin` | api.py:2664 (`pin`) | api/read.rs | getestet (Phase 2b) | Vergleich mit Python: `tests/routes_py.rs` → `tests/parity/routes_2b.py` (Antwort, Aufrufe an Beeper, Ereignisse) |
+| POST | `/api/v1/chats/{chat_id}/unread` | api.py:2689 (`mark_unread`) | api/read.rs | getestet (Phase 2b) | Vergleich mit Python: `tests/routes_py.rs` → `tests/parity/routes_2b.py` (Antwort, Aufrufe an Beeper, Ereignisse) |
+| POST | `/api/v1/chats/{chat_id}/upload` | api.py:2764 (`upload`) | api/send.rs | getestet (Phase 2b) | Vergleich mit Python: `tests/routes_py.rs` → `tests/parity/routes_2b.py` (Antwort, Aufrufe an Beeper, Ereignisse) |
+| POST | `/api/v1/clientlog` | api.py:2855 (`client_log`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/drafts` | api.py:2863 (`draft_list`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| POST | `/api/v1/drafts` | api.py:2868 (`draft_save`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/stickers` | api.py:2874 (`sticker_list`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| POST | `/api/v1/stickers` | api.py:2879 (`sticker_add`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/stickers/check` | api.py:2892 (`sticker_check`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/stickers/{sid}` | api.py:2904 (`sticker_file`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| DELETE | `/api/v1/stickers/{sid}` | api.py:2911 (`sticker_del`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| PUT | `/api/v1/chats/{chat_id}/messages/{msg_id}` | api.py:2924 (`edit`) | api/send.rs | getestet (Phase 2b) | Vergleich mit Python: `tests/routes_py.rs` → `tests/parity/routes_2b.py` (Antwort, Aufrufe an Beeper, Ereignisse) |
+| POST | `/api/v1/chats/{chat_id}/forward` | api.py:2957 (`forward`) | api/send.rs | getestet (Phase 2b) | Vergleich mit Python: `tests/routes_py.rs` → `tests/parity/routes_2b.py` (Antwort, Aufrufe an Beeper, Ereignisse) |
+| GET | `/api/v1/chats/{chat_id}/dm` | api.py:3057 (`dm_of`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/chats/{chat_id}/about` | api.py:3070 (`about`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/avatar/{chat_id}` | api.py:3093 (`avatar`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/avatars` | api.py:3118 (`own_avatars`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| PUT | `/api/v1/avatar/{chat_id}` | api.py:3124 (`put_own_avatar`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| DELETE | `/api/v1/avatar/{chat_id}` | api.py:3136 (`delete_own_avatar`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/stream` | api.py:3144 (`stream`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/link` | api.py:3226 (`link_preview`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/link/img` | api.py:3254 (`link_img`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
 | GET | `/api/v1/stats/enabled` | stats.py:753 (`list_enabled`) | stats.rs (Phase 4) | offen |  |
 | PUT | `/api/v1/chats/{chat_id}/stats/enabled` | stats.py:759 (`chat_stats_enable`) | stats.rs (Phase 4) | offen |  |
 | GET | `/api/v1/stats/overview` | stats.py:768 (`stats_overview`) | stats.rs (Phase 4) | offen |  |
@@ -217,17 +217,17 @@ Alles liegt in `chats/server/` (Crate `ida-chats`, Binary `ida-chats`, Bibliothe
 | GET | `/api/v1/autoread` | push.py:605 (`list_autoread`) | push.rs (Phase 4) | offen |  |
 | PUT | `/api/v1/chats/{chat_id}/autoread` | push.py:610 (`put_autoread`) | push.rs (Phase 4) | offen |  |
 | PUT | `/api/v1/nets/{net}/autoread` | push.py:619 (`put_net_autoread`) | push.rs (Phase 4) | offen |  |
-| GET | `/api/v1/org` | org.py:59 (`get_org`) | org.rs (Phase 2) | offen |  |
-| GET | `/api/v1/names` | org.py:68 (`get_names`) | org.rs (Phase 2) | offen |  |
-| PUT | `/api/v1/chats/{chat_id}/name` | org.py:73 (`put_chat_name`) | org.rs (Phase 2) | offen |  |
-| PUT | `/api/v1/chats/{chat_id}/vis` | org.py:89 (`put_chat_vis`) | org.rs (Phase 2) | offen |  |
-| PUT | `/api/v1/nets/{net}/vis` | org.py:104 (`put_net_vis`) | org.rs (Phase 2) | offen |  |
-| POST | `/api/v1/labels` | org.py:131 (`add_label`) | org.rs (Phase 2) | offen |  |
-| PUT | `/api/v1/labels/{lid}` | org.py:152 (`rename_label`) | org.rs (Phase 2) | offen |  |
-| DELETE | `/api/v1/labels/{lid}` | org.py:165 (`del_label`) | org.rs (Phase 2) | offen |  |
-| PUT | `/api/v1/labels/{lid}/chats/{chat_id}` | org.py:182 (`label_chat`) | org.rs (Phase 2) | offen |  |
-| GET | `/api/v1/merges/suggestions` | org.py:296 (`merge_suggestions`) | org.rs (Phase 2) | offen |  |
-| POST | `/api/v1/merges/suggestions/dismiss` | org.py:312 (`dismiss_suggestion`) | org.rs (Phase 2) | offen |  |
+| GET | `/api/v1/org` | org.py:59 (`get_org`) | org.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/names` | org.py:68 (`get_names`) | org.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| PUT | `/api/v1/chats/{chat_id}/name` | org.py:73 (`put_chat_name`) | org.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| PUT | `/api/v1/chats/{chat_id}/vis` | org.py:89 (`put_chat_vis`) | org.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| PUT | `/api/v1/nets/{net}/vis` | org.py:104 (`put_net_vis`) | org.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| POST | `/api/v1/labels` | org.py:131 (`add_label`) | org.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| PUT | `/api/v1/labels/{lid}` | org.py:152 (`rename_label`) | org.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| DELETE | `/api/v1/labels/{lid}` | org.py:165 (`del_label`) | org.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| PUT | `/api/v1/labels/{lid}/chats/{chat_id}` | org.py:182 (`label_chat`) | org.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| GET | `/api/v1/merges/suggestions` | org.py:296 (`merge_suggestions`) | org.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
+| POST | `/api/v1/merges/suggestions/dismiss` | org.py:312 (`dismiss_suggestion`) | org.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
 | POST | `/api/v1/export` | export.py:298 (`start`) | export.rs (Phase 4) | offen |  |
 | GET | `/api/v1/export/{jid}` | export.py:312 (`status`) | export.rs (Phase 4) | offen |  |
 | GET | `/api/v1/export/{jid}/file` | export.py:320 (`file`) | export.rs (Phase 4) | offen |  |
@@ -236,7 +236,7 @@ Alles liegt in `chats/server/` (Crate `ida-chats`, Binary `ida-chats`, Bibliothe
 
 | Loop | Bedingung | Rust | Status |
 |---|---|---|---|
-| `live.loop` | immer | `live::run` | offen (Phase 2) |
+| `live.loop` | immer | `live::run` (`src/live.rs`) | getestet (Phase 2b; startet in `main.rs`, wird beim Beenden abgebrochen; Live-Kanal nur mit `LIVE_WS`; Tests `tests/live.rs`, Live-Abgleich in `routes_2b.py`) |
 | `ida.loop` | immer | `ida::run` | offen (Phase 3) |
 | `untis.loop` | immer | `untis::run` | offen (Phase 3) |
 | `schedule.loop` | immer | `schedule::run` | offen (Phase 4) |
@@ -256,7 +256,7 @@ Nur belegt: `CHATS_RS_BIN=… pytest tests/test_chats.py::test_oberflaeche` (Obe
 
 ## Offen
 
-- Phase 2 bis 6 (alle API-Routen oben mit Status „offen“, alle Loops außer `compact`).
+- Phase 3 bis 6 (alle API-Routen oben mit Status „offen“, alle Loops außer `compact` und `live`). Hooks aus Phase 2b: siehe „Phase 2b → Hooks“ unten.
 - `fresh_list` im Test-Umschalter: Die autouse-Fixture `fresh_list` der conftest ruft `api.list_dirty()` (Python-Objekt) auf und wird mit `CHATS_RS_BIN` übersprungen. Phase 2 braucht dafür einen Weg, den Listen-Cache des Rust-Servers zwischen Tests zu leeren (z. B. eine Anfrage `POST /api/v1/…` wird ohnehin als Änderung gezählt und macht die Liste ungültig).
 - `Frontend` fehlt ein Verzeichnis (`css`, `fonts`, `js/ui`): Python wirft erst bei der ersten Anfrage einen Fehler (500), Rust antwortet 404 für Dateien darunter. Praktisch ohne Bedeutung (das Image enthält alle Ordner).
 
@@ -309,7 +309,52 @@ Noch keine (Phase 2 hat noch keine Routen, die sich vergleichen ließen).
 ```
 
 
-## Phase 2a (Zwischenstand, wird am Ende ersetzt)
+## Phase 2b (fertig)
+
+Gebaut: `api/send.rs` (delete_message, send mit Erwähnungen/`by`/`src`/`want_id`, `_bind_sent` direkt und im Hintergrund, react, unreact, upload mit ffmpeg → Ogg/Opus, send_attachment, edit, forward), `api/read.rs` (archive, archive_chat, mark_read mit `_read_hold`, beeper_read über Beeper-Sammelchats, read_chat mit Snapchat-Öffnen/Park-Chat/Snaps nachladen, pin, mark_unread), `api/korrektur.rs` (fix_options 30 s, looks_ok, is_question, with_qmark, word_parts, fix_haiku, fix_t5, stil, antwort), `spell.rs`, `live.rs`; dazu `difflib::opcodes`/`ratio_with`, `util::py_repr`/`py_str_any`/`py_isupper`/`py_islower`, `Store::{pref_str, has_subs, autoreads, net_autoreads, autoread_of}`, `api::{multipart_form, lax_bool}`, `Rest::upload`.
+
+- Wörterbücher: Wortlisten von pyspellchecker 0.9.1 unverändert eingebettet (`chats/server/resources/spell/de.json.gz` sha256 `79cacd2a28fa6de9089f12ffaf11c5356353ea08a1f95f078218f1e5947a9414`, `en.json.gz` sha256 `2474a48af86fd81dccea9edd0bba6cd36dd2ecedc0ae217cefcb233bba28613c`), beim ersten Gebrauch geladen. Bei einer neuen pyspellchecker-Version die beiden Dateien neu kopieren.
+- Text zerlegen (WORD, SKIP, `re.split(r"(\s+)")`, Satzende) ist von Hand nach Pythons Unicode-`\w`/`\s`/`\d` gebaut, nicht mit Rusts `regex` (dort weichen `\w` und `\s` ab).
+- Tests: `tests/routes_py.rs` (126 Vergleiche Python ↔ Rust in 6 Dienst-Paaren gegen `FakeBeeper` aus `chats/tests/conftest.py` und einen IDA/T5-Ersatz: 0 Abweichungen), `tests/diff_py.rs` (+2: Korrektur-Funktionen, ~7 300 Fälle; `repr`), `tests/live.rs` (3), Unit-Tests in `send.rs`, `korrektur.rs`, `live.rs`, `difflib.rs`, `spell.rs`.
+- `CHATS_RS_BIN=…/ida-chats pytest tests/test_chats.py -k "senden_und_antworten or reagieren or anpinnen or bearbeiten_und_weiterleiten or archivieren or test_korrektur or geloeschtes_bleibt"`: grün (8). Phase-2a-Vergleich `parity/compare.py`: unverändert 154 Anfragen, nur die 2 bekannten Phase-3-Abweichungen.
+
+### Hooks (`src/hooks.rs`), die spätere Phasen füllen
+
+| Hook | Python | Phase | Verhalten bis dahin |
+|---|---|---|---|
+| `igstories_reply` | `igstories.reply` (send, Antwort auf Story) | 5 | 501 „Noch nicht umgesetzt“; wird nie erreicht, solange `igstories_is_story_id` nie zutrifft |
+| `stats_on_chat_activity`, `stats_auto_schedule` | `stats.on_chat_activity`, `stats.auto_schedule` (send, upload, live) | 4 | nichts |
+| `keep_auto_schedule` | `keep.auto_schedule` (live) | 3 | nichts |
+| `mailcodes_from_chats` | `mailcodes.from_chats` (live) | 4 | nichts |
+| `untis_read`, `untis_deliver` | `untis.read`, `untis.deliver` (mark_read, forward) | 3 | wie Python ohne WebUntis: 400 bei kaputter ID, sonst 404 „WebUntis ist nicht verbunden“ |
+| `ida_read`, `ida_forward` | `ida.ida_read`, `ida.client().post`/`ida.start` (mark_read, forward) | 3 | wie Python ohne `IDA_URL` (ida_seen merken + Ereignis; Weiterleiten 404/500/502) |
+| `push_dismiss`, `push_new_note`, `push_send` | `push.dismiss`, `push.new_note`, `push.send` (mark_read, live) | 4 | nichts; `live::notify` baut die Meldung vollständig und übergibt sie `push_send` |
+
+`push.prefs()["snap_seen"]`, `push.has_subs`, `push.autoreads`/`net_autoreads`/`autoread_of`, `push.mutes`/`muted` lesen die Tabellen schon jetzt direkt (`store/kv.rs`), weil sie das Verhalten von read/live bestimmen.
+
+### python_only-Tests aus 2b und ihr Rust-Gegenstück
+
+| Python-Test | Rust |
+|---|---|
+| `test_chats.py::test_von_agent_gesendet_wird_markiert`, `test_gesendete_nachricht_bekommt_echte_id` | `routes_py.rs` (send mit `by`/`src`/`want_id`, 422 bei `src`) |
+| `test_chats.py::test_bild_und_sprachnachricht_senden`, `test_sprachnachricht_nicht_umgewandelt_wird_nicht_gesendet`, `test_upload_abgelehnt_steht_im_log`, `test_to_ogg_mit_echtem_ffmpeg` | `routes_py.rs` (Hochladen: Bild, Sticker, Ogg, WebM ohne ffmpeg → 422); ffmpeg selbst fehlt auf diesem Rechner (Python überspringt dort ebenso) |
+| `test_chats.py::test_korrektur_adds_question_mark_without_ai`, `test_question_mark_added`, `test_korrektur` | `routes_py.rs` (Korrektur-Phasen), `diff_py.rs::test_question_mark_added` |
+| `test_chats.py::test_gruppe_lesen_ein_fehler_haelt_die_anderen_nicht_auf` | `routes_py.rs` (Gruppe aus Chat 1 + `untis:abc`: Chat 1 wird gelesen, danach 404) |
+| `test_chats.py::test_live_meldet_geaenderten_chat` | `routes_py.rs` Phase „live“ (Ereignis `chat` mit `new`/`unread` gleich) |
+| `test_chats.py::test_snap_oeffnen`, `test_snap_nur_per_knopf`, `test_beeper_sammelchat_ueber_die_chats_dahinter_lesen` | `routes_py.rs` (Snapchat mit `snap_seen=button`, Öffnen in Beeper Desktop samt Park-Chat nach 4 s; Beeper-Sammelchat 9 mit ungelesenem, gelesenem und verschwundenem Teil → nur `POST /v1/chats/11/read`) |
+| `test_live_ws.py` (alle 5) | `live.rs` (Unit: Meldungen, Abstände, ws_url) und `tests/live.rs` (Verbinden, Drosselung) |
+
+Die Markierung `@pytest.mark.python_only` in den Python-Tests steht noch aus (Python-Dateien wurden in 2b nicht angefasst).
+
+### Abweichungen und Offen (2b)
+
+- **Fehlerliste bei 422:** Rust meldet wie in 2a nur den ersten Fehler (pydantic alle). Statuscode und erster Eintrag sind gleich.
+- **Live-Kanal-Keepalive:** wie `websockets` alle 25 s Ping, ohne Pong binnen 20 s Abriss; Fehlertexte im Log heißen anders (tungstenite statt websockets).
+- **Zeit:** `_read_hold` und `t0` beim Senden nehmen die injizierbare Uhr (`now(st)`), Python `time.monotonic()`/`time.time()`; nach außen gleich.
+- **Python-Ausnahmen bei kaputten Beeper-/IDA-Antworten** (kein Objekt, Text kein Text) werden wie in Python zur 500; nur stichprobenartig nachgebaut, wo der Code sie direkt auslöst.
+- Phase-3-Routen mit eigener Python-Quelle (`/chats/untis:…/read`, `/chats/ida/…` usw.) antworten weiter 501, Python ohne WebUntis/IDA 404 – nicht Teil von 2b und nicht verglichen.
+
+## Phase 2a (Zwischenstand)
 
 Gebaut: `mcp.rs`, `beeper.rs`, `api/{mod,shape,list,messages,merges,media,misc,link,cache}.rs`, `org.rs`, `communities.rs`, `groupav.rs`, `difflib.rs`, `pyhtml.rs`, `hooks.rs`.
 Vergleichslauf `parity/compare.py`: 154 Anfragen, nur 2 Abweichungen (beide Phase 3: `ida:`-Quelle bei /media, PUT /avatar/ida).

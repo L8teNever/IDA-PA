@@ -27,9 +27,9 @@ geändert, wenn es für den Umbau nötig ist. Das sollte nie der Fall sein.
    `cargo fmt`, `cargo clippy -- -D warnings` sauber. Kein `unwrap()` in Request-Pfaden: Fehler werden zu HTTP-Antworten.
 7. **Nicht committen und nicht pushen.** Das macht Ida über `code_commit`, wenn der Nutzer es will. Nichts auf dem Server ändern.
    Keine echten Dienste anrufen (Beeper, Google, Instagram, WhatsApp, FCM). Getestet wird nur gegen die Ersatz-Server aus den Tests.
-8. **Toolchain:** `~/.cargo/bin/cargo` (cargo 1.100). Hier gibt es keinen C-Compiler und kein Root; `~/.local/zigcc/` enthält `cc`/`ar`,
-   die `zig cc` aufrufen (für rusqlite bundled, ring usw.). Vor jedem Befehl:
-   `export PATH="$HOME/.cargo/bin:$HOME/.local/zigcc:$PATH"`. Python-Tests: `/data/projects/.venv-chats/bin/pytest` (aus `chats/`).
+8. **Toolchain:** liegt unter `/data/projects/.toolchain/` (cargo 1.100, rustup, `zigcc`/`zigar` als C-Compiler über Zig für
+   rusqlite bundled, ring usw.). Das Home-Verzeichnis wird zwischendurch zurückgesetzt, deshalb **nicht** `~/.cargo` nutzen.
+   Vor jedem Befehl: `source /data/projects/.toolchain/env.sh`. Python-Tests: `/data/projects/.venv-chats/bin/pytest` (aus `chats/`).
    Fehlt ein Python-Paket für Tests/Vergleich, dort mit `/data/projects/.venv-chats/bin/pip` installieren.
 
 ---
@@ -182,6 +182,26 @@ Rust-Tests und stehen im Routen-Dokument unter „Neu in Rust“. Der Vergleichs
   nie von selbst gesendet. Haiku wird über denselben Weg wie in `korrektur/antwort` angesprochen.
   Dafür darf (und muss) `frontend/chats/` geändert werden. Der Knopf erscheint nur, wenn der Server die Funktion anbietet,
   damit er mit dem Python-Server nicht ins Leere führt.
+- **Einmal-Ping „Sag Bescheid, wenn X …“:** Pro Chat ein Glocken-Schalter mit zwei Arten: „… online kommt“ (nur WhatsApp-Chats,
+  Online-Status aus `whatsapp`) und „… meine letzte Nachricht liest“ (wo der Messenger Lesebestätigungen schickt). Genau **ein**
+  Push über `push`, danach schaltet sich der Ping selbst ab. „Online“ heißt das **nächste** Online-Kommen: Ist die Person beim
+  Einschalten schon online, wartet der Ping auf offline → online. Gespeichert in einer neuen Tabelle (z. B. `pings`), damit er
+  einen Neustart übersteht. Der Schalter erscheint nur, wenn der Server die Funktion anbietet.
+- **„Senden, sobald X online kommt“:** In „Später senden“ neben der Uhrzeit eine Option „wenn X online kommt“, mit Rückfall
+  „spätestens um …“ (z. B. 22 Uhr). Baut auf `schedule` und dem Online-Ereignis aus `whatsapp` auf (gleiche Erkennung wie beim
+  Ping). Nur in WhatsApp-Chats anbieten. Die geplante Nachricht wird genau einmal gesendet: beim Online-Kommen oder spätestens
+  zum Rückfall-Zeitpunkt, je nachdem, was zuerst kommt.
+- **WhatsApp-Status speichern:** Wie der Speichern-Knopf bei Instagram-Storys (`igstories`), nur für WhatsApp-Status
+  (Bild/Video/Text) aus `whatsapp`. Gespeicherte Status bleiben über die 24 h hinaus im Chat sichtbar.
+- **Zurückgezogene WhatsApp-Status behalten:** Löscht jemand seinen Status, nicht sofort entfernen, sondern bis zum Ablauf
+  der 24 h behalten und mit kleinem Hinweis „zurückgezogen“ anzeigen.
+
+**Nur Oberfläche (`frontend/chats/`, kein Backend nötig, kann jederzeit gebaut werden):**
+- **Mini-Player oben:** Eine laufende Sprachnachricht spielt weiter, wenn man hochscrollt oder kurz in einen anderen Chat
+  wechselt; oben eine schmale Leiste mit Name, Fortschritt, Pause und Schließen.
+- **Animationen:** Öffnen und Schließen von Chats, Menüs, Blättern und Dialogen kurz und flüssig (150–220 ms, `--ease-out`),
+  nur `transform`/`opacity`, keine Endlos-Animationen, kein dauerhaftes `will-change`, `prefers-reduced-motion` schaltet ab.
+  Schließen entfernt das Element spätestens nach der Dauer (Timeout als Rückfall), damit nichts hängen bleibt.
 
 ---
 

@@ -75,3 +75,73 @@ pub fn untis_off() -> ApiError {
 pub fn keep_search(_key: &str, _q: &str, _kinds: &[String], _start: &str, _end: &str) -> Vec<Value> {
     vec![]
 }
+
+// ---------------- Phase 2b: Senden, Lesen, Live ----------------
+
+/// `igstories.reply` (Phase 5): Antwort auf eine Instagram-Story als echte Story-Antwort. Bis dahin 501 (kommt nie vor, solange
+/// `igstories_is_story_id` nie zutrifft).
+pub async fn igstories_reply(_chat_id: &str, _story: &str, _text: &str) -> Result<(), ApiError> {
+    Err(ApiError::new(501, "Noch nicht umgesetzt (Phase 5: igstories.reply)"))
+}
+
+/// `stats.on_chat_activity` (Phase 4): Chat für die Statistik als aktiv merken. Neutral: nichts.
+pub fn stats_on_chat_activity(_chat_id: &str, _at: &str) {}
+
+/// `stats.auto_schedule` (Phase 4): Chats der Startseite für die Statistik einplanen. Neutral: nichts.
+pub fn stats_auto_schedule(_ids: &[String]) {}
+
+/// `keep.auto_schedule` (Phase 3): aktive Chats automatisch sichern. Neutral: nichts (wie ohne `auto_keep`).
+pub fn keep_auto_schedule(_changed: &[String], _top: &[String]) {}
+
+/// `mailcodes.from_chats` (Phase 4): Bestätigungscodes aus der Chatliste merken. Neutral: nichts (wie ohne `mail_codes`).
+pub fn mailcodes_from_chats(_items: &[Value]) {}
+
+/// `untis.read` (Phase 3). Neutral wie Python ohne WebUntis: erst die ID prüfen (400), dann „nicht verbunden“ (404).
+pub fn untis_read(key: &str) -> Result<(), ApiError> {
+    if !(1..=80).contains(&key.chars().count()) || !key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+        return Err(ApiError::new(400, "Ungültige ID"));
+    }
+    Err(untis_off())
+}
+
+/// `untis.deliver` (Phase 3). Neutral wie Python ohne WebUntis: „nicht verbunden“.
+pub fn untis_deliver(_key: &str) -> Result<(), ApiError> {
+    Err(untis_off())
+}
+
+/// `ida.ida_read` (Phase 3), so wie Python sich ohne `IDA_URL` verhält: „gelesen“ merken, IDA nicht erreichbar (nur Log), Meldung weg, Bus.
+pub async fn ida_read(st: &crate::state::Shared) -> Result<(), ApiError> {
+    let at = format!("{}.999999Z", chrono::DateTime::from_timestamp(st.clock.now() as i64, 0).unwrap_or_default().format("%Y-%m-%dT%H:%M:%S"));
+    let store = st.store.clone();
+    tokio::task::spawn_blocking(move || store.kv_set("ida_seen", &at)).await.map_err(ApiError::internal)??;
+    tracing::info!(target: "ida.chats", "Ida gelesen: {}", ida_off().detail);
+    let st2 = st.clone();
+    tokio::spawn(async move { push_dismiss(&st2, "ida").await });
+    st.bus.publish(&serde_json::json!({"type": "chat", "id": "ida", "title": "Ida", "new": false, "unread": 0}));
+    Ok(())
+}
+
+/// Weiterleiten an Ida (`ida.client().post("/api/v1/uploads")` bzw. `ida.start`, Phase 3), so wie Python sich ohne `IDA_URL` verhält:
+/// mit Dateien scheitert die Anfrage an der leeren Adresse (500), ohne Dateien und ohne gemerkten Ida-Chat „nicht verbunden“ (404),
+/// mit gemerktem Chat „nicht erreichbar“ (502).
+pub fn ida_forward(has_files: bool, ida_chat: &str) -> Result<(), ApiError> {
+    if has_files {
+        return Err(ApiError::internal("Ida: Adresse fehlt (IDA_URL leer)"));
+    }
+    if ida_chat.is_empty() {
+        return Err(ida_off());
+    }
+    Err(ApiError::new(502, "Ida nicht erreichbar: UnsupportedProtocol"))
+}
+
+/// `push.dismiss` (Phase 4): Meldung am Handy wegnehmen (nur über FCM). Neutral: nichts (wie ohne angemeldete Android-App).
+pub async fn push_dismiss(_st: &crate::state::Shared, _key: &str) {}
+
+/// `push.new_note` (Phase 4): neue Meldung raus. Neutral: nichts.
+pub fn push_new_note(_key: &str) {}
+
+/// `push.send` (Phase 4): Meldung an alle angemeldeten Geräte; Anzahl zugestellt. Neutral: keine (live.notify baut die Meldung trotzdem
+/// vollständig, damit Phase 4 nur hier einsetzen muss).
+pub async fn push_send(_st: &crate::state::Shared, _payload: &Value) -> Result<usize, ApiError> {
+    Ok(0)
+}

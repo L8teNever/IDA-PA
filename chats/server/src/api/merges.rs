@@ -385,7 +385,7 @@ pub async fn dead_merges(st: Shared, r: Req) -> ApiResult<Response> {
                     }
                     let mut best_s = 0.0f64;
                     for (rnorm, w) in &refs {
-                        let (mut s, _) = score(rnorm, if mtype.is_empty() { "single" } else { &mtype }, &p.norm);
+                        let mut s = score(rnorm, if mtype.is_empty() { "single" } else { &mtype }, &p.norm).0.as_f64();
                         if s == 0.0 {
                             let ra = difflib::ratio(rnorm, &p.norm);
                             if ra >= 0.65 && rnorm.chars().count().min(p.norm.chars().count()) >= 4 {

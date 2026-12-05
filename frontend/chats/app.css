@@ -56,6 +56,8 @@ button { cursor: pointer; font: inherit; }
 .bw { display: flex; align-items: center; gap: 4px; align-self: flex-start; max-width: min(84%, 600px); }
 .bw.me { align-self: flex-end; flex-direction: row-reverse; }
 .bw.flash .b { outline: 2px solid var(--accent); }
+.day.flash { outline: 2px solid var(--accent); }
+.day[data-at] { scroll-margin-top: 72px; }
 .rep { opacity: 0; width: 32px; height: 32px; border: 0; border-radius: 50%; background: none; color: var(--muted); display: grid; place-items: center; flex: none; }
 .bw:hover .rep, .rep:focus { opacity: 1; }
 @media (pointer: coarse) { .rep { opacity: .5; } }
@@ -920,6 +922,7 @@ html, body { max-width: 100%; }
 .schips .chip[hidden] { display: none; }
 .sday input { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
 .sempty { margin-top: 40px; }
+.sjump { border-style: dashed; }
 .sday-h { font-size: 12px; color: var(--muted); padding: 10px 6px 2px; text-transform: capitalize; }
 .shit { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; border: 0; border-radius: 16px; background: var(--surface-high); color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .shit[data-net]:not([data-net=""]) { box-shadow: inset 3px 0 0 var(--acc); }
@@ -931,6 +934,7 @@ html, body { max-width: 100%; }
 .stx mark { background: color-mix(in srgb, var(--accent) 35%, transparent); color: inherit; border-radius: 3px; }
 .sthumb { width: 48px; height: 48px; border-radius: 10px; object-fit: cover; flex: none; }
 .smore { align-self: center; margin-top: 6px; }
+.sjumpb { align-self: center; display: inline-flex; align-items: center; gap: 6px; margin-bottom: 4px; }
 
 /* Eingabe in der Farbe des Netzwerks, über das gesendet wird (grün bei WhatsApp, gelb bei Snapchat …) */
 .composer[data-net]:not([data-net=""]) textarea { caret-color: var(--nc); }
@@ -959,7 +963,6 @@ html, body { max-width: 100%; }
 .ldock { position: absolute; left: 0; right: 0; bottom: calc(env(safe-area-inset-bottom) + 16px); z-index: 5; display: flex; align-items: center; justify-content: center; gap: 8px;
   padding: 0 12px; pointer-events: none; transition: transform .28s var(--ease-out, ease), opacity .2s; }
 .ldock > * { pointer-events: auto; }
-body.lsrch .ldock { display: none; }
 .dfab, .dbar { background: #1f1f1f; box-shadow: 0 6px 18px rgba(0,0,0,.55); }
 .dfab { flex: none; width: 48px; height: 48px; border: 0; border-radius: 50%; color: var(--on-surface); display: grid; place-items: center; transition: border-radius .2s var(--ease-out, ease), background-color .15s, transform .12s; }
 .dfab .ms { font-size: 22px; }
@@ -1495,7 +1498,7 @@ button.callcard:active { background: color-mix(in srgb, currentColor 10%, transp
   .srch .sfilters .schips { flex-wrap: wrap; overflow: visible; padding: 0; }
   .srch .sfilters .schips + .schips { padding-left: 10px; border-left: 1px solid var(--line); }
   .srch .ibody { max-width: none; padding-left: 24px; padding-right: 24px; display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 8px 12px; align-content: start; }
-  .srch .ibody > .sday-h, .srch .ibody > .empty, .srch .ibody > .skel, .srch .ibody > .smore, .srch .ibody > .igrid { grid-column: 1 / -1; }
+  .srch .ibody > .sday-h, .srch .ibody > .empty, .srch .ibody > .skel, .srch .ibody > .smore, .srch .ibody > .sjumpb, .srch .ibody > .igrid { grid-column: 1 / -1; }
   .srch .igrid { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
 }
 

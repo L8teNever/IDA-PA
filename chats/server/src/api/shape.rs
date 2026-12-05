@@ -26,6 +26,25 @@ macro_rules! fre {
 
 pub const EDIT_ECHO_S: f64 = 3.0;
 
+/// Python wäre hier mit einer Ausnahme (`AttributeError`/`TypeError`) ausgestiegen, weil Beeper einen Wert in unerwarteter Art liefert
+/// (z. B. `"text": 7`). Der Handler macht daraus wie Python eine 500 ohne Text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PyErr(pub &'static str);
+
+impl From<PyErr> for crate::error::ApiError {
+    fn from(e: PyErr) -> Self {
+        crate::error::ApiError::internal(e.0)
+    }
+}
+
+/// `m.get(k) or ""` muss ein Text sein, sonst scheitert Python an `.lower()`/`.strip()`/`re.sub` (`m` ist ein Objekt).
+fn need_str(m: &Value, k: &str, why: &'static str) -> Result<(), PyErr> {
+    match m.get(k) {
+        Some(v) if truthy(v) && !v.is_string() => Err(PyErr(why)),
+        _ => Ok(()),
+    }
+}
+
 // ---------------- kleine Zugriffe ----------------
 /// `m.get(k)` als Text; alles, was kein Text ist, zählt als leer.
 pub fn gs<'a>(m: &'a Value, k: &str) -> &'a str {
@@ -96,10 +115,16 @@ pub fn parse_chats(text: &str) -> (Vec<Value>, Option<String>) {
 }
 
 // ---------------- Anhänge ----------------
-pub fn kind(a: &Value) -> &'static str {
+pub fn kind(a: &Value) -> Result<&'static str, PyErr> {
+    // Python: `a.get(…)` auf etwas, das kein dict ist, und `.lower()` auf Nicht-Text scheitern
+    if !a.is_object() {
+        return Err(PyErr("kind: Anhang ist kein Objekt"));
+    }
+    need_str(a, "mimeType", "kind: mimeType ist kein Text")?;
+    need_str(a, "type", "kind: type ist kein Text")?;
     let mime = gs(a, "mimeType").to_lowercase();
     let t = gs(a, "type").to_lowercase();
-    if gb(a, "isVoiceNote") || mime.starts_with("audio/") || t == "audio" || t == "voice" {
+    Ok(if gb(a, "isVoiceNote") || mime.starts_with("audio/") || t == "audio" || t == "voice" {
         "audio"
     } else if mime.starts_with("video/") || t == "video" || gb(a, "isGif") {
         "video"
@@ -107,7 +132,7 @@ pub fn kind(a: &Value) -> &'static str {
         "image"
     } else {
         "file"
-    }
+    })
 }
 
 /// Videokreis (WhatsApp-/Telegram-Videonachricht): Beeper liefert kein eigenes Kennzeichen, nur ein quadratisches Video.
@@ -115,7 +140,7 @@ pub fn is_round(m: &Value, a: &Value) -> bool {
     let acc = gs(m, "accountID").to_lowercase();
     let sz = a.get("size").filter(|v| truthy(v)).cloned().unwrap_or(json!({}));
     (acc.contains("whatsapp") || acc.contains("telegram"))
-        && kind(a) == "video"
+        && kind(a) == Ok("video")
         && !gb(a, "isGif")
         && !gb(a, "isSticker")
         && arr(m, "attachments").len() == 1
@@ -400,7 +425,16 @@ pub fn uniq_links(links: Vec<Value>) -> Vec<Value> {
 }
 
 /// `message(m, me, names)`; `hash(src)` ist das Gedächtnis der Sticker-Kennungen (`_media_hash`).
-pub fn message(m: &Value, me: &HashSet<String>, names: &HashMap<String, String>, hash: &dyn Fn(&str) -> Option<String>) -> Value {
+/// Wo Python mit einer Ausnahme aussteigt (Nachricht kein Objekt, `text`/`type` kein Text, Anhang kein Objekt), gibt es `Err`.
+pub fn message(m: &Value, me: &HashSet<String>, names: &HashMap<String, String>, hash: &dyn Fn(&str) -> Option<String>) -> Result<Value, PyErr> {
+    if !m.is_object() {
+        return Err(PyErr("message: Nachricht ist kein Objekt"));
+    }
+    need_str(m, "text", "message: text ist kein Text")?;
+    need_str(m, "type", "message: type ist kein Text")?;
+    for a in arr(m, "attachments") {
+        kind(a)?;
+    }
     let text_raw = gs(m, "text");
     let mut o = Map::new();
     o.insert("read_by".into(), Value::Array(seen_by(m, me, names)));
@@ -432,14 +466,13 @@ pub fn message(m: &Value, me: &HashSet<String>, names: &HashMap<String, String>,
     o.insert("at_me".into(), json!(mentions.iter().any(|x| x.as_str() == Some("@room") || x.as_str().is_some_and(|s| me.contains(s)))));
     let files: Vec<Value> = arr(m, "attachments")
         .iter()
-        .filter(|a| a.is_object())
         .map(|a| {
             let s = a.get("srcURL").filter(|v| truthy(v)).or_else(|| a.get("id"));
             let size = a.get("size").filter(|v| truthy(v)).cloned().unwrap_or(json!({}));
             let tr = a.get("transcription").filter(|v| truthy(v)).and_then(|t| t.get("transcription")).filter(|v| truthy(v)).map(py_str).unwrap_or_default();
             let mut f = Map::new();
             f.insert("src".into(), s.cloned().unwrap_or(Value::Null));
-            f.insert("kind".into(), json!(kind(a)));
+            f.insert("kind".into(), json!(kind(a).unwrap_or("file"))); // oben schon geprüft
             f.insert("mime".into(), a.get("mimeType").filter(|v| truthy(v)).cloned().unwrap_or(json!("")));
             f.insert("name".into(), a.get("fileName").filter(|v| truthy(v)).cloned().unwrap_or(json!("")));
             f.insert("size".into(), a.get("fileSize").filter(|v| truthy(v)).cloned().unwrap_or(json!(0)));
@@ -473,7 +506,7 @@ pub fn message(m: &Value, me: &HashSet<String>, names: &HashMap<String, String>,
         })
         .collect();
     o.insert("links".into(), Value::Array(uniq_links(links).into_iter().take(3).collect()));
-    Value::Object(o)
+    Ok(Value::Object(o))
 }
 
 // ---------------- Vorschau / letzte Nachricht ----------------
@@ -491,9 +524,13 @@ pub fn kind_name(t: &str) -> &'static str {
     }
 }
 
-/// `preview(p, group)`; `None`/kein Objekt gibt `Null`.
-pub fn preview(p: Option<&Value>, group: bool) -> Value {
-    let Some(p) = p.filter(|p| p.is_object()) else { return Value::Null };
+/// `preview(p, group)`; `None`/kein Objekt gibt `Null`. `Err`, wo Python aussteigt (`text` bzw. bei Gruppen `senderName` kein Text).
+pub fn preview(p: Option<&Value>, group: bool) -> Result<Value, PyErr> {
+    let Some(p) = p.filter(|p| p.is_object()) else { return Ok(Value::Null) };
+    need_str(p, "text", "preview: text ist kein Text")?;
+    if group && !gb(p, "isSender") {
+        need_str(p, "senderName", "preview: senderName ist kein Text")?;
+    }
     let text = py_strip(&squash_ws(&plain(gs(p, "text")))).to_string();
     let text = head_chars(&text, 140).to_string();
     let mine = gb(p, "isSender");
@@ -505,7 +542,7 @@ pub fn preview(p: Option<&Value>, group: bool) -> Value {
             out["kind"] = json!(kind_name(&py_str(&p["type"]).to_uppercase()));
         }
     }
-    out
+    Ok(out)
 }
 
 /// Neueste Nachricht für die Vorschau: Gelöschtes (bei Beeper oder hier) zählt nicht, Reaktionen schon – außer auf Gelöschtes oder auf
@@ -576,11 +613,26 @@ mod tests {
     }
 
     #[test]
+    fn python_steigt_aus() {
+        // wo Python eine Ausnahme wirft (→ 500), meldet Rust `Err`
+        assert!(kind(&Value::Null).is_err());
+        assert!(kind(&json!({"mimeType": 5})).is_err());
+        assert_eq!(kind(&json!({"mimeType": 0, "type": ""})), Ok("file"));
+        assert!(message(&json!({"text": 7}), &noset(), &HashMap::new(), &|_| None).is_err());
+        assert!(message(&json!({"attachments": [null]}), &noset(), &HashMap::new(), &|_| None).is_err());
+        assert!(message(&json!("x"), &noset(), &HashMap::new(), &|_| None).is_err());
+        assert!(preview(Some(&json!({"text": 7})), false).is_err());
+        assert!(preview(Some(&json!({"text": "a", "senderName": 3})), true).is_err());
+        assert!(preview(Some(&json!({"text": "a", "senderName": 3, "isSender": true})), true).is_ok());
+        assert_eq!(preview(Some(&json!("x")), true), Ok(Value::Null));
+    }
+
+    #[test]
     fn nachricht_form() {
         let m = json!({"id": "9", "timestamp": "2026-11-12T10:40:00Z", "senderID": "@luka:x", "senderName": "Luka", "type": "VOICE", "text": "", "isSender": false,
                        "attachments": [{"srcURL": "mxc://x/voice", "type": "audio", "mimeType": "audio/ogg", "isVoiceNote": true, "duration": 12, "transcription": {"transcription": " Hallo "}}],
                        "reactions": [{"reactionKey": "👍", "isSender": true}, {"reactionKey": "👍"}]});
-        let o = message(&m, &noset(), &HashMap::new(), &|_| None);
+        let o = message(&m, &noset(), &HashMap::new(), &|_| None).expect("gültige Nachricht");
         assert_eq!(o["files"][0]["transcript"], "Hallo");
         assert_eq!(o["files"][0]["duration"], 12);
         assert_eq!(o["reactions"], json!([{"key": "👍", "n": 2, "mine": true}]));

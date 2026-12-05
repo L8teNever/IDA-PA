@@ -924,8 +924,18 @@ const inLabel = (l, c) => l.chats.some((x) => x.id === c.id || (c.merged || []).
 const snapNet = (c) => /snapchat/i.test(String(c?.network || ""));
 const isSnapChat = (c) => !!c && (snapNet(c) || (c.merged || []).some(snapNet));
 const snapNew = (c) => (c?.merged ? c.merged.filter(snapNet) : snapNet(c) ? [c] : []).some((m) => left(m) || snapsLeft(m));
+// Liste „Unbeantwortet“: Einzelchats, in denen zuletzt jemand anderes geschrieben hat (keine Reaktion) und du noch nicht geantwortet hast –
+// höchstens 30 Tage zurück, ohne eigene Chats (Ida, Untis, gesicherte) und ohne Ausgeblendete; Gruppen nicht, dort ist nicht alles an dich
+const OPEN_DAYS = 30;
+function unanswered(c) {
+  const l = c?.last;
+  if (!l || l.mine || l.kind === "reaction" || c.type === "group" || ownChat(c.id) || visOf(c) === "hidden") return false;
+  const at = Date.parse(l.at || c.at || "");
+  return !at || Date.now() - at < OPEN_DAYS * 864e5;
+}
 function shown(c) {
   if (S.q || S.f === "archive") return true;
+  if (S.f === "open") return unanswered(c);
   if (S.f === "snap") return isSnapChat(c);
   if (S.f === "wast") return [c, ...(c.merged || [])].some((m) => waSt(m)?.n || WA_CHATS.get(m.id)?.n);
   const l = labelOf(); if (l) return inLabel(l, c);
@@ -1524,7 +1534,8 @@ function openSearch({ bm = false } = {}) {
       <label class="sfield"><span class="ms">search</span><input id="sq" type="search" placeholder="In ${esc(clean(c.title || "Chat"))} suchen" enterkeyhint="search" autocomplete="off"></label></div>
     <div class="sfilters"><div class="schips">${SR_KINDS.map(([k, t, ic]) => `<button class="chip ${k === "" ? "on" : ""}" data-kind="${k}"><span class="ms">${ic}</span>${t}</button>`).join("")}</div>${nets}
       <div class="schips"><button class="chip ${bm ? "on" : ""}" data-s="bm"><span class="ms">bookmark</span>Gemerkt</button><label class="chip sday"><span class="ms">calendar_today</span><span id="sdayt">Datum</span><input id="sday" type="date" max="${new Date().toLocaleDateString("sv")}"></label>
-      <button class="chip" data-s="noday" hidden><span class="ms">close</span>Tag entfernen</button></div></div>
+      <button class="chip" data-s="noday" hidden><span class="ms">close</span>Tag entfernen</button>
+      <label class="chip sday sjump" title="Im Verlauf an den Anfang dieses Tages springen"><span class="ms">history</span>Zu Datum springen<input id="sjump" type="date" max="${new Date().toLocaleDateString("sv")}"></label></div></div>
     <div class="ibody" id="sres"><div class="empty sempty"><span class="ms">manage_search</span>Suchbegriff eingeben, Medienart oder Tag wählen</div></div>`;
   $("#conv").append(el);
   const path = `${urlFor(c.id)}/suche`;
@@ -1535,6 +1546,7 @@ function openSearch({ bm = false } = {}) {
   q.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => { SR.q = q.value.trim(); runSearch(); }, 350); });
   q.addEventListener("keydown", (e) => { if (e.key === "Enter") { clearTimeout(t); SR.q = q.value.trim(); runSearch(); q.blur(); } });
   el.querySelector("#sday").addEventListener("change", (e) => { SR.day = e.target.value; runSearch(); });
+  el.querySelector("#sjump").addEventListener("change", (e) => { const v = e.target.value; e.target.value = ""; if (v) jumpDay(v); });
   el.addEventListener("click", (e) => {
     const k = e.target.closest("[data-kind]"), o = e.target.closest("[data-only]"), a = e.target.closest("[data-s]")?.dataset.s;
     if (k) { SR.media = k.dataset.kind; el.querySelectorAll("[data-kind]").forEach((b) => b.classList.toggle("on", b === k)); return runSearch(); }
@@ -1543,6 +1555,7 @@ function openSearch({ bm = false } = {}) {
     if (a === "noday") { SR.day = ""; el.querySelector("#sday").value = ""; return runSearch(); }
     if (a === "bm") { SR.bm = !SR.bm; e.target.closest("[data-s=bm]").classList.toggle("on", SR.bm); return runSearch(); }
     if (a === "more") return runSearch(true);
+    if (a === "jumpday") return SR.day && jumpDay(SR.day);
     const hit = e.target.closest("[data-hit]"); if (hit) return openHit(SR.items[+hit.dataset.hit], hit);
   });
   if (bm) runSearch();
@@ -1594,6 +1607,7 @@ function drawSearch(err = "") {
       return `${head}<button class="shit" data-hit="${i}"${net !== null ? ` data-net="${net}"` : ""}><span class="it"><b>${m.mine ? "Du" : esc(clean(m.sender) || clean(c?.title || ""))}${net ? ` <span class="snet">${esc(netName((c.merged.find((x) => x.id === m.chat) || {}).network))}</span>` : ""}<small>${m.at ? fmtTime.format(new Date(m.at)) : ""}</small></b><span class="stx">${what}</span>${note ? `<span class="snote"><span class="ms">sticky_note_2</span>${hl(note)}</span>` : m.bookmark || isBm(m) ? '<span class="snote"><span class="ms">bookmark</span>Gemerkt</span>' : ""}</span>${thumb}</button>`;
     }).join("");
   }
+  if (SR.day) html = `<button class="btn sjumpb" data-s="jumpday"><span class="ms">history</span>Im Verlauf zu diesem Tag springen</button>${html}`;
   box.innerHTML = html + (SR.next ? `<button class="btn smore" data-s="more">${SR.busy ? "Lädt …" : "Mehr laden"}</button>` : "");
 }
 async function openHit(m, el) {
@@ -1622,6 +1636,40 @@ async function openHit(m, el) {
   if (history.state?.srch && history.state?.info && $("#info")) { history.go(-2); dropSrch(); dropInfo(); }   // Suche kam aus der Info-Seite: beide zu
   else { closeSrch(); if ($("#info")) closeInfo(); }
   setTimeout(() => { const b = find(); if (!b) return; b.scrollIntoView({ block: "center" }); b.classList.add("flash"); setTimeout(() => b.classList.remove("flash"), 1600); }, 260);
+}
+// Zu einem Datum springen („Was war am 14.10.?“): ältere Seiten nachladen, bis der Verlauf vor diesem Tag beginnt, dann zum Tag scrollen.
+// Nur mit dem, was /messages ohnehin liefert – kein eigener Server-Endpunkt (läuft so mit Python und Rust gleich).
+let JUMPING = false;
+async function jumpDay(day) {
+  const id = S.id, t0 = new Date(`${day}T00:00:00`).getTime(), t1 = t0 + 864e5; if (!id || isNaN(t0) || JUMPING) return;
+  const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  const label = fmtDay.format(new Date(t0)) + (new Date(t0).getFullYear() !== new Date().getFullYear() ? ` ${new Date(t0).getFullYear()}` : "");
+  const first = () => { const m = S.msgs.find((x) => x.at); return m ? new Date(m.at).getTime() : Infinity; };
+  JUMPING = true;
+  try {
+    if (first() >= t0 && S.more) toast(`Lade den Verlauf bis ${label} …`);
+    let n = 0, still = 0;
+    while (first() >= t0 && S.more && S.id === id && n++ < 400 && still < 6) {
+      while (olderBusy) await wait(80);
+      const before = S.oldest;
+      await loadMsgs({ older: true });
+      still = S.oldest === before ? still + 1 : 0;
+      if (n % 10 === 0 && first() >= t0 && S.more) toast(`Lade den Verlauf bis ${label} … (${S.msgs.length} Nachrichten geladen)`);
+    }
+  } finally { JUMPING = false; }
+  if (S.id !== id) return;
+  if (first() >= t0 && S.more) return toast(`${label} liegt zu weit zurück`);
+  const hit = S.msgs.find((x) => x.at && new Date(x.at).getTime() >= t0);
+  if (!hit) return toast(`Seit ${label} gibt es hier keine Nachrichten`);
+  const ht = new Date(hit.at).getTime();
+  if (history.state?.srch && history.state?.info && $("#info")) { history.go(-2); dropSrch(); dropInfo(); }
+  else { closeSrch(); if ($("#info")) closeInfo(); }
+  if (ht >= t1) toast(first() >= t0 ? `Der Chat beginnt erst am ${fmtDay.format(new Date(ht))}` : `Am ${label} gab es keine Nachrichten – hier geht es danach weiter`);
+  setTimeout(() => {
+    const d = [...document.querySelectorAll("#msgs .day[data-at]")].find((x) => new Date(x.dataset.at).getTime() >= t0);
+    const b = d || document.getElementById(`m-${hit.id}`); if (!b) return;
+    b.scrollIntoView({ block: "start" }); b.classList.add("flash"); setTimeout(() => b.classList.remove("flash"), 1600);
+  }, 260);
 }
 // Nachricht, auf die Ida verweist (chats_zeigen): Zitat-Karte im Ida-Chat, Antippen springt dorthin. Gleiche Felder wie in der IDA-App.
 let NET_OF_NAME = null;   // „Snapchat“ → snapchat (erst beim ersten Zeichnen: NET_NAME steht weiter unten)
@@ -1809,7 +1857,7 @@ function drawList() {
   if (navigator.setAppBadge) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
   if (!rest.length && !pinned.length && !S.next) {
     const [ic, t] = S.q ? ["search_off", S.busyQ ? "Suche …" : "Nichts gefunden."] : lb ? ["label", `Noch niemand in „${esc(lb.name)}“. Chat lange drücken → Listen.`]
-      : S.f === "hidden" ? ["visibility", "Nichts ausgeblendet."] : S.f === "unread" ? ["done_all", "Alles gelesen."] : S.f === "snap" ? ["photo_camera", "Keine Snapchat-Chats."] : S.f === "wast" ? ["motion_photos_on", WA.state && WA.state !== "verbunden" ? "WhatsApp ist nicht verbunden (Einstellungen → Konten & Dienste)." : "Gerade hat niemand einen Status."] : ["forum", "Keine Chats."];
+      : S.f === "hidden" ? ["visibility", "Nichts ausgeblendet."] : S.f === "unread" ? ["done_all", "Alles gelesen."] : S.f === "open" ? ["mark_chat_read", "Alles beantwortet."] : S.f === "snap" ? ["photo_camera", "Keine Snapchat-Chats."] : S.f === "wast" ? ["motion_photos_on", WA.state && WA.state !== "verbunden" ? "WhatsApp ist nicht verbunden (Einstellungen → Konten & Dienste)." : "Gerade hat niemand einen Status."] : ["forum", "Keine Chats."];
     $("#list").innerHTML = `<div class="empty"><span class="ms">${ic}</span>${t}</div>`; return;
   }
   const row = (c, pin) => `<div class="row ${left(c) ? "unread" : ""} ${c.id === S.id ? "sel" : ""}" data-id="${esc(c.id)}">
@@ -1853,8 +1901,8 @@ $("#list").addEventListener("click", (e) => {
   if (isComm(r.dataset.id)) return commSheet(r.dataset.id);
   go(r.dataset.id);
 });
-// Filter (Alle / Ungelesen / Ausgeblendet / Archiv / eigene Listen) hinter dem Filter-Knopf links in der Leiste unten; das Menü klappt nach oben auf
-const FILTERS = [["all", "forum", "Alle"], ["unread", "mark_chat_unread", "Ungelesen"], ["snap", "photo_camera", "Snapchat"], ["wast", "motion_photos_on", "Status"], ["igst", "auto_stories", "Instagram"], ["hidden", "visibility_off", "Ausgeblendet"], ["archive", "archive", "Archiv"]];
+// Filter (Alle / Ungelesen / Unbeantwortet / Ausgeblendet / Archiv / eigene Listen) hinter dem Filter-Knopf links in der Leiste unten; das Menü klappt nach oben auf
+const FILTERS = [["all", "forum", "Alle"], ["unread", "mark_chat_unread", "Ungelesen"], ["open", "reply", "Unbeantwortet"], ["snap", "photo_camera", "Snapchat"], ["wast", "motion_photos_on", "Status"], ["igst", "auto_stories", "Instagram"], ["hidden", "visibility_off", "Ausgeblendet"], ["archive", "archive", "Archiv"]];
 const filters = () => [...FILTERS, ...ORG.labels.map((l) => [`l:${l.id}`, "label", l.name])];
 // Punkt am Filter-Knopf und im Menü: jemand hat eine Story (Instagram) oder einen Status (WhatsApp), den du noch nicht gesehen hast
 const storyNew = (f) => f === "igst" ? !!IG_TRAY.enabled && (IG_TRAY.items || []).some((it) => igtLive(it) && !igtSeen(it)) : f === "wast" && [...WA_CHATS.values()].some((x) => !x.seen);
@@ -1869,7 +1917,7 @@ function setFilter(f, push = true) {
   // Listen und „Ausgeblendet“ brauchen dieselbe Liste wie „Alle“ – dann nicht neu laden, nur anders filtern
   // „Ungelesen“ ebenso: die Zahlen stehen schon in der geladenen Liste, also sofort filtern; im Hintergrund holt der Dienst ungelesene Chats
   // dazu, die weiter unten (nicht geladen) liegen, und mischt sie ein – die volle Liste bleibt dabei erhalten (S.full)
-  const same = (x) => x === "all" || x === "hidden" || x === "snap" || x === "wast" || x === "igst" || x.startsWith("l:") || (x === "unread" && S.full);
+  const same = (x) => x === "all" || x === "open" || x === "hidden" || x === "snap" || x === "wast" || x === "igst" || x.startsWith("l:") || (x === "unread" && S.full);
   const reuse = same(f) && same(S.f) && S.chats.length;
   S.f = f; fbtnState();
   if (f === "wast") waChats();
@@ -1904,12 +1952,12 @@ $("#q").addEventListener("input", () => {
 // Chat-Suche: hinter dem Such-Knopf rechts unten, mit eigener Adresse (…/suche), damit die Zurück-Taste sie wieder schließt
 const readLsrch = () => location.pathname.slice(BASE.length) === "suche";
 function showLsrch(on) {
-  $("#tools").hidden = !on; document.body.classList.toggle("lsrch", on);
+  $("#tools").hidden = !on; document.body.classList.toggle("lsrch", on); $("#sbtn").classList.toggle("on", on);
   if (on) { $("#q").focus(); return; }
   clearTimeout(qT); $("#q").blur();
   if ($("#q").value || S.q) { $("#q").value = ""; restoreList(); }
 }
-$("#sbtn").onclick = () => { if (!readLsrch()) pushView({ lsrch: true }, "", `${BASE}suche`); showLsrch(true); };
+$("#sbtn").onclick = () => { if (document.body.classList.contains("lsrch")) return $("#qback").click(); if (!readLsrch()) pushView({ lsrch: true }, "", `${BASE}suche`); showLsrch(true); };
 $("#qback").onclick = () => { if (history.state?.lsrch) history.back(); else { history.replaceState(null, "", urlFor(null)); showLsrch(false); } };
 $("#q").addEventListener("keydown", (e) => { if (e.key === "Escape") $("#qback").click(); });
 $("#setbtn").onclick = () => openSett();
@@ -2925,7 +2973,7 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
     const m = L[i];
     if (unFrom >= 0 && i >= unFrom) { html += `<div class="unsep" id="unsep"><span>${left(cur())} ungelesen</span></div>`; unFrom = -1; }
     const k = m.at ? dayKey(m.at) : last;
-    if (k !== last) { last = k; html += `<div class="day">${esc(fmtDay.format(new Date(m.at)))}</div>`; }
+    if (k !== last) { last = k; html += `<div class="day" data-at="${esc(m.at)}">${esc(fmtDay.format(new Date(m.at)))}</div>`; }
     let j = i, files = null;   // Bilder-/Video-Folge vom selben Absender innerhalb von 3 Minuten → ein Stapel
     CLIPS.delete(m.id); ALBUMS.delete(m.id);
     // Gleiche Nachricht mehrmals hintereinander: nur die neueste zeigen, mit „n×“ (vor dem Album, sonst würden gleiche Bilder ein Stapel)
