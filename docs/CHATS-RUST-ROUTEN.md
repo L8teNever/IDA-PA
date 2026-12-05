@@ -1,6 +1,6 @@
 # IDA Chats in Rust – Routen und Stand
 
-Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). **Phase 4: `push`, `schedule`, `stt`, `stats` und `export` fertig** (offen: `smartcopy`, `mailcodes`, `snapdb`) (`src/push.rs`: Web Push RFC 8291/8292, FCM). **Phase 3 fertig**: `src/ida.rs` (Loop `ida::run`), `src/keep.rs` (automatische Sicherung über `live`), `src/untis.rs` (Loop `untis::run`). Phase 4 bis 6 sind offen.
+Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). **Phase 4: `push`, `schedule`, `stt`, `stats`, `export`, `smartcopy` und `mailcodes` fertig** (offen: `snapdb`, braucht `BEEPER_SSH`) (`src/push.rs`: Web Push RFC 8291/8292, FCM). **Phase 3 fertig**: `src/ida.rs` (Loop `ida::run`), `src/keep.rs` (automatische Sicherung über `live`), `src/untis.rs` (Loop `untis::run`). Phase 4 bis 6 sind offen.
 Status: *offen* / *fertig* / *getestet* / *Abweichung*. „getestet“ = durch einen Rust-Test oder den Vergleich mit Python belegt.
 
 ## Phase 1: was da ist
@@ -196,8 +196,8 @@ Alles liegt in `chats/server/` (Crate `ida-chats`, Binary `ida-chats`, Bibliothe
 | GET | `/api/v1/transcript` | stt.py:206 (`transcript`) | src/stt.rs | getestet | `tests/test_stt.py` gegen Rust (Ereignisse über SSE, `conftest.BusTap`) |
 | GET | `/api/v1/stt/cloud` | stt.py:231 (`cloud_models`) | src/stt.rs | getestet | `tests/test_stt.py` gegen Rust (Ereignisse über SSE, `conftest.BusTap`) |
 | GET | `/api/v1/stt/local` | stt.py:245 (`local_status`) | src/stt.rs | getestet | `tests/test_stt.py` gegen Rust (Ereignisse über SSE, `conftest.BusTap`) |
-| POST | `/api/v1/smartcopy` | smartcopy.py:194 (`smartcopy`) | smartcopy.rs (Phase 4) | offen |  |
-| GET | `/api/v1/codes` | mailcodes.py:121 (`codes`) | mailcodes.rs (Phase 4) | offen |  |
+| POST | `/api/v1/smartcopy` | smartcopy.py:194 (`smartcopy`) | src/smartcopy.rs | getestet | `tests/test_smartcopy.py` (Ersatz-IDA über `rust_with_env`, beide Server) |
+| GET | `/api/v1/codes` | mailcodes.py:121 (`codes`) | src/mailcodes.rs | getestet | `tests/test_mailcodes.py::test_http_mailcodes_rust` (Ersatz-Mail-Dienst) |
 | GET | `/api/v1/push` | push.py:425 (`push_key`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
 | POST | `/api/v1/push/subscribe` | push.py:430 (`subscribe`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
 | POST | `/api/v1/push/unsubscribe` | push.py:441 (`unsubscribe`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
@@ -240,7 +240,7 @@ Alles liegt in `chats/server/` (Crate `ida-chats`, Binary `ida-chats`, Bibliothe
 | `ida.loop` | immer | `ida::run` | offen (Phase 3) |
 | `untis.loop` | immer | `untis::run` | offen (Phase 3) |
 | `schedule.loop` | immer | `schedule::run` | offen (Phase 4) |
-| `mailcodes.loop` | immer | `mailcodes::run` | offen (Phase 4) |
+| `mailcodes.loop` | immer | `mailcodes::run` | gebaut |
 | `stats.startup_loop` | `archive_poll_s > 0` | `stats::startup` | gebaut |
 | `igstories.loop` | `igstories_url` gesetzt | `igstories::run` | offen (Phase 5) |
 | `whatsapp.loop`, `whatsapp.typing_loop` | `whatsapp_url` gesetzt | `whatsapp::run`, `typing_loop` | offen (Phase 5) |
@@ -324,11 +324,11 @@ Gebaut: `api/send.rs` (delete_message, send mit Erwähnungen/`by`/`src`/`want_id
 |---|---|---|---|
 | `igstories_reply` | `igstories.reply` (send, Antwort auf Story) | 5 | 501 „Noch nicht umgesetzt“; wird nie erreicht, solange `igstories_is_story_id` nie zutrifft |
 | `stats_on_chat_activity`, `stats_auto_schedule` | `stats.on_chat_activity`, `stats.auto_schedule` (send, upload, live) | 4 | **gebaut** (`src/stats.rs`) |
-| `keep_auto_schedule` | `keep.auto_schedule` (live) | 3 | nichts |
-| `mailcodes_from_chats` | `mailcodes.from_chats` (live) | 4 | **gebaut** (`src/stats.rs`) |
-| `untis_read`, `untis_deliver` | `untis.read`, `untis.deliver` (mark_read, forward) | 3 | wie Python ohne WebUntis: 400 bei kaputter ID, sonst 404 „WebUntis ist nicht verbunden“ |
-| `ida_read`, `ida_forward` | `ida.ida_read`, `ida.client().post`/`ida.start` (mark_read, forward) | 3 | wie Python ohne `IDA_URL` (ida_seen merken + Ereignis; Weiterleiten 404/500/502) |
-| `push_dismiss`, `push_new_note`, `push_send` | `push.dismiss`, `push.new_note`, `push.send` (mark_read, live) | 4 | nichts; `live::notify` baut die Meldung vollständig und übergibt sie `push_send` |
+| `keep_auto_schedule` | `keep.auto_schedule` (live) | 3 | **gebaut** (`live` ruft `keep::auto_schedule` direkt) |
+| `mailcodes_from_chats` | `mailcodes.from_chats` (live) | 4 | **gebaut** (`src/mailcodes.rs`; noch ohne eigenen Rust-Test, Python: `test_from_chats`) |
+| `untis_read`, `untis_deliver` | `untis.read`, `untis.deliver` (mark_read, forward) | 3 | **gebaut** (`src/untis.rs`) |
+| `ida_read`, `ida_forward` | `ida.ida_read`, `ida.client().post`/`ida.start` (mark_read, forward) | 3 | **gebaut** (`src/ida.rs`) |
+| `push_dismiss`, `push_new_note`, `push_send` | `push.dismiss`, `push.new_note`, `push.send` (mark_read, live) | 4 | **gebaut** (`src/push.rs`) |
 
 `push.prefs()["snap_seen"]`, `push.has_subs`, `push.autoreads`/`net_autoreads`/`autoread_of`, `push.mutes`/`muted` lesen die Tabellen schon jetzt direkt (`store/kv.rs`), weil sie das Verhalten von read/live bestimmen.
 
@@ -364,7 +364,7 @@ Vergleichslauf `parity/compare.py`: 154 Anfragen, nur 2 Abweichungen (beide Phas
 
 Aufruf aus `chats/`: `CHATS_RS_BIN=$PWD/server/target/debug/ida-chats pytest -m "not python_only" tests/test_chats.py tests/test_dm.py tests/test_edits.py tests/test_edit_rule.py tests/test_last_shown.py tests/test_groupav.py tests/test_live_ws.py tests/test_ida.py`
 
-- Ergebnis aller Testdateien gegen Rust: 122 grün, 39 rot – die roten gehören nur zu noch nicht umgezogenen Modulen (`test_igstories` 6, `test_smartcopy` 25, `test_whatsapp` 8). `test_stats.py`: die zwei Tests mit Monkeypatch auf `api.fetch_messages` sind `python_only`, ihre Gegenstücke `test_http_stats_*` laufen über den Ersatz-Beeper (`fake.chat_msgs`) auf beiden Servern. `test_export.py` genauso: `test_http_export_*` über `fake.chat_msgs` (mehrere Seiten) und `fake.chat_meta`. Früher: 82 grün, 0 rot. Die 4 roten gehören zu späteren Phasen: `test_bild_und_sprachnachricht` (stt, Phase 4), `test_spaeter_senden_anlegen_aendern_loeschen` (schedule, Phase 4), `test_automatisch_gelesen_pro_app` und `test_prefs_keys_roundtrip` (push, Phase 4).
+- Ergebnis aller Testdateien gegen Rust: 146 grün, 14 rot – die roten gehören nur zu noch nicht umgezogenen Modulen (`test_igstories` 6, `test_whatsapp` 8). `test_smartcopy.py` startet unter Rust per `rust_with_env(ida_url=…)` einen eigenen Server; `test_mailcodes.py`: `test_check`/`test_from_chats` sind `python_only`, dafür `test_http_mailcodes_rust`. `test_stats.py`: die zwei Tests mit Monkeypatch auf `api.fetch_messages` sind `python_only`, ihre Gegenstücke `test_http_stats_*` laufen über den Ersatz-Beeper (`fake.chat_msgs`) auf beiden Servern. `test_export.py` genauso: `test_http_export_*` über `fake.chat_msgs` (mehrere Seiten) und `fake.chat_meta`. Früher: 82 grün, 0 rot. Die 4 roten gehören zu späteren Phasen: `test_bild_und_sprachnachricht` (stt, Phase 4), `test_spaeter_senden_anlegen_aendern_loeschen` (schedule, Phase 4), `test_automatisch_gelesen_pro_app` und `test_prefs_keys_roundtrip` (push, Phase 4).
 - 28 Tests sind jetzt mit `python_only` markiert, weil sie Python-Innereien ersetzen (`monkeypatch.setattr(api, "rest_get" | "fetch_messages" | "rest_chats" | …)`, `bus.subscribe()`, `api.RANGE_CHUNK`). Gegen Rust konnten sie nie laufen.
   **Offen:** Für diese Fälle fehlen noch Rust-Gegenstücke (am besten über den Ersatz-Beeper in `conftest.py` statt über Monkeypatch): Merges, `about`, Lesezeichen, `chats/alive`, Pins mit lokaler ID, angepinnte Nachrichten, Sammelchat aufteilen, tote Zusammenführungen, Lesen über Geräte, WhatsApp-Kanal/nur lesen, Communities, Range mit kleinem `RANGE_CHUNK`, Bearbeiten abgelehnt.
 - Neu: `conftest.rust_with_env(client, **env)` startet für einen Test einen zweiten Rust-Server mit geänderten Einstellungen (gleiche chats.db) – so laufen Tests, die in Python `get_settings()` umbiegen, auch gegen Rust (`test_ida.py`).

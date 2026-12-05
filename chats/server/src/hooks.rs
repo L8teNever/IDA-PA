@@ -87,8 +87,10 @@ pub async fn stats_refresh_if_complete(st: &crate::state::Shared, cid: &str) {
     crate::stats::refresh_if_complete(st, cid).await
 }
 
-/// `mailcodes.from_chats` (Phase 4): Bestätigungscodes aus der Chatliste merken. Neutral: nichts (wie ohne `mail_codes`).
-pub fn mailcodes_from_chats(_items: &[Value]) {}
+/// `mailcodes.from_chats`: Bestätigungscodes aus der Chatliste merken.
+pub fn mailcodes_from_chats(st: &crate::state::Shared, items: &[Value]) {
+    crate::mailcodes::from_chats(st, items)
+}
 
 /// `push.dismiss` (Phase 4): Meldung am Handy wegnehmen (nur über FCM). Neutral: nichts (wie ohne angemeldete Android-App).
 pub async fn push_dismiss(st: &crate::state::Shared, key: &str) {

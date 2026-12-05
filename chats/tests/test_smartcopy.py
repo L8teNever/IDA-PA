@@ -1,5 +1,6 @@
 """Smart Copy: Nachricht in kopierbare Teile zerlegen (einfache Erkennung + Claude Haiku über IDA)."""
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -34,14 +35,22 @@ class FakeIda:
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
 
+RUST = bool(os.environ.get("CHATS_RS_BIN"))
+
+
 @pytest.fixture()
 def ida(client, monkeypatch):
     from app import smartcopy
     from app.config import get_settings
     f = FakeIda()
+    if RUST:   # Rust-Server: eigener Prozess mit IDA_URL auf die Ersatz-IDA (frischer Speicher)
+        from tests.conftest import rust_with_env
+        with rust_with_env(client, ida_url=f.url):
+            yield f
+        return
     monkeypatch.setattr(get_settings(), "ida_url", f.url)
     smartcopy._cache.clear()
-    return f
+    yield f
 
 
 def post(client, text, fast=False):
@@ -125,6 +134,13 @@ def test_haiku_kaputt_oder_am_limit_einfache_erkennung(client, ida, ok, text):
 def test_ida_nicht_erreichbar_oder_nicht_eingerichtet(client, ida, monkeypatch):
     from app import smartcopy
     from app.config import get_settings
+    if RUST:
+        from tests.conftest import rust_with_env
+        with rust_with_env(client, ida_url="http://127.0.0.1:9"):   # niemand zu Hause
+            assert post(client, EPIC)["engine"] == "lokal"
+        with rust_with_env(client, ida_url=""):
+            assert post(client, EPIC)["engine"] == "lokal"
+        return
     monkeypatch.setattr(get_settings(), "ida_url", "http://127.0.0.1:9")   # niemand zu Hause
     assert post(client, EPIC)["engine"] == "lokal"
     monkeypatch.setattr(get_settings(), "ida_url", "")

@@ -338,6 +338,8 @@ fn handler(module: &str, name: &str) -> Option<Handler> {
         ("stt", "transcript") => h!(crate::stt::transcript),
         ("stt", "cloud_models") => h!(crate::stt::cloud_models),
         ("stt", "local_status") => h!(crate::stt::local_status),
+        ("smartcopy", "smartcopy") => h!(crate::smartcopy::smartcopy),
+        ("mailcodes", "codes") => h!(crate::mailcodes::codes),
         ("export", "start") => h!(crate::export::start),
         ("export", "status") => h!(crate::export::status),
         ("export", "file") => h!(crate::export::file),

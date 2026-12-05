@@ -100,6 +100,10 @@ pub struct AppState {
     pub stats: crate::stats::Stats,
     /// Anonymer Export (`export._jobs`)
     pub export: crate::export::Export,
+    /// Smart Copy (`smartcopy._cache`)
+    pub smartcopy: crate::smartcopy::SmartCopy,
+    /// Codes aus Mails und Chats (`mailcodes._codes`, `_seen`)
+    pub mailcodes: crate::mailcodes::MailCodes,
     /// Live-Kanal zu Beeper (`live.ws_up`, `live._poke`)
     pub live: crate::live::Live,
     /// `None`, wenn `frontend/chats` fehlt (dann gibt es wie in Python keine Oberflächen-Routen)
@@ -124,6 +128,8 @@ impl AppState {
             stt: crate::stt::Stt::default(),
             stats: crate::stats::Stats::default(),
             export: crate::export::Export::default(),
+            smartcopy: crate::smartcopy::SmartCopy::default(),
+            mailcodes: crate::mailcodes::MailCodes::default(),
             live: crate::live::Live::default(),
             frontend,
         }

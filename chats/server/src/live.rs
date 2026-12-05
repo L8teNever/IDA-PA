@@ -313,7 +313,7 @@ pub async fn check(st: Shared, state: Arc<Mutex<CheckState>>, timing: Timing) ->
     // Dieselbe erste Seite, die die App bekommt (Beeper-Sammelchats aufgeteilt, Snaps still) – gebaut und gleich für die App gemerkt
     let page = err(list::build_first_page(&st).await)?;
     let mut items: Vec<Value> = page.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
-    hooks::mailcodes_from_chats(&items); // Bestätigungscodes aus Chats merken, auch wenn die App zu ist
+    hooks::mailcodes_from_chats(&st, &items); // Bestätigungscodes aus Chats merken, auch wenn die App zu ist
     let sig: HashMap<String, Sig> = items.iter().map(|c| (id_of(c), sig_of(c))).collect();
     let old = state.sig.replace(sig.clone());
     let changed_items: Vec<&Value> = items
