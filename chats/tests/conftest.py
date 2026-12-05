@@ -42,7 +42,9 @@ class FakeBeeper:
         self.pinned: set[str] = {"2"}
         self.chats = CHATS
         self.msgs = MSGS
-        self.chat_msgs: dict[str, dict] = {}  # weitere Chats: id -> Antwort von /v1/chats/{id}/messages (erste Seite, danach leer)
+        # weitere Chats: id -> Antwort von /v1/chats/{id}/messages (erste Seite, danach leer) oder {"pages": {cursor: Seite}, "else": cursor}
+        self.chat_msgs: dict[str, dict] = {}
+        self.chat_meta: dict[str, dict] = {}  # weitere Chats: id -> Antwort von /v1/chats/{id}
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -58,8 +60,14 @@ class FakeBeeper:
                 if u.path.endswith("/messages") and cm in outer.chat_msgs:
                     q = {k: v[0] for k, v in parse_qs(u.query).items()}
                     outer.calls.append(("rest_messages_" + cm, q))
-                    page = outer.chat_msgs[cm] if not q.get("cursor") else {"items": [], "hasMore": False}
+                    e, cur = outer.chat_msgs[cm], q.get("cursor") or ""
+                    if "pages" in e:
+                        page = e["pages"].get(cur) or e["pages"][e["else"]]
+                    else:
+                        page = e if not cur else {"items": [], "hasMore": False}
                     out, ct = json.dumps(page).encode(), "application/json"
+                elif u.path.removeprefix("/v1/chats/") in outer.chat_meta:
+                    out, ct = json.dumps(outer.chat_meta[u.path.removeprefix("/v1/chats/")]).encode(), "application/json"
                 elif u.path == "/v1/chats/1/messages":
                     outer.calls.append(("rest_messages", {k: v[0] for k, v in parse_qs(u.query).items()}))
                     out, ct = json.dumps(outer.msgs).encode(), "application/json"

@@ -1,6 +1,6 @@
 # IDA Chats in Rust – Routen und Stand
 
-Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). **Phase 4: `push`, `schedule`, `stt` und `stats` fertig** (offen: `smartcopy`, `mailcodes`, `export`, `snapdb`) (`src/push.rs`: Web Push RFC 8291/8292, FCM). **Phase 3 fertig**: `src/ida.rs` (Loop `ida::run`), `src/keep.rs` (automatische Sicherung über `live`), `src/untis.rs` (Loop `untis::run`). Phase 4 bis 6 sind offen.
+Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). **Phase 4: `push`, `schedule`, `stt`, `stats` und `export` fertig** (offen: `smartcopy`, `mailcodes`, `snapdb`) (`src/push.rs`: Web Push RFC 8291/8292, FCM). **Phase 3 fertig**: `src/ida.rs` (Loop `ida::run`), `src/keep.rs` (automatische Sicherung über `live`), `src/untis.rs` (Loop `untis::run`). Phase 4 bis 6 sind offen.
 Status: *offen* / *fertig* / *getestet* / *Abweichung*. „getestet“ = durch einen Rust-Test oder den Vergleich mit Python belegt.
 
 ## Phase 1: was da ist
@@ -228,9 +228,9 @@ Alles liegt in `chats/server/` (Crate `ida-chats`, Binary `ida-chats`, Bibliothe
 | PUT | `/api/v1/labels/{lid}/chats/{chat_id}` | org.py:182 (`label_chat`) | org.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
 | GET | `/api/v1/merges/suggestions` | org.py:296 (`merge_suggestions`) | org.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
 | POST | `/api/v1/merges/suggestions/dismiss` | org.py:312 (`dismiss_suggestion`) | org.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
-| POST | `/api/v1/export` | export.py:298 (`start`) | export.rs (Phase 4) | offen |  |
-| GET | `/api/v1/export/{jid}` | export.py:312 (`status`) | export.rs (Phase 4) | offen |  |
-| GET | `/api/v1/export/{jid}/file` | export.py:320 (`file`) | export.rs (Phase 4) | offen |  |
+| POST | `/api/v1/export` | export.py:298 (`start`) | src/export.rs | getestet | `tests/test_export.py` (Ersatz-Beeper, beide Server) |
+| GET | `/api/v1/export/{jid}` | export.py:312 (`status`) | src/export.rs | getestet | `tests/test_export.py` (beide Server) |
+| GET | `/api/v1/export/{jid}/file` | export.py:320 (`file`) | src/export.rs | getestet | `tests/test_export.py` (beide Server) |
 
 ## Hintergrund-Loops (`lifespan`, main.py:43)
 
@@ -364,7 +364,7 @@ Vergleichslauf `parity/compare.py`: 154 Anfragen, nur 2 Abweichungen (beide Phas
 
 Aufruf aus `chats/`: `CHATS_RS_BIN=$PWD/server/target/debug/ida-chats pytest -m "not python_only" tests/test_chats.py tests/test_dm.py tests/test_edits.py tests/test_edit_rule.py tests/test_last_shown.py tests/test_groupav.py tests/test_live_ws.py tests/test_ida.py`
 
-- Ergebnis aller Testdateien gegen Rust: 118 grün, 42 rot – die roten gehören nur zu noch nicht umgezogenen Modulen (`test_export` 3, `test_igstories` 6, `test_smartcopy` 25, `test_whatsapp` 8). `test_stats.py`: die zwei Tests mit Monkeypatch auf `api.fetch_messages` sind `python_only`, ihre Gegenstücke `test_http_stats_*` laufen über den Ersatz-Beeper (`fake.chat_msgs`) auf beiden Servern. Früher: 82 grün, 0 rot. Die 4 roten gehören zu späteren Phasen: `test_bild_und_sprachnachricht` (stt, Phase 4), `test_spaeter_senden_anlegen_aendern_loeschen` (schedule, Phase 4), `test_automatisch_gelesen_pro_app` und `test_prefs_keys_roundtrip` (push, Phase 4).
+- Ergebnis aller Testdateien gegen Rust: 122 grün, 39 rot – die roten gehören nur zu noch nicht umgezogenen Modulen (`test_igstories` 6, `test_smartcopy` 25, `test_whatsapp` 8). `test_stats.py`: die zwei Tests mit Monkeypatch auf `api.fetch_messages` sind `python_only`, ihre Gegenstücke `test_http_stats_*` laufen über den Ersatz-Beeper (`fake.chat_msgs`) auf beiden Servern. `test_export.py` genauso: `test_http_export_*` über `fake.chat_msgs` (mehrere Seiten) und `fake.chat_meta`. Früher: 82 grün, 0 rot. Die 4 roten gehören zu späteren Phasen: `test_bild_und_sprachnachricht` (stt, Phase 4), `test_spaeter_senden_anlegen_aendern_loeschen` (schedule, Phase 4), `test_automatisch_gelesen_pro_app` und `test_prefs_keys_roundtrip` (push, Phase 4).
 - 28 Tests sind jetzt mit `python_only` markiert, weil sie Python-Innereien ersetzen (`monkeypatch.setattr(api, "rest_get" | "fetch_messages" | "rest_chats" | …)`, `bus.subscribe()`, `api.RANGE_CHUNK`). Gegen Rust konnten sie nie laufen.
   **Offen:** Für diese Fälle fehlen noch Rust-Gegenstücke (am besten über den Ersatz-Beeper in `conftest.py` statt über Monkeypatch): Merges, `about`, Lesezeichen, `chats/alive`, Pins mit lokaler ID, angepinnte Nachrichten, Sammelchat aufteilen, tote Zusammenführungen, Lesen über Geräte, WhatsApp-Kanal/nur lesen, Communities, Range mit kleinem `RANGE_CHUNK`, Bearbeiten abgelehnt.
 - Neu: `conftest.rust_with_env(client, **env)` startet für einen Test einen zweiten Rust-Server mit geänderten Einstellungen (gleiche chats.db) – so laufen Tests, die in Python `get_settings()` umbiegen, auch gegen Rust (`test_ida.py`).
