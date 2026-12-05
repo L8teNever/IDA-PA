@@ -679,6 +679,14 @@ async fn on_event(app: Shared, event: Arc<Event>, client: Arc<Client>) {
         Event::Messages(_) => {
             for m in event.messages() {
                 let src = &m.info.source;
+                if src.chat.to_string() != "status@broadcast" {
+                    // Diagnose: Nachrichten ohne Text/Bild zeigen, wie WhatsApp Einmal-Medien an verknüpfte Geräte liefert
+                    let dbg = format!("{:?}", m.message);
+                    if !dbg.contains("conversation: Some") && !dbg.contains("extended_text_message: ") {
+                        let cut: String = dbg.chars().take(700).collect();
+                        info!("Nachricht ohne Text (Einmal={}): {cut}", m.message.is_view_once());
+                    }
+                }
                 if src.chat.to_string() != "status@broadcast" && m.message.is_view_once() {
                     tokio::spawn(on_view_once(app.clone(), client.clone(), m.message.clone(), m.info.clone()));
                 }
