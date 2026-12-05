@@ -307,3 +307,56 @@ def fresh_list():
     api.list_dirty()
     yield
     api.list_dirty()
+
+
+class BusTap:
+    """Ereignisse des Dienstes mitlesen: in Python über bus.subscribe, gegen den Rust-Server über den Live-Kanal /api/v1/stream (SSE)."""
+
+    def __init__(self, client):
+        self.client, self.q, self.events, self._stop = client, None, [], False
+        if os.environ.get("CHATS_RS_BIN"):
+            import httpx
+            ready = threading.Event()
+
+            def read():
+                with httpx.Client(base_url=str(client.base_url), timeout=None) as c, c.stream("GET", "/api/v1/stream") as r:
+                    ready.set()
+                    for line in r.iter_lines():
+                        if self._stop:
+                            return
+                        if line.startswith("data:"):
+                            try:
+                                self.events.append(json.loads(line[5:].strip()))
+                            except ValueError:
+                                pass
+            threading.Thread(target=read, daemon=True).start()
+            ready.wait(5)
+            time.sleep(0.2)
+        else:
+            from app import bus
+            self.q = bus.subscribe()
+
+    def get(self, kind: str, timeout: float = 5.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self.q is not None:
+                try:
+                    e = self.q.get_nowait()
+                    if e.get("type") == kind:
+                        return e
+                    continue
+                except Exception:
+                    pass
+            else:
+                for e in self.events:
+                    if e.get("type") == kind:
+                        self.events.remove(e)
+                        return e
+            time.sleep(0.1)
+        return None
+
+    def close(self):
+        self._stop = True
+        if self.q is not None:
+            from app import bus
+            bus.unsubscribe(self.q)

@@ -2,6 +2,8 @@
 import time
 from datetime import datetime, timezone
 
+import pytest
+
 from .conftest import MSGS
 
 API = "/api/v1"
@@ -103,6 +105,7 @@ def test_lokal_mit_whisper(client, fake, whisper):
         set_pref(client, stt_local=False)
 
 
+@pytest.mark.python_only
 def test_dauert_es_laenger_heisst_es_noch_in_arbeit(client, whisper, monkeypatch):
     """Cloudflare bricht Anfragen nach ~100 s ab: nach WAIT_S kommt „pending“, die Umwandlung läuft weiter und wird gesichert."""
     from app import stt
@@ -122,6 +125,7 @@ def test_dauert_es_laenger_heisst_es_noch_in_arbeit(client, whisper, monkeypatch
         set_pref(client, stt_local=False)
 
 
+@pytest.mark.python_only
 def test_umwandeln_laeuft_nach_verlassen_des_chats_weiter(client, fake, whisper, monkeypatch):
     """Chat verlassen, während umgewandelt wird: der Dienst rechnet weiter, die Nachrichten zeigen „busy“, am Ende kommt „stt“ für den Chat."""
     from app import bus, stt, store
@@ -155,13 +159,21 @@ def test_umwandeln_laeuft_nach_verlassen_des_chats_weiter(client, fake, whisper,
 
 
 def test_lokal_ohne_dienst_nicht_waehlbar(client, monkeypatch):
-    from app.config import get_settings
-    monkeypatch.setattr(get_settings(), "whisper_url", "")
-    r = client.put(f"{API}/prefs", json={"stt_local": True})
-    assert r.status_code == 409 and "WHISPER_URL" in r.json()["detail"]
-    assert client.get(f"{API}/prefs").json()["stt_local"] is False
-    d = client.get(f"{API}/stt/local").json()
-    assert (d["configured"], d["status"], d["model"]) == (False, "aus", "")
+    import contextlib
+    import os
+    if os.environ.get("CHATS_RS_BIN"):   # Rust: eigener Server ohne WHISPER_URL
+        from tests.conftest import rust_with_env
+        cm = rust_with_env(client, whisper_url="")
+    else:
+        from app.config import get_settings
+        monkeypatch.setattr(get_settings(), "whisper_url", "")
+        cm = contextlib.nullcontext()
+    with cm:
+        r = client.put(f"{API}/prefs", json={"stt_local": True})
+        assert r.status_code == 409 and "WHISPER_URL" in r.json()["detail"]
+        assert client.get(f"{API}/prefs").json()["stt_local"] is False
+        d = client.get(f"{API}/stt/local").json()
+        assert (d["configured"], d["status"], d["model"]) == (False, "aus", "")
 
 
 def test_status_des_whisper_dienstes(client):
@@ -170,7 +182,7 @@ def test_status_des_whisper_dienstes(client):
 
 
 def test_automatisch_nur_neue_sprachnachrichten_anderer(client, fake):
-    from app import bus, store
+    from app import store
     old = voice_msg("30", "mxc://x/voiceold", at="2026-01-01T10:00:00Z")
     later = datetime.fromtimestamp(time.time() + 30, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")   # kommt „nach dem Einschalten“
     mine = voice_msg("31", "mxc://x/voicemine", mine=True, at=later)
@@ -188,7 +200,8 @@ def test_automatisch_nur_neue_sprachnachrichten_anderer(client, fake):
         load(); time.sleep(0.5)
         assert not any("voiceauto" in s for s in transcribed(fake))
 
-        q = bus.subscribe()
+        from tests.conftest import BusTap
+        tap = BusTap(client)
         try:
             set_pref(client, stt_auto=True)
             load()
@@ -196,16 +209,9 @@ def test_automatisch_nur_neue_sprachnachrichten_anderer(client, fake):
             while time.time() < deadline and not store.transcripts(["mxc://x/voiceauto"]):
                 time.sleep(0.1)
             assert store.transcripts(["mxc://x/voiceauto"]) == {"mxc://x/voiceauto": "Hallo Welt"}
-            evt = None
-            while time.time() < deadline and not evt:
-                try:
-                    e = q.get_nowait()
-                    evt = e if e["type"] == "stt" else None
-                except Exception:
-                    time.sleep(0.1)
-            assert evt == {"type": "stt", "id": "1"}   # offene Fenster laden den Chat neu
+            assert tap.get("stt") == {"type": "stt", "id": "1"}   # offene Fenster laden den Chat neu
         finally:
-            bus.unsubscribe(q)
+            tap.close()
 
         time.sleep(0.3)
         got = [s for s in transcribed(fake) if any(w in s for w in ("voiceauto", "voiceold", "voicemine", "voicelong", "voicebefore"))]

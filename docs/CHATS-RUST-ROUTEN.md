@@ -1,6 +1,6 @@
 # IDA Chats in Rust – Routen und Stand
 
-Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). **Phase 4: `push` und `schedule` fertig** (`src/push.rs`: Web Push RFC 8291/8292, FCM). **Phase 3 fertig**: `src/ida.rs` (Loop `ida::run`), `src/keep.rs` (automatische Sicherung über `live`), `src/untis.rs` (Loop `untis::run`). Phase 4 bis 6 sind offen.
+Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). **Phase 4: `push`, `schedule` und `stt` fertig** (offen: `smartcopy`, `mailcodes`, `export`, `stats`, `snapdb`) (`src/push.rs`: Web Push RFC 8291/8292, FCM). **Phase 3 fertig**: `src/ida.rs` (Loop `ida::run`), `src/keep.rs` (automatische Sicherung über `live`), `src/untis.rs` (Loop `untis::run`). Phase 4 bis 6 sind offen.
 Status: *offen* / *fertig* / *getestet* / *Abweichung*. „getestet“ = durch einen Rust-Test oder den Vergleich mit Python belegt.
 
 ## Phase 1: was da ist
@@ -193,9 +193,9 @@ Alles liegt in `chats/server/` (Crate `ida-chats`, Binary `ida-chats`, Bibliothe
 | PATCH | `/api/v1/scheduled/{sid}` | schedule.py:144 (`edit`) | src/schedule.rs | getestet | `tests/test_schedule.py`, `test_chats.py::test_spaeter_senden_anlegen_aendern_loeschen` gegen Rust |
 | POST | `/api/v1/scheduled/{sid}/send` | schedule.py:170 (`send_now`) | src/schedule.rs | getestet | `tests/test_schedule.py`, `test_chats.py::test_spaeter_senden_anlegen_aendern_loeschen` gegen Rust |
 | DELETE | `/api/v1/scheduled/{sid}` | schedule.py:188 (`remove`) | src/schedule.rs | getestet | `tests/test_schedule.py`, `test_chats.py::test_spaeter_senden_anlegen_aendern_loeschen` gegen Rust |
-| GET | `/api/v1/transcript` | stt.py:206 (`transcript`) | stt.rs (Phase 4) | offen |  |
-| GET | `/api/v1/stt/cloud` | stt.py:231 (`cloud_models`) | stt.rs (Phase 4) | offen |  |
-| GET | `/api/v1/stt/local` | stt.py:245 (`local_status`) | stt.rs (Phase 4) | offen |  |
+| GET | `/api/v1/transcript` | stt.py:206 (`transcript`) | src/stt.rs | getestet | `tests/test_stt.py` gegen Rust (Ereignisse über SSE, `conftest.BusTap`) |
+| GET | `/api/v1/stt/cloud` | stt.py:231 (`cloud_models`) | src/stt.rs | getestet | `tests/test_stt.py` gegen Rust (Ereignisse über SSE, `conftest.BusTap`) |
+| GET | `/api/v1/stt/local` | stt.py:245 (`local_status`) | src/stt.rs | getestet | `tests/test_stt.py` gegen Rust (Ereignisse über SSE, `conftest.BusTap`) |
 | POST | `/api/v1/smartcopy` | smartcopy.py:194 (`smartcopy`) | smartcopy.rs (Phase 4) | offen |  |
 | GET | `/api/v1/codes` | mailcodes.py:121 (`codes`) | mailcodes.rs (Phase 4) | offen |  |
 | GET | `/api/v1/push` | push.py:425 (`push_key`) | src/push.rs | getestet | `tests/test_push.py`, `test_chats.py` (prefs/autoread) gegen Rust |
@@ -364,7 +364,7 @@ Vergleichslauf `parity/compare.py`: 154 Anfragen, nur 2 Abweichungen (beide Phas
 
 Aufruf aus `chats/`: `CHATS_RS_BIN=$PWD/server/target/debug/ida-chats pytest -m "not python_only" tests/test_chats.py tests/test_dm.py tests/test_edits.py tests/test_edit_rule.py tests/test_last_shown.py tests/test_groupav.py tests/test_live_ws.py tests/test_ida.py`
 
-- Ergebnis (mit `test_ida`, `test_keep`, `test_untis`, `test_push`): 67 grün, 2 rot (stt, schedule – Phase 4). Die 4 roten gehören zu späteren Phasen: `test_bild_und_sprachnachricht` (stt, Phase 4), `test_spaeter_senden_anlegen_aendern_loeschen` (schedule, Phase 4), `test_automatisch_gelesen_pro_app` und `test_prefs_keys_roundtrip` (push, Phase 4).
+- Ergebnis (mit `test_ida`, `test_keep`, `test_untis`, `test_push`, `test_schedule`, `test_stt`): 82 grün, 0 rot. Die 4 roten gehören zu späteren Phasen: `test_bild_und_sprachnachricht` (stt, Phase 4), `test_spaeter_senden_anlegen_aendern_loeschen` (schedule, Phase 4), `test_automatisch_gelesen_pro_app` und `test_prefs_keys_roundtrip` (push, Phase 4).
 - 28 Tests sind jetzt mit `python_only` markiert, weil sie Python-Innereien ersetzen (`monkeypatch.setattr(api, "rest_get" | "fetch_messages" | "rest_chats" | …)`, `bus.subscribe()`, `api.RANGE_CHUNK`). Gegen Rust konnten sie nie laufen.
   **Offen:** Für diese Fälle fehlen noch Rust-Gegenstücke (am besten über den Ersatz-Beeper in `conftest.py` statt über Monkeypatch): Merges, `about`, Lesezeichen, `chats/alive`, Pins mit lokaler ID, angepinnte Nachrichten, Sammelchat aufteilen, tote Zusammenführungen, Lesen über Geräte, WhatsApp-Kanal/nur lesen, Communities, Range mit kleinem `RANGE_CHUNK`, Bearbeiten abgelehnt.
 - Neu: `conftest.rust_with_env(client, **env)` startet für einen Test einen zweiten Rust-Server mit geänderten Einstellungen (gleiche chats.db) – so laufen Tests, die in Python `get_settings()` umbiegen, auch gegen Rust (`test_ida.py`).
@@ -375,3 +375,4 @@ Aufruf aus `chats/`: `CHATS_RS_BIN=$PWD/server/target/debug/ida-chats pytest -m 
 - `UNTIS_TEST_HTTP=1` (nur für Tests): `127.0.0.1:<port>` gilt als Untis-Server, Verbindung über http. Python biegt dafür in den Tests `untis.HOST` und `untis.base_url` um; im Betrieb ist die Variable nie gesetzt.
 - `untis_login` wird mit `ensure_ascii=False` gespeichert (Python: `json.dumps` mit `\uXXXX`). Beide lesen beides.
 - Web Push meldet sich nach RFC 8292 an (`Authorization: vapid t=…, k=…`), Python (pywebpush mit `Vapid01`) mit dem älteren Entwurf (`WebPush …` + `Crypto-Key`). Beide nehmen die Push-Dienste an, die Verschlüsselung (aes128gcm) ist gleich.
+- `test_stt.py`: `test_dauert_es_laenger_heisst_es_noch_in_arbeit` und `test_umwandeln_laeuft_nach_verlassen_des_chats_weiter` sind `python_only` (sie setzen `stt.WAIT_S` herunter). **Offen:** Rust-Gegenstück für „pending“ nach WAIT_S.

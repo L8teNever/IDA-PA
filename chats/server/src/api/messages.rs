@@ -181,7 +181,7 @@ pub async fn shape_messages(st: &Shared, d: &Value, chat_id: &str) -> ApiResult<
         }
         let (c2, it2) = (chat_id.to_string(), items.clone());
         db(st, move |s| hooks::stats_record_messages(s, &c2, &it2)).await; // Sicherung (keep), Statistik in Phase 4
-        hooks::stt_after_messages(chat_id, &mut items); // Phase 4
+        crate::stt::after_messages(st, chat_id, &mut items).await;
     }
     Ok(
         json!({"items": items, "more": gb(d, "hasMore"), "oldest": d.get("oldestCursor").cloned().unwrap_or(Value::Null), "newest": d.get("newestCursor").cloned().unwrap_or(Value::Null)}),

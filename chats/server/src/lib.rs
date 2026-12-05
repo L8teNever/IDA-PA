@@ -30,5 +30,6 @@ pub mod schedule;
 pub mod spell;
 pub mod state;
 pub mod store;
+pub mod stt;
 pub mod untis;
 pub mod util;

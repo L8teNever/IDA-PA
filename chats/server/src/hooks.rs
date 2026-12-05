@@ -57,9 +57,6 @@ pub fn stats_record_messages(s: &crate::store::Store, chat_id: &str, items: &[Va
 /// `stats.invalidate_overview` (Phase 4). Neutral: nichts.
 pub fn stats_invalidate_overview() {}
 
-/// `stt.auto` und `stt.mark_busy` (Phase 4): neue Sprachnachrichten von selbst umwandeln, laufende markieren. Neutral: nichts.
-pub fn stt_after_messages(_chat_id: &str, _items: &mut [Value]) {}
-
 /// Antwort von IDA, wenn `IDA_URL` leer ist (`ida.ida`).
 pub fn ida_off() -> ApiError {
     ApiError::new(404, "Ida ist hier nicht verbunden (IDA_URL leer)")
