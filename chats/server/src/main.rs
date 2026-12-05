@@ -112,6 +112,9 @@ async fn main() {
     let sched_task = tokio::spawn(schedule::run(state.clone())); // „Später senden“: Geplantes zur Zeit abschicken
     let mail_task = tokio::spawn(mailcodes::run(state.clone())); // Codes aus Mails (nur wenn eingeschaltet)
     let stats_task = tokio::spawn(stats::startup(state.clone())); // Statistik: noch nicht erfasste Chats einmal sanft abgleichen
+    let ig_task = tokio::spawn(ida_chats::igstories::run(state.clone())); // Instagram-Storys (nur mit IGSTORIES_URL)
+    let wa_task = tokio::spawn(ida_chats::whatsapp::run(state.clone())); // WhatsApp-Status und „online“ (nur mit WHATSAPP_URL)
+    let wa_typing = tokio::spawn(ida_chats::whatsapp::typing_run(state.clone())); // „schreibt …“ live
 
     let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
         Ok(l) => l,
@@ -131,4 +134,7 @@ async fn main() {
     sched_task.abort();
     stats_task.abort();
     mail_task.abort();
+    ig_task.abort();
+    wa_task.abort();
+    wa_typing.abort();
 }

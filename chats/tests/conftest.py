@@ -45,6 +45,7 @@ class FakeBeeper:
         # weitere Chats: id -> Antwort von /v1/chats/{id}/messages (erste Seite, danach leer) oder {"pages": {cursor: Seite}, "else": cursor}
         self.chat_msgs: dict[str, dict] = {}
         self.chat_meta: dict[str, dict] = {}  # weitere Chats: id -> Antwort von /v1/chats/{id}
+        self.chat_list: list[dict] | None = None  # gesetzt: Antwort von /v1/chats (eine Seite) statt der fünf Standard-Chats
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -71,6 +72,8 @@ class FakeBeeper:
                 elif u.path == "/v1/chats/1/messages":
                     outer.calls.append(("rest_messages", {k: v[0] for k, v in parse_qs(u.query).items()}))
                     out, ct = json.dumps(outer.msgs).encode(), "application/json"
+                elif u.path == "/v1/chats" and outer.chat_list is not None:
+                    out, ct = json.dumps({"items": outer.chat_list, "hasMore": False}).encode(), "application/json"
                 elif u.path == "/v1/chats":
                     out, ct = json.dumps({"items": [{"id": i, "title": f"Chat {i}", "accountID": "whatsapp", "type": "single", "lastActivity": "2026-11-12T10:00:00Z",
                                                      "unreadCount": 2, "isMuted": False, "isPinned": i in outer.pinned} for i in ("1", "2", "3", "4", "5")]}).encode(), "application/json"

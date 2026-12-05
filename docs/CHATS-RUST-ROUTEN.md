@@ -1,6 +1,6 @@
 # IDA Chats in Rust – Routen und Stand
 
-Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). **Phase 4: `push`, `schedule`, `stt`, `stats`, `export`, `smartcopy` und `mailcodes` fertig** (offen: `snapdb`, braucht `BEEPER_SSH`) (`src/push.rs`: Web Push RFC 8291/8292, FCM). **Phase 3 fertig**: `src/ida.rs` (Loop `ida::run`), `src/keep.rs` (automatische Sicherung über `live`), `src/untis.rs` (Loop `untis::run`). Phase 4 bis 6 sind offen.
+Gepflegt vom Umbau nach `docs/CHATS-RUST-PLAN.md` (Abschnitt 8). Stand: **Phase 1 fertig**, **Phase 2a fertig** (Lese-Teil der Kern-API), **Phase 2b fertig** (schreibende Routen, Korrektur, `live`; siehe unten „Phase 2b“). **Phase 3 fertig**: `src/ida.rs` (Loop `ida::run`), `src/keep.rs` (automatische Sicherung über `live`), `src/untis.rs` (Loop `untis::run`). **Phase 4 fertig**: `push`, `schedule`, `stt`, `stats`, `export`, `smartcopy`, `mailcodes`, `snapdb` (`src/push.rs`: Web Push RFC 8291/8292, FCM; `src/snapdb.rs`: SSH mit russh). **Phase 5 fertig**: `src/igstories.rs`, `src/whatsapp.rs`, `src/birthdays.rs` (Stand 05.12.2026). Offen: Phase 6 (neue Funktionen nur in Rust) und die Umstellung (Plan Abschnitt 9).
 Status: *offen* / *fertig* / *getestet* / *Abweichung*. „getestet“ = durch einen Rust-Test oder den Vergleich mit Python belegt.
 
 ## Phase 1: was da ist
@@ -104,29 +104,29 @@ Alles liegt in `chats/server/` (Crate `ida-chats`, Binary `ida-chats`, Bibliothe
 | GET | `/api/v1/chats/kept:{key}/…` | keep.py:716 (`pins`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
 | GET | `/api/v1/avatar/kept:{key}` | keep.py:721 (`avatar`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
 | POST | `/api/v1/chats/{chat_id}/hide` | keep.py:734 (`hide`) | src/keep.rs | getestet | `tests/test_keep.py` (Ersatz-Beeper, beide Server) |
-| POST | `/api/v1/chats/{chat_id}/igstories/{pk}/like` | igstories.py:345 (`put_like`) | igstories.rs (Phase 5) | offen |  |
-| POST | `/api/v1/igstories/challenge` | igstories.py:361 (`challenge`) | igstories.rs (Phase 5) | offen |  |
-| GET | `/api/v1/igstories/status` | igstories.py:373 (`status`) | igstories.rs (Phase 5) | offen |  |
-| POST | `/api/v1/igstories/login` | igstories.py:407 (`login`) | igstories.rs (Phase 5) | offen |  |
-| PUT | `/api/v1/igstories/vpn` | igstories.py:413 (`put_vpn`) | igstories.rs (Phase 5) | offen |  |
-| DELETE | `/api/v1/igstories/vpn` | igstories.py:419 (`del_vpn`) | igstories.rs (Phase 5) | offen |  |
-| GET | `/api/v1/igstories/tray` | igstories.py:471 (`tray`) | igstories.rs (Phase 5) | offen |  |
-| POST | `/api/v1/igstories/viewed` | igstories.py:510 (`mark_viewed`) | igstories.rs (Phase 5) | offen |  |
-| GET | `/api/v1/igstories/avatar/{pk}` | igstories.py:525 (`avatar`) | igstories.rs (Phase 5) | offen |  |
-| GET | `/api/v1/igstories/user/{user_pk}` | igstories.py:540 (`user_stories`) | igstories.rs (Phase 5) | offen |  |
-| POST | `/api/v1/igstories/story/{pk}/like` | igstories.py:593 (`story_like`) | igstories.rs (Phase 5) | offen |  |
-| POST | `/api/v1/igstories/story/{pk}/reply` | igstories.py:599 (`story_reply`) | igstories.rs (Phase 5) | offen |  |
-| POST | `/api/v1/igstories/story/{pk}/save` | igstories.py:606 (`story_save`) | igstories.rs (Phase 5) | offen |  |
-| GET | `/api/v1/chats/{chat_id}/whatsapp` | whatsapp.py:441 (`chat_info`) | whatsapp.rs (Phase 5) | offen |  |
-| GET | `/api/v1/chats/{chat_id}/whatsapp/online` | whatsapp.py:522 (`online_history`) | whatsapp.rs (Phase 5) | offen |  |
-| GET | `/api/v1/whatsapp/chats` | whatsapp.py:549 (`status_chats`) | whatsapp.rs (Phase 5) | offen |  |
-| POST | `/api/v1/whatsapp/seen` | whatsapp.py:571 (`mark_seen`) | whatsapp.rs (Phase 5) | offen |  |
-| GET | `/api/v1/whatsapp/media/{name}` | whatsapp.py:585 (`media`) | whatsapp.rs (Phase 5) | offen |  |
-| GET | `/api/v1/whatsapp/status` | whatsapp.py:596 (`status`) | whatsapp.rs (Phase 5) | offen |  |
-| GET | `/api/v1/whatsapp/qr.svg` | whatsapp.py:613 (`qr`) | whatsapp.rs (Phase 5) | offen |  |
-| POST | `/api/v1/whatsapp/login` | whatsapp.py:625 (`login`) | whatsapp.rs (Phase 5) | offen |  |
-| POST | `/api/v1/whatsapp/logout` | whatsapp.py:637 (`logout`) | whatsapp.rs (Phase 5) | offen |  |
-| GET | `/api/v1/birthdays` | birthdays.py:171 (`birthdays`) | birthdays.rs (Phase 5) | offen |  |
+| POST | `/api/v1/chats/{chat_id}/igstories/{pk}/like` | igstories.py:345 (`put_like`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| POST | `/api/v1/igstories/challenge` | igstories.py:361 (`challenge`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| GET | `/api/v1/igstories/status` | igstories.py:373 (`status`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| POST | `/api/v1/igstories/login` | igstories.py:407 (`login`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| PUT | `/api/v1/igstories/vpn` | igstories.py:413 (`put_vpn`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| DELETE | `/api/v1/igstories/vpn` | igstories.py:419 (`del_vpn`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| GET | `/api/v1/igstories/tray` | igstories.py:471 (`tray`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| POST | `/api/v1/igstories/viewed` | igstories.py:510 (`mark_viewed`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| GET | `/api/v1/igstories/avatar/{pk}` | igstories.py:525 (`avatar`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| GET | `/api/v1/igstories/user/{user_pk}` | igstories.py:540 (`user_stories`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| POST | `/api/v1/igstories/story/{pk}/like` | igstories.py:593 (`story_like`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| POST | `/api/v1/igstories/story/{pk}/reply` | igstories.py:599 (`story_reply`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| POST | `/api/v1/igstories/story/{pk}/save` | igstories.py:606 (`story_save`) | igstories.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| GET | `/api/v1/chats/{chat_id}/whatsapp` | whatsapp.py:441 (`chat_info`) | whatsapp.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| GET | `/api/v1/chats/{chat_id}/whatsapp/online` | whatsapp.py:522 (`online_history`) | whatsapp.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| GET | `/api/v1/whatsapp/chats` | whatsapp.py:549 (`status_chats`) | whatsapp.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| POST | `/api/v1/whatsapp/seen` | whatsapp.py:571 (`mark_seen`) | whatsapp.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| GET | `/api/v1/whatsapp/media/{name}` | whatsapp.py:585 (`media`) | whatsapp.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| GET | `/api/v1/whatsapp/status` | whatsapp.py:596 (`status`) | whatsapp.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| GET | `/api/v1/whatsapp/qr.svg` | whatsapp.py:613 (`qr`) | whatsapp.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| POST | `/api/v1/whatsapp/login` | whatsapp.py:625 (`login`) | whatsapp.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| POST | `/api/v1/whatsapp/logout` | whatsapp.py:637 (`logout`) | whatsapp.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
+| GET | `/api/v1/birthdays` | birthdays.py:171 (`birthdays`) | birthdays.rs | gebaut | Python-Tests über HTTP auf beiden Servern |
 | GET | `/api/v1/communities` | communities.py:107 (`list_communities`) | communities.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
 | GET | `/api/v1/health` | api.py:388 (`health`) | app.rs | getestet | `{"ok":true}`; HEAD und andere Methoden 405 wie FastAPI. Tests: `tests/http.rs` (`health_wie_python`), Vergleich `parity/probe_frontend.py` |
 | POST | `/api/v1/chats/alive` | api.py:464 (`chats_alive`) | api/*.rs (Phase 2) | fertig (Phase 2a, `tests/diff_py.rs`) |  |
@@ -237,18 +237,18 @@ Alles liegt in `chats/server/` (Crate `ida-chats`, Binary `ida-chats`, Bibliothe
 | Loop | Bedingung | Rust | Status |
 |---|---|---|---|
 | `live.loop` | immer | `live::run` (`src/live.rs`) | getestet (Phase 2b; startet in `main.rs`, wird beim Beenden abgebrochen; Live-Kanal nur mit `LIVE_WS`; Tests `tests/live.rs`, Live-Abgleich in `routes_2b.py`) |
-| `ida.loop` | immer | `ida::run` | offen (Phase 3) |
-| `untis.loop` | immer | `untis::run` | offen (Phase 3) |
-| `schedule.loop` | immer | `schedule::run` | offen (Phase 4) |
+| `ida.loop` | immer | `ida::run` | gebaut |
+| `untis.loop` | immer | `untis::run` | gebaut |
+| `schedule.loop` | immer | `schedule::run` | gebaut (Test `test_schedule.py` auf beiden Servern) |
 | `mailcodes.loop` | immer | `mailcodes::run` | gebaut |
 | `stats.startup_loop` | `archive_poll_s > 0` | `stats::startup` | gebaut |
-| `igstories.loop` | `igstories_url` gesetzt | `igstories::run` | offen (Phase 5) |
-| `whatsapp.loop`, `whatsapp.typing_loop` | `whatsapp_url` gesetzt | `whatsapp::run`, `typing_loop` | offen (Phase 5) |
+| `igstories.loop` | `igstories_url` gesetzt | `igstories::run` | gebaut (sofort ein Abgleich, dann alle 60 s) |
+| `whatsapp.loop`, `whatsapp.typing_loop` | `whatsapp_url` gesetzt | `whatsapp::run`, `whatsapp::typing_run` | gebaut |
 | `compact.loop` | immer | `compact::run` | **fertig** (startet in `main.rs`, wird beim Beenden abgebrochen) |
 
 ## `python_only`-Tests
 
-Noch keine markiert. Der Umschalter `CHATS_RS_BIN` ist in `chats/tests/conftest.py` eingebaut (Marker `python_only` ist dort registriert).
+58 Tests sind markiert (Stand nach Phase 5); ihre Gegenstücke stehen bei den Phasen unten. Der Umschalter `CHATS_RS_BIN` ist in `chats/tests/conftest.py` eingebaut (Marker `python_only` ist dort registriert).
 Ohne Variable ändert sich nichts (alle Python-Tests laufen wie vorher: 185 passed, 1 skipped vor und nach dem Umbau der conftest).
 Mit Variable laufen die Tests gegen das Binary; solange die Routen aus Phase 2 bis 5 fehlen, schlagen die meisten fehl (erwartet).
 Welche Tests Python-Interna anfassen (`monkeypatch` auf `app.*`, direkte Aufrufe von `store.*`), wird beim jeweiligen Modul markiert und hier mit ihrem Rust-Gegenstück eingetragen.
@@ -256,7 +256,7 @@ Nur belegt: `CHATS_RS_BIN=… pytest tests/test_chats.py::test_oberflaeche` (Obe
 
 ## Offen
 
-- Phase 3 bis 6 (alle API-Routen oben mit Status „offen“, alle Loops außer `compact` und `live`). Hooks aus Phase 2b: siehe „Phase 2b → Hooks“ unten.
+- Phase 6 (neue Funktionen nur in Rust) und die Umstellung (Plan Abschnitt 9). Alle Routen und Loops aus Phase 1 bis 5 sind gebaut.
 - `fresh_list` im Test-Umschalter: Die autouse-Fixture `fresh_list` der conftest ruft `api.list_dirty()` (Python-Objekt) auf und wird mit `CHATS_RS_BIN` übersprungen. Phase 2 braucht dafür einen Weg, den Listen-Cache des Rust-Servers zwischen Tests zu leeren (z. B. eine Anfrage `POST /api/v1/…` wird ohnehin als Änderung gezählt und macht die Liste ungültig).
 - `Frontend` fehlt ein Verzeichnis (`css`, `fonts`, `js/ui`): Python wirft erst bei der ersten Anfrage einen Fehler (500), Rust antwortet 404 für Dateien darunter. Praktisch ohne Bedeutung (das Image enthält alle Ordner).
 
@@ -322,7 +322,7 @@ Gebaut: `api/send.rs` (delete_message, send mit Erwähnungen/`by`/`src`/`want_id
 
 | Hook | Python | Phase | Verhalten bis dahin |
 |---|---|---|---|
-| `igstories_reply` | `igstories.reply` (send, Antwort auf Story) | 5 | 501 „Noch nicht umgesetzt“; wird nie erreicht, solange `igstories_is_story_id` nie zutrifft |
+| `igstories_reply` | `igstories.reply` (send, Antwort auf Story) | 5 | **gebaut** (`src/igstories.rs`) |
 | `stats_on_chat_activity`, `stats_auto_schedule` | `stats.on_chat_activity`, `stats.auto_schedule` (send, upload, live) | 4 | **gebaut** (`src/stats.rs`) |
 | `keep_auto_schedule` | `keep.auto_schedule` (live) | 3 | **gebaut** (`live` ruft `keep::auto_schedule` direkt) |
 | `mailcodes_from_chats` | `mailcodes.from_chats` (live) | 4 | **gebaut** (`src/mailcodes.rs`; noch ohne eigenen Rust-Test, Python: `test_from_chats`) |
@@ -364,7 +364,8 @@ Vergleichslauf `parity/compare.py`: 154 Anfragen, nur 2 Abweichungen (beide Phas
 
 Aufruf aus `chats/`: `CHATS_RS_BIN=$PWD/server/target/debug/ida-chats pytest -m "not python_only" tests/test_chats.py tests/test_dm.py tests/test_edits.py tests/test_edit_rule.py tests/test_last_shown.py tests/test_groupav.py tests/test_live_ws.py tests/test_ida.py`
 
-- Ergebnis aller Testdateien gegen Rust: 146 grün, 14 rot – die roten gehören nur zu noch nicht umgezogenen Modulen (`test_igstories` 6, `test_whatsapp` 8). `test_smartcopy.py` startet unter Rust per `rust_with_env(ida_url=…)` einen eigenen Server; `test_mailcodes.py`: `test_check`/`test_from_chats` sind `python_only`, dafür `test_http_mailcodes_rust`. `test_stats.py`: die zwei Tests mit Monkeypatch auf `api.fetch_messages` sind `python_only`, ihre Gegenstücke `test_http_stats_*` laufen über den Ersatz-Beeper (`fake.chat_msgs`) auf beiden Servern. `test_export.py` genauso: `test_http_export_*` über `fake.chat_msgs` (mehrere Seiten) und `fake.chat_meta`. Früher: 82 grün, 0 rot. Die 4 roten gehören zu späteren Phasen: `test_bild_und_sprachnachricht` (stt, Phase 4), `test_spaeter_senden_anlegen_aendern_loeschen` (schedule, Phase 4), `test_automatisch_gelesen_pro_app` und `test_prefs_keys_roundtrip` (push, Phase 4).
+- **Stand nach Phase 5:** `CHATS_RS_BIN=… pytest -m "not python_only"` (alle Testdateien): **151 grün, 0 rot**, 1 übersprungen (ffmpeg fehlt). Python ohne Variable: 208 grün, 2 übersprungen. 58 Tests sind `python_only`.
+- Früher: Ergebnis aller Testdateien gegen Rust: 146 grün, 14 rot – die roten gehören nur zu noch nicht umgezogenen Modulen (`test_igstories` 6, `test_whatsapp` 8). `test_smartcopy.py` startet unter Rust per `rust_with_env(ida_url=…)` einen eigenen Server; `test_mailcodes.py`: `test_check`/`test_from_chats` sind `python_only`, dafür `test_http_mailcodes_rust`. `test_stats.py`: die zwei Tests mit Monkeypatch auf `api.fetch_messages` sind `python_only`, ihre Gegenstücke `test_http_stats_*` laufen über den Ersatz-Beeper (`fake.chat_msgs`) auf beiden Servern. `test_export.py` genauso: `test_http_export_*` über `fake.chat_msgs` (mehrere Seiten) und `fake.chat_meta`. Früher: 82 grün, 0 rot. Die 4 roten gehören zu späteren Phasen: `test_bild_und_sprachnachricht` (stt, Phase 4), `test_spaeter_senden_anlegen_aendern_loeschen` (schedule, Phase 4), `test_automatisch_gelesen_pro_app` und `test_prefs_keys_roundtrip` (push, Phase 4).
 - 28 Tests sind jetzt mit `python_only` markiert, weil sie Python-Innereien ersetzen (`monkeypatch.setattr(api, "rest_get" | "fetch_messages" | "rest_chats" | …)`, `bus.subscribe()`, `api.RANGE_CHUNK`). Gegen Rust konnten sie nie laufen.
   **Offen:** Für diese Fälle fehlen noch Rust-Gegenstücke (am besten über den Ersatz-Beeper in `conftest.py` statt über Monkeypatch): Merges, `about`, Lesezeichen, `chats/alive`, Pins mit lokaler ID, angepinnte Nachrichten, Sammelchat aufteilen, tote Zusammenführungen, Lesen über Geräte, WhatsApp-Kanal/nur lesen, Communities, Range mit kleinem `RANGE_CHUNK`, Bearbeiten abgelehnt.
 - Neu: `conftest.rust_with_env(client, **env)` startet für einen Test einen zweiten Rust-Server mit geänderten Einstellungen (gleiche chats.db) – so laufen Tests, die in Python `get_settings()` umbiegen, auch gegen Rust (`test_ida.py`).
@@ -376,3 +377,21 @@ Aufruf aus `chats/`: `CHATS_RS_BIN=$PWD/server/target/debug/ida-chats pytest -m 
 - `untis_login` wird mit `ensure_ascii=False` gespeichert (Python: `json.dumps` mit `\uXXXX`). Beide lesen beides.
 - Web Push meldet sich nach RFC 8292 an (`Authorization: vapid t=…, k=…`), Python (pywebpush mit `Vapid01`) mit dem älteren Entwurf (`WebPush …` + `Crypto-Key`). Beide nehmen die Push-Dienste an, die Verschlüsselung (aes128gcm) ist gleich.
 - `test_stt.py`: `test_dauert_es_laenger_heisst_es_noch_in_arbeit` und `test_umwandeln_laeuft_nach_verlassen_des_chats_weiter` sind `python_only` (sie setzen `stt.WAIT_S` herunter). **Offen:** Rust-Gegenstück für „pending“ nach WAIT_S.
+
+## Phase 4/5: snapdb, igstories, whatsapp, birthdays (Stand 05.12.2026)
+
+Gebaut: `src/snapdb.rs`, `src/igstories.rs`, `src/whatsapp.rs`, `src/birthdays.rs`, dazu `src/valid.rs` (pydantic-Nachbau für JSON-Körper und Abfrageparameter). Die Hooks `snapdb_*`, `igstories_*` und `whatsapp_apply_list` bekommen jetzt den Server-Zustand (`&Shared`) und rufen die Module.
+
+- **snapdb:** SSH über `russh` (ohne aws-lc, mit `ring`) und `russh-sftp`. Host-Schlüssel wird wie in Python (`known_hosts=None`) immer angenommen, Anmeldung mit Passwort. Zeitgrenzen wie Python: 8 s Verbindung, 30 s Befehl, 45 s insgesamt. Das Skript `snapdb.ps1` ist per `include_str!("../../app/snapdb.ps1")` eingebettet (eine Quelle; **beim Wegfall von `chats/app/` mit umziehen**) und wird einmal pro Ziel per SFTP hochgeladen. Test `tests/snapdb_ssh.rs` spielt mit einem russh-Server die ganze Strecke durch (Anmeldung, Upload, Befehle, Merken, falsches Passwort). **Nicht getestet:** gegen das echte Windows-OpenSSH und PowerShell.
+- **igstories:** `tests/test_igstories.py::test_http_*` mit Ersatz-Dienst `FakeIg` (echter HTTP-Server) und `fake.chat_list` auf beiden Servern; Einmischen beim Blättern in `tests/igstories.rs`.
+- **whatsapp:** `tests/test_whatsapp.py::test_http_*` (Ring, online, gesehen, Medien, Liste „Status“, Online-Zeiten, Anmeldung, live presence/delivered/typing über SSE). Unter Rust gleichen die Takte selbst ab (offene App → alle 3 s, „schreibt“ per Long-Poll). **Nicht über HTTP getestet:** Meldung „schreibt …“ aufs Handy (`notify_typing`, Python: `test_typing_push`) und das Auffrischen des Online-Status in der gemerkten Chatliste (`test_snapshot_refreshes_presence`).
+- **birthdays:** `tests/test_birthdays.py::test_http_*` mit Ersatz-Dienst google; die Zuordnung (`match`) als Unit-Tests in `birthdays.rs` mit den Fällen aus Python.
+- Neu in `conftest.py`: `fake.chat_list` (Antwort von `/v1/chats` statt der fünf Standard-Chats). `clean_tables` in `test_igstories.py` hängt jetzt am `client`, damit `store.db()` unter `CHATS_RS_BIN` dieselbe chats.db öffnet wie der Server.
+
+### Gewollte Abweichungen (Phase 4/5)
+
+- **snapdb:** `asyncssh` → `russh`. Raum-IDs werden streng geprüft (`\A…\z`, Python `$` ließe einen abschließenden Zeilenumbruch durch), Nachrichten-IDs nur ASCII-Ziffern (Python `isdigit()` nimmt auch andere Ziffern). Beides geht in die Befehlszeile auf dem Windows-PC.
+- **snapdb/whatsapp/igstories:** Zeitstempel der Zwischenspeicher über die injizierbare Uhr statt `time.monotonic()`; nach außen gleich.
+- **birthdays:** `casefold()` ist für die abweichenden Fälle (ß, ẞ, ς, ſ, Ligaturen, İ) von Hand nachgebaut, sonst `to_lowercase`.
+- **whatsapp:** Online-Zeiten (`online`, `untracked`) kommen immer als Gleitkommazahlen (Python mischt `int` und `float`); JSON-Werte sind gleich groß.
+- **Fehlertexte mit Python-Klassennamen** (`Instagram-Dienst nicht erreichbar: ConnectError`): Rust nennt `ConnectError`, `ReadTimeout` oder `RemoteProtocolError`, je nach reqwest-Fehler.

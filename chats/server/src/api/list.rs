@@ -232,7 +232,7 @@ pub async fn chats(st: Shared, r: Req) -> ApiResult<Response> {
     }
     if let Some(mut hit) = st.list.fresh(now(&st), None) {
         if let Some(items) = hit.get_mut("items").and_then(Value::as_array_mut) {
-            hooks::whatsapp_apply_list(items);
+            hooks::whatsapp_apply_list(&st, items);
         }
         return Ok(json_resp(&hit));
     }
@@ -250,7 +250,7 @@ pub async fn chats(st: Shared, r: Req) -> ApiResult<Response> {
 pub fn snapshot(st: &Shared, max_age: Option<f64>) -> Option<Value> {
     let mut hit = st.list.fresh(now(st), max_age)?;
     if let Some(items) = hit.get_mut("items").and_then(Value::as_array_mut) {
-        hooks::whatsapp_apply_list(items);
+        hooks::whatsapp_apply_list(st, items);
     }
     Some(hit)
 }
@@ -312,7 +312,7 @@ pub async fn build_list(st: &Shared, q: &str, unread: bool, inbox: &str, cursor:
     fill_kinds(st, &mut items).await;
     apply_read_hold(st, &mut items);
     apply_ro(st, &mut items);
-    hooks::whatsapp_apply_list(&mut items);
+    hooks::whatsapp_apply_list(st, &mut items);
     if unread {
         items.retain(|c| c.get("unread").is_some_and(truthy));
     }
@@ -818,7 +818,7 @@ fn local_pins(st: &Shared) -> Vec<String> {
 pub async fn pinned(st: &Shared) -> ApiResult<Vec<Value>> {
     let cached = st.api.c().pins.as_ref().filter(|(t, _)| now(st) - t < PINS_TTL).map(|(_, v)| v.clone());
     if let Some(mut out) = cached {
-        hooks::whatsapp_apply_list(&mut out);
+        hooks::whatsapp_apply_list(st, &mut out);
         return Ok(out);
     }
     // lokale Pins (Ida, WebUntis): `resolve_local_pin` ist Sache von ida/untis (Phase 3) – ohne die Module gibt es keine
@@ -851,7 +851,7 @@ pub async fn pinned(st: &Shared) -> ApiResult<Vec<Value>> {
     fill_kinds(st, &mut out).await;
     apply_read_hold(st, &mut out);
     apply_ro(st, &mut out);
-    hooks::whatsapp_apply_list(&mut out);
+    hooks::whatsapp_apply_list(st, &mut out);
     st.api.c().pins = Some((now(st), out.clone()));
     Ok(out)
 }

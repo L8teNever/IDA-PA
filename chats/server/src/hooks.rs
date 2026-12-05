@@ -1,45 +1,49 @@
-//! Anschlussstellen zu Modulen späterer Phasen. Der Lese-Teil von api.py ruft an diesen Stellen `ida`, `untis`, `keep`, `igstories`,
-//! `whatsapp`, `snapdb`, `stats`, `stt` auf. Solange die Module fehlen, verhält sich jede Stelle neutral – so, wie Python sich
-//! verhält, wenn die Funktion nicht eingerichtet ist (kein `IDA_URL`, kein WebUntis, keine Sicherung, kein `BEEPER_SSH` …).
-//! Wird ein Modul gebaut, ersetzt es den Rumpf der passenden Funktion hier; die Aufrufer ändern sich nicht.
-//! Jede Stelle steht in `docs/CHATS-RUST-ROUTEN.md` unter „Offen“.
+//! Anschlussstellen zwischen dem Lese-/Sende-Teil (api.py) und den Modulen `ida`, `untis`, `keep`, `igstories`, `whatsapp`, `snapdb`,
+//! `stats`, `stt`, `push`, `mailcodes`. Alle Module sind gebaut; jede Stelle ruft ihr Modul. Ist eine Funktion nicht eingerichtet
+//! (kein `IDA_URL`, kein WebUntis, kein `BEEPER_SSH`, kein `WHATSAPP_URL` …), verhält sie sich wie Python dann: neutral.
 use serde_json::Value;
 
 use crate::error::ApiError;
 
-/// `igstories.inject` (Phase 5): gespeicherte Instagram-Storys in eine Seite des Verlaufs mischen. Neutral: Seite unverändert.
-pub fn igstories_inject(_chat_id: &str, page: Value, _first: bool) -> Value {
-    page
+/// `igstories.inject`: gespeicherte Instagram-Storys in eine Seite des Verlaufs mischen.
+pub fn igstories_inject(st: &crate::state::Shared, chat_id: &str, page: Value, first: bool) -> Value {
+    crate::igstories::inject(st, chat_id, page, first)
 }
 
-/// `igstories.is_story_id` (Phase 5; nur beim Senden, also 2b). Neutral: nie.
-pub fn igstories_is_story_id(_mid: Option<&str>) -> bool {
-    false
+/// `igstories.is_story_id`
+pub fn igstories_is_story_id(mid: Option<&str>) -> bool {
+    crate::igstories::is_story_id(mid)
 }
 
-/// `whatsapp.apply_list` (Phase 5): Ring und Online-Status an die Chats der Liste hängen. Neutral: Liste unverändert.
-pub fn whatsapp_apply_list(_items: &mut [Value]) {}
-
-/// `snapdb.fill` (Phase 4, braucht `BEEPER_SSH`): Snaps zum einmal Ansehen aus Beepers Datenbank. Neutral: nichts ergänzen
-/// (so verhält sich Python ohne `BEEPER_SSH`).
-pub async fn snapdb_fill(_items: &mut [Value]) {}
-
-/// `snapdb.receipts` + `snapdb.apply` (Phase 4): geöffnet-Marken für Snapchat. Neutral: nichts.
-pub async fn snapdb_receipts(_chat_id: &str, _items: &mut [Value]) {}
-
-/// `snapdb.polls` (Phase 4): Umfrage-Antworten und Stimmen je Nachrichten-ID. Neutral: keine.
-pub async fn snapdb_polls(_ids: &[String]) -> Vec<(String, Value)> {
-    vec![]
+/// `whatsapp.apply_list`: Ring, Online-Status und Zustellung an die Chats der Liste hängen.
+pub fn whatsapp_apply_list(st: &crate::state::Shared, items: &mut [Value]) {
+    crate::whatsapp::apply_list(st, items)
 }
 
-/// `snapdb.shape_poll` (Phase 4). Nie aufgerufen, solange `snapdb_polls` leer bleibt.
-pub fn snapdb_shape_poll(p: &Value, _people: &Value) -> Value {
-    p.clone()
+/// `snapdb.fill` (braucht `BEEPER_SSH`): Snaps zum einmal Ansehen aus Beepers Datenbank.
+pub async fn snapdb_fill(st: &crate::state::Shared, items: &mut [Value]) {
+    crate::snapdb::fill(st, items).await
 }
 
-/// `snapdb.spaces` (Phase 4): Matrix-Spaces (WhatsApp-Communities) aus Beepers Datenbank. Neutral: keine (Python: leer, wenn nicht erreichbar).
-pub async fn snapdb_spaces() -> Value {
-    Value::Object(Default::default())
+/// `snapdb.receipts` + `snapdb.apply`: geöffnet-Marken für Snapchat.
+pub async fn snapdb_receipts(st: &crate::state::Shared, chat_id: &str, items: &mut [Value]) {
+    let rec = crate::snapdb::receipts(st, chat_id).await;
+    crate::snapdb::apply(items, &rec)
+}
+
+/// `snapdb.polls`: Umfrage-Antworten und Stimmen je Nachrichten-ID.
+pub async fn snapdb_polls(st: &crate::state::Shared, ids: &[String]) -> Vec<(String, Value)> {
+    crate::snapdb::polls(st, ids).await
+}
+
+/// `snapdb.shape_poll`
+pub fn snapdb_shape_poll(p: &Value, people: &Value) -> Value {
+    crate::snapdb::shape_poll(p, people)
+}
+
+/// `snapdb.spaces`: Matrix-Spaces (WhatsApp-Communities) aus Beepers Datenbank; leer, wenn nicht erreichbar.
+pub async fn snapdb_spaces(st: &crate::state::Shared) -> Value {
+    crate::snapdb::spaces(st).await
 }
 
 /// `stats.record_messages`: erst die Sicherung (`keep.record_messages`), sonst die Statistik-Zeilen in chat_msgs.
@@ -66,10 +70,9 @@ pub fn untis_off() -> ApiError {
 
 // ---------------- Phase 2b: Senden, Lesen, Live ----------------
 
-/// `igstories.reply` (Phase 5): Antwort auf eine Instagram-Story als echte Story-Antwort. Bis dahin 501 (kommt nie vor, solange
-/// `igstories_is_story_id` nie zutrifft).
-pub async fn igstories_reply(_chat_id: &str, _story: &str, _text: &str) -> Result<(), ApiError> {
-    Err(ApiError::new(501, "Noch nicht umgesetzt (Phase 5: igstories.reply)"))
+/// `igstories.reply`: Antwort auf eine Instagram-Story als echte Story-Antwort.
+pub async fn igstories_reply(st: &crate::state::Shared, chat_id: &str, story: &str, text: &str) -> Result<(), ApiError> {
+    crate::igstories::reply(st, Some(chat_id), story, text).await
 }
 
 /// `stats.on_chat_activity`: Chat für die Statistik als geändert markieren.

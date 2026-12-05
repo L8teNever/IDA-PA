@@ -109,7 +109,7 @@ pub async fn fetch_messages(st: &Shared, chat_id: &str, cursor: &str, direction:
     if with_snaps {
         if let Some(items) = d.get_mut("items").and_then(Value::as_array_mut) {
             // Snaps zum einmal Ansehen: Beeper liefert sie ohne Anhang – Bild aus Beepers Datenbank (BEEPER_SSH, Phase 4)
-            hooks::snapdb_fill(items).await;
+            hooks::snapdb_fill(st, items).await;
         }
     }
     Ok(d)
@@ -117,10 +117,9 @@ pub async fn fetch_messages(st: &Shared, chat_id: &str, cursor: &str, direction:
 
 /// Snapchat: geöffnet-Marken, Umfragen (beides aus Beepers Datenbank, Phase 4). Nur beim Anzeigen eines Chats.
 pub async fn add_receipts(st: &Shared, chat_id: &str, mut d: Value) -> Value {
-    let _ = st;
     if let Some(items) = d.get_mut("items").and_then(Value::as_array_mut) {
         if items.iter().any(|m| m.is_object() && gb(m, "isSender") && gs(m, "accountID").contains("snapchat")) {
-            hooks::snapdb_receipts(chat_id, items).await;
+            hooks::snapdb_receipts(st, chat_id, items).await;
         }
         let poll_ids: Vec<String> = items
             .iter()
@@ -129,7 +128,7 @@ pub async fn add_receipts(st: &Shared, chat_id: &str, mut d: Value) -> Value {
             .collect();
         if !poll_ids.is_empty() {
             // Antworten und Stimmen stehen nur in Beepers Datenbank (snapdb.polls): ohne die gibt es nichts anzuhängen
-            let got: HashMap<String, Value> = hooks::snapdb_polls(&poll_ids).await.into_iter().collect();
+            let got: HashMap<String, Value> = hooks::snapdb_polls(st, &poll_ids).await.into_iter().collect();
             if !got.is_empty() {
                 let people = super::media::chat_info(st, chat_id).await.ok().and_then(|i| i.get("people").cloned()).unwrap_or(json!({}));
                 for m in items.iter_mut().filter(|m| m.is_object() && shape::is_poll(m) && !gb(m, "isDeleted")) {
@@ -322,7 +321,7 @@ async fn page_of(st: &Shared, c: &str, cursor: &str, first: bool) -> ApiResult<O
     let mut its = arr(&p, "items");
     mark_failed_edits(st, c, &mut its).await;
     p["items"] = Value::Array(its);
-    Ok(Some(hooks::igstories_inject(c, p, first)))
+    Ok(Some(hooks::igstories_inject(st, c, p, first)))
 }
 
 /// Alle Chats der Gruppe als ein Verlauf. Jede Nachricht trägt ihren Chat ("chat") und die echte ID ("mid"); "id" ist chat~id, weil IDs nur
@@ -431,7 +430,8 @@ pub async fn messages(st: Shared, r: Req) -> ApiResult<Response> {
     if let Some(k) = &key {
         let hit = st.api.c().older.get(k).filter(|h| now(&st) - h.0 < OLDER_TTL).map(|h| h.1.clone());
         if let Some(h) = hit {
-            return Ok(json_resp(&hooks::igstories_inject(&chat_id, h, false))); // ältere Seiten ändern sich kaum: "Ältere laden" kommt dann sofort
+            return Ok(json_resp(&hooks::igstories_inject(&st, &chat_id, h, false)));
+            // ältere Seiten ändern sich kaum: "Ältere laden" kommt dann sofort
         }
     }
     let d = add_receipts(&st, &chat_id, fetch_messages(&st, &chat_id, &cur300, direction, true).await?).await;
@@ -465,7 +465,7 @@ pub async fn messages(st: Shared, r: Req) -> ApiResult<Response> {
         c.older.insert(k, (now(&st), out.clone()));
     }
     let first = cursor.is_empty() && direction == "before";
-    Ok(json_resp(&hooks::igstories_inject(&chat_id, out, first)))
+    Ok(json_resp(&hooks::igstories_inject(&st, &chat_id, out, first)))
 }
 
 // ---------------- Angepinnte Nachrichten ----------------

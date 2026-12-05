@@ -241,7 +241,7 @@ pub async fn send(st: Shared, r: Req) -> ApiResult<Response> {
     if hooks::igstories_is_story_id(body.reply_to.as_deref()) {
         // Antwort auf eine Instagram-Story (nur hier im Chat): als echte Story-Antwort an Instagram
         check_ids(&[&chat_id])?;
-        hooks::igstories_reply(&chat_id, body.reply_to.as_deref().unwrap_or(""), &text).await?;
+        hooks::igstories_reply(&st, &chat_id, body.reply_to.as_deref().unwrap_or(""), &text).await?;
         hooks::stats_on_chat_activity(&st, &chat_id, "");
         return Ok(json_resp(&json!({"ok": true, "info": "Story-Antwort"})));
     }
@@ -296,7 +296,7 @@ pub async fn send_plain(st: &Shared, chat_id: &str, text: &str, reply_to: Option
     }
     if hooks::igstories_is_story_id(reply_to) {
         check_ids(&[chat_id])?;
-        hooks::igstories_reply(chat_id, reply_to.unwrap_or(""), &text).await?;
+        hooks::igstories_reply(st, chat_id, reply_to.unwrap_or(""), &text).await?;
         hooks::stats_on_chat_activity(st, chat_id, "");
         return Ok("Story-Antwort".into());
     }

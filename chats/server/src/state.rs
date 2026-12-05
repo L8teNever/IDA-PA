@@ -104,6 +104,14 @@ pub struct AppState {
     pub smartcopy: crate::smartcopy::SmartCopy,
     /// Codes aus Mails und Chats (`mailcodes._codes`, `_seen`)
     pub mailcodes: crate::mailcodes::MailCodes,
+    /// Geburtstage (`birthdays._contacts`, `_chats`)
+    pub birthdays: crate::birthdays::Birthdays,
+    /// Beepers Datenbank per SSH (`snapdb._hit`, `_rcpt`, `_poll` …)
+    pub snapdb: crate::snapdb::SnapDb,
+    /// Instagram-Storys (`igstories._watch_sent`, `_sync_lock`, `_ig_index`)
+    pub igstories: crate::igstories::IgStories,
+    /// WhatsApp-Status, online, „schreibt …“ (`whatsapp._state`, `_typing`, `_typing_note` …)
+    pub whatsapp: crate::whatsapp::WhatsApp,
     /// Live-Kanal zu Beeper (`live.ws_up`, `live._poke`)
     pub live: crate::live::Live,
     /// `None`, wenn `frontend/chats` fehlt (dann gibt es wie in Python keine Oberflächen-Routen)
@@ -130,6 +138,10 @@ impl AppState {
             export: crate::export::Export::default(),
             smartcopy: crate::smartcopy::SmartCopy::default(),
             mailcodes: crate::mailcodes::MailCodes::default(),
+            birthdays: crate::birthdays::Birthdays::default(),
+            snapdb: crate::snapdb::SnapDb::default(),
+            igstories: crate::igstories::IgStories::default(),
+            whatsapp: crate::whatsapp::WhatsApp::default(),
             live: crate::live::Live::default(),
             frontend,
         }

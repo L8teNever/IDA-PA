@@ -27,6 +27,8 @@ class FakeWa:
         self.history: list[dict] = []
         self.first = None
         self.hist_paths: list[str] = []
+        self.hold = 0.0   # Long-Poll: so lange hält /typing?wait=<aktueller Stand> die Antwort zurück
+        self.logins: list[str] = []
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -47,6 +49,10 @@ class FakeWa:
                     return self.reply(200, {"items": outer.statuses})
                 if self.path.startswith("/typing"):
                     outer.typing_paths.append(self.path)
+                    if self.path.startswith("/typing?wait="):   # Long-Poll wie der echte Dienst: kurz warten, bis sich etwas ändert
+                        end = time.time() + outer.hold
+                        while time.time() < end and self.path == f"/typing?wait={outer.typing_seq}":
+                            time.sleep(0.05)
                     return self.reply(200, {"seq": outer.typing_seq, "ttl": 25, "items": outer.typing})
                 if self.path.startswith("/presence/history"):
                     outer.hist_paths.append(self.path)
@@ -67,6 +73,7 @@ class FakeWa:
                 self.reply(200, {"ok": True})
 
             def do_POST(self):
+                outer.logins.append(self.path)
                 self.reply(200, {"ok": True})
 
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -87,7 +94,7 @@ def test_ids_of():
 
 
 @pytest.fixture
-def wa(client, monkeypatch):
+def wa(client, monkeypatch):   # nur Python (biegt Innereien um); Gegenstück für beide Server: wa_http
     fake = FakeWa()
     s = whatsapp.get_settings()
     monkeypatch.setattr(s, "whatsapp_url", fake.url)
@@ -114,6 +121,7 @@ def wa(client, monkeypatch):
     whatsapp._state.update(map={}, jids=[], map_at=0.0, statuses=[], presence={}, last_pres=None, watch="", delivered={"since": 0, "items": {}}, last_dlv=None)
 
 
+@pytest.mark.python_only
 def test_sync_ring_online_seen(client, wa):
     asyncio.run(whatsapp.sync())
     assert wa.watch == [f"{LID}@lid"]
@@ -135,6 +143,7 @@ def test_sync_ring_online_seen(client, wa):
     assert whatsapp.apply_list([{"id": "48256"}])[0]["wa"]["seen"] is True
 
 
+@pytest.mark.python_only
 def test_status_of_old_chat_is_found(client, wa, monkeypatch):
     """Status von jemandem, dessen Chat nicht unter den neuesten 200 ist: Chat wird über Beeper gesucht und bekommt den Ring."""
     async def find(num):
@@ -150,12 +159,14 @@ def test_status_of_old_chat_is_found(client, wa, monkeypatch):
     assert wa.finds == ["999"] and "26180" in whatsapp._state["map"]
 
 
+@pytest.mark.python_only
 def test_unknown_status_searched_once(client, wa):
     asyncio.run(whatsapp.sync())
     asyncio.run(whatsapp.sync())
     assert wa.finds == ["999"]
 
 
+@pytest.mark.python_only
 def test_status_and_qr(client, wa):
     d = client.get(f"{API}/whatsapp/status").json()
     assert d["state"] == "qr" and d["qr"] is True and "2@abc" not in json.dumps(d)   # der QR-Text selbst geht nur als Bild raus
@@ -164,6 +175,7 @@ def test_status_and_qr(client, wa):
     assert client.post(f"{API}/whatsapp/login").json()["ok"]
 
 
+@pytest.mark.python_only
 def test_off_without_url(client, monkeypatch):
     monkeypatch.setattr(whatsapp.get_settings(), "whatsapp_url", "")
     assert client.get(f"{API}/whatsapp/status").json()["state"] == "aus"
@@ -171,6 +183,7 @@ def test_off_without_url(client, monkeypatch):
     assert whatsapp.apply_list([{"id": "1"}]) == [{"id": "1"}]
 
 
+@pytest.mark.python_only
 def test_status_list(client, wa):
     """Liste „Status“: nur Chats mit aktuellem Status, neue (ungesehene) oben; gesehen rutscht nach unten."""
     asyncio.run(whatsapp.sync())
@@ -186,6 +199,7 @@ def test_status_list(client, wa):
     assert client.get(f"{API}/whatsapp/chats").json()["items"] == []
 
 
+@pytest.mark.python_only
 def test_presence_live_sse(client, wa):
     """Ändert sich der Online-Status, geht sofort ein „presence“-Ereignis an offene Fenster raus."""
     q = bus.subscribe()
@@ -206,6 +220,7 @@ def test_presence_live_sse(client, wa):
         bus.unsubscribe(q)
 
 
+@pytest.mark.python_only
 def test_snapshot_refreshes_presence(client, wa, monkeypatch):
     """Auch eine aus dem Speicher gelieferte Chatliste (snapshot) bekommt den aktuellen Online-Status."""
     asyncio.run(whatsapp.sync())
@@ -222,6 +237,7 @@ def test_snapshot_refreshes_presence(client, wa, monkeypatch):
     assert hit2["items"][0]["wa"]["last_seen"] == 1796220123
 
 
+@pytest.mark.python_only
 def test_delivered_live_sse(client, wa):
     """Zustellbestätigung („angekommen“): in der Liste als wa_dlv, im Chat-Info und sofort live an offene Fenster."""
     q = bus.subscribe()
@@ -240,6 +256,7 @@ def test_delivered_live_sse(client, wa):
         bus.unsubscribe(q)
 
 
+@pytest.mark.python_only
 def test_typing_live_sse(client, wa):
     """„schreibt …“ / „nimmt Audio auf …“ geht als Ereignis „typing“ an offene Fenster; erst ohne, dann mit Long-Poll-Stand."""
     asyncio.run(whatsapp.sync())
@@ -269,6 +286,7 @@ def test_typing_live_sse(client, wa):
         bus.unsubscribe(q)
 
 
+@pytest.mark.python_only
 def test_typing_push(client, wa, monkeypatch):
     """Meldung aufs Handy, sobald jemand anfängt zu schreiben bzw. aufnimmt – nicht bei jedem Long-Poll erneut, nicht stumm,
     und wieder weggenommen, wenn keine Nachricht hinterherkommt."""
@@ -328,6 +346,7 @@ def test_online_spans():
     assert whatsapp.online_spans([], None, frm, to)["untracked"] == [[frm, to]]
 
 
+@pytest.mark.python_only
 def test_online_history_endpoint(client, wa):
     now = int(time.time())
     wa.first = now - 3 * 86400
@@ -337,3 +356,163 @@ def test_online_history_endpoint(client, wa):
     assert d["to"] <= time.time() and f"ids={LID}%2C{PN}" in wa.hist_paths[-1]
     assert client.get(f"{API}/chats/48256/whatsapp/online", params={"from": now, "to": now - 10}).status_code == 400
     assert client.get(f"{API}/chats/7/whatsapp/online", params={"from": now - 60, "to": now}).status_code == 404
+
+
+# ---------------- Über HTTP: gegen Python und Rust (CHATS_RS_BIN) ----------------
+import os  # noqa: E402
+
+from tests.conftest import BusTap  # noqa: E402
+
+RUST = bool(os.environ.get("CHATS_RS_BIN"))
+WA_LIST = [_chat("1", f"@whatsapp_lid-{LID}:beeper.local"), _chat("7", "@snap:beeper.local")]
+
+
+@pytest.fixture
+def wa_http(client, fake, monkeypatch):
+    """Ersatz-WhatsApp-Dienst; Beepers Chatliste (REST) liefert Chat 1 als WhatsApp-Einzelchat. Rust: eigener Server mit
+    WHATSAPP_URL (seine Takte gleichen selbst ab); Python: die Takte laufen im Test nicht, sync() wird von Hand gerufen."""
+    f = FakeWa()
+    fake.chat_list = WA_LIST
+    with store._lock:
+        store.db().execute("DELETE FROM wa_seen")
+        store.db().commit()
+    try:
+        if RUST:
+            from tests.conftest import rust_with_env
+            with rust_with_env(client, whatsapp_url=f.url, whatsapp_token="geheim"):
+                yield f
+            return
+        st = whatsapp.get_settings()
+        monkeypatch.setattr(st, "whatsapp_url", f.url)
+        monkeypatch.setattr(st, "whatsapp_token", "geheim")
+
+        async def rest():
+            return [{**c, "id": c["localChatID"]} for c in WA_LIST]
+        monkeypatch.setattr(api, "rest_chats_safe", rest)
+        whatsapp._extra.clear()
+        whatsapp._miss.clear()
+        whatsapp._state.update(map={}, jids=[], map_at=0.0, statuses=[], presence={}, last_pres=None, watch="", delivered={"since": 0, "items": {}}, last_dlv=None)
+        whatsapp._typing.update(seq=None, items={}, ttl=25, last={})
+        whatsapp._typing_note.update(last={}, sent={}, shown={})
+        yield f
+        whatsapp._state.update(map={}, jids=[], map_at=0.0, statuses=[], presence={}, last_pres=None, watch="", delivered={"since": 0, "items": {}}, last_dlv=None)
+    finally:
+        fake.chat_list = None
+
+
+def _synced(client):
+    """Abgleich mit dem Dienst: Rust gleicht nach dem Start von selbst ab (warten), Python von Hand."""
+    if not RUST:
+        asyncio.run(whatsapp.sync())
+        return
+    for _ in range(100):
+        if client.get(f"{API}/whatsapp/chats").json()["items"]:
+            return
+        time.sleep(0.1)
+    raise AssertionError("kein Abgleich")
+
+
+def _wait(tap, kind, step=None, timeout=10.0):
+    """Ereignis abwarten: Rust holt Online-Status/„schreibt“ von selbst (offene App → alle 3 s bzw. Long-Poll), Python von Hand."""
+    if not RUST and step:
+        asyncio.run(step())
+    return tap.get(kind, timeout if RUST else 1.0)
+
+
+def _list_item(client, cid):
+    return next(c for c in client.get(f"{API}/chats").json()["items"] if c["id"] == cid)
+
+
+def test_http_ring_online_seen(client, fake, wa_http):
+    _synced(client)
+    assert wa_http.watch == [f"{LID}@lid"] and wa_http.auth == "Bearer geheim"
+    want = ("search_chats", {"query": "999", "scope": "participants", "type": "single", "limit": 10})   # Status ohne Chat: gesucht
+    for _ in range(50):
+        if want in fake.calls:
+            break
+        time.sleep(0.1)
+    assert want in fake.calls
+    it = _list_item(client, "1")
+    assert it["wa"] == {"n": 1, "seen": False, "online": True, "last_seen": None}
+    assert it["wa_dlv"] == {"at": None, "since": 1796200000}
+    assert "wa" not in _list_item(client, "2")
+
+    d = client.get(f"{API}/chats/1/whatsapp").json()
+    assert d["presence"] == {"online": True, "last_seen": None} and d["typing"] is None and d["delivered"] == {"at": None, "since": 1796200000}
+    assert d["items"] == [{"id": "3EB0AA", "at": wa_http.statuses[0]["at"], "kind": "image", "text": "Hi", "name": "Lena", "url": f"{API}/whatsapp/media/3EB0AA.jpg", "seen": False}]
+    r = client.get(d["items"][0]["url"])
+    assert r.status_code == 200 and r.content.startswith(b"\xff\xd8") and r.headers["content-type"].startswith("image/jpeg")
+    assert client.get(f"{API}/whatsapp/media/..%2Fx.jpg").status_code == 404
+    assert client.get(f"{API}/whatsapp/media/weg.jpg").status_code == 404
+    assert client.get(f"{API}/chats/7/whatsapp").json() == {"items": [], "presence": None, "typing": None, "delivered": None}
+
+    x = client.get(f"{API}/whatsapp/chats").json()["items"]
+    assert [i["id"] for i in x] == ["1"] and x[0]["n"] == 1 and x[0]["seen"] is False and x[0]["at"] == wa_http.statuses[0]["at"]
+    assert client.post(f"{API}/whatsapp/seen", json={"ids": ["3EB0AA", ""]}).json() == {"ok": True}
+    assert client.post(f"{API}/whatsapp/seen", json={"ids": "x"}).status_code == 422
+    assert client.get(f"{API}/whatsapp/chats").json()["items"][0]["seen"] is True
+    assert _list_item(client, "1")["wa"]["seen"] is True
+    assert client.get(f"{API}/chats/1/whatsapp").json()["items"][0]["seen"] is True
+
+
+def test_http_presence_delivered_typing_live(client, wa_http):
+    _synced(client)
+    tap = BusTap(client)
+    try:
+        wa_http.presence[LID] = {"online": False, "last_seen": 1796220000, "at": int(time.time()) + 1}
+        evt = _wait(tap, "presence", lambda: whatsapp.sync_presence())
+        assert evt == {"type": "presence", "items": {"1": {"online": False, "last_seen": 1796220000}}}
+        wa_http.delivered["items"] = {PN: 1796220000}   # Bestätigung kam unter der Nummer
+        evt = _wait(tap, "delivered", lambda: whatsapp.sync_presence())
+        assert evt == {"type": "delivered", "items": {"1": {"at": 1796220000, "since": 1796200000}}}
+        assert _list_item(client, "1")["wa"]["online"] is False
+
+        wa_http.hold = 1.5
+        if not RUST:
+            asyncio.run(whatsapp.sync_typing())   # erster Abruf ohne Warten
+        now = int(time.time())
+        wa_http.typing, wa_http.typing_seq = {PN: {"state": "typing", "at": now}}, 1
+        evt = _wait(tap, "typing", lambda: whatsapp.sync_typing())
+        assert evt == {"type": "typing", "ttl": 25, "items": {"1": {"state": "typing", "at": now}}}
+        assert client.get(f"{API}/chats/1/whatsapp").json()["typing"] == {"state": "typing", "at": now}
+        wa_http.typing, wa_http.typing_seq = {}, 2   # aufgehört
+        assert _wait(tap, "typing", lambda: whatsapp.sync_typing())["items"] == {"1": None}
+        assert any(p.startswith("/typing?wait=") for p in wa_http.typing_paths)
+    finally:
+        tap.close()
+
+
+def test_http_online_history(client, wa_http):
+    now = int(time.time())
+    wa_http.first = now - 3 * 86400
+    wa_http.history = [{"t": now - 600, "on": True}, {"t": now - 300, "on": False}]
+    d = client.get(f"{API}/chats/1/whatsapp/online", params={"from": now - 3600, "to": now + 999}).json()
+    assert d["online"] == [[now - 600, now - 300]] and d["total"] == 300 and d["untracked"] == [] and d["first"] == now - 3 * 86400
+    assert d["from"] == now - 3600 and d["to"] <= time.time() and f"ids={LID}%2C{PN}" in wa_http.hist_paths[-1]
+    assert client.get(f"{API}/chats/1/whatsapp/online", params={"from": now, "to": now - 10}).status_code == 400
+    assert client.get(f"{API}/chats/7/whatsapp/online", params={"from": now - 60, "to": now}).status_code == 404
+    assert client.get(f"{API}/chats/1/whatsapp/online", params={"from": "x", "to": now}).status_code == 422
+
+
+def test_http_status_qr_login_logout(client, wa_http):
+    d = client.get(f"{API}/whatsapp/status").json()
+    assert d == {"configured": True, "state": "qr", "me": "", "error": "", "qr": True, "qr_expires": 99, "statuses": 2, "watching": 1}
+    r = client.get(f"{API}/whatsapp/qr.svg")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("image/svg") and r.headers["cache-control"] == "no-store"
+    assert client.post(f"{API}/whatsapp/login").json() == {"ok": True}
+    _synced(client)
+    assert client.post(f"{API}/whatsapp/logout").json() == {"ok": True}
+    assert wa_http.logins == ["/login", "/logout"]
+    assert client.get(f"{API}/whatsapp/chats").json() == {"items": []}   # Status weg
+
+
+def test_http_whatsapp_off(client):
+    """Der Server der Tests läuft ohne WHATSAPP_URL."""
+    if not RUST:
+        assert not whatsapp.get_settings().whatsapp_url
+    assert client.get(f"{API}/whatsapp/status").json() == {"configured": False, "state": "aus"}
+    assert client.get(f"{API}/chats/1/whatsapp").json() == {"items": [], "presence": None}
+    assert client.get(f"{API}/whatsapp/chats").json() == {"items": []}
+    assert client.post(f"{API}/whatsapp/login").status_code == 400
+    assert client.get(f"{API}/whatsapp/qr.svg").status_code == 404
+    assert "wa" not in _list_item(client, "1")

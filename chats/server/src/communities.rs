@@ -108,7 +108,7 @@ pub async fn build_from(st: &Shared, spaces: &Value) -> Vec<Value> {
 }
 
 async fn build(st: &Shared) -> Vec<Value> {
-    let sp = hooks::snapdb_spaces().await;
+    let sp = hooks::snapdb_spaces(st).await;
     build_from(st, &sp).await
 }
 
