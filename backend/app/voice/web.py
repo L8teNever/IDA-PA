@@ -89,6 +89,10 @@ def speaker_extra(name: str, body: dict | None) -> dict:
             "spotify": re.sub(r"[\x00-\x1f]", "", str(b.get("spotify") or ""))[:64].strip(),
             # Lautstärke des Lautsprechers in Prozent (für „lauter“/„leiser“), None = unbekannt
             "volume": int(b["volume"]) if isinstance(b.get("volume"), (int, float)) and 0 <= b["volume"] <= 100 else None,
+            # Spotify spielt dort gerade (lautstaerke ändert dann die Musik)
+            "music_playing": b.get("music_playing") is True,
+            # IDA Station mit Display hängt dran (Werkzeug bildschirm_anzeigen)
+            "display": b.get("display") is True,
             # laufende Timer/Wecker des Lautsprechers (für „wie lange noch?“)
             "timers": [{"label": re.sub(r"[\x00-\x1f]", "", str(t.get("label") or ""))[:40], "due": int(t.get("due") or 0),
                         "alarm": t.get("alarm") is True}

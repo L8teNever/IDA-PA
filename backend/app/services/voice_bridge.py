@@ -182,6 +182,39 @@ TIMER_TOOLS = [
      "parameters": {"type": "object", "properties": {"name": {"type": "string", "description": "leer = alle"}}}},
 ]
 TIMER_NAMES = {t["name"] for t in TIMER_TOOLS}
+# Nur an Lautsprechern mit IDA Station (Display): Display nachts auf Wunsch anlassen
+DISPLAY_TOOL = {
+    "name": "bildschirm_anzeigen",
+    "description": "Display der IDA Station an diesem Lautsprecher anlassen (nachts 22–7 Uhr ist es sonst aus): bis eine Uhrzeit oder "
+                   "für ein paar Minuten. aus=true: wieder normal.",
+    "parameters": {"type": "object", "properties": {
+        "bis": {"type": "string", "description": "HH:MM, so lange bleibt es an"},
+        "minuten": {"type": "number", "description": "statt bis: so viele Minuten (ohne beides 30)"},
+        "aus": {"type": "boolean", "description": "true = wieder normal (nachts aus)"}}}}
+SPEAKER_DISPLAY_RULES = """
+DISPLAY DER STATION: Nachts (22–7 Uhr) ist das Display aus. „Lass den Bildschirm an“, „Zeig das bis 23 Uhr an“, „Mach das Display
+für 10 Minuten an“ -> bildschirm_anzeigen (bis oder minuten). „Bildschirm wieder normal/aus“ -> bildschirm_anzeigen aus=true.
+Danach nur kurz bestätigen („Bleibt bis 23 Uhr an.“).
+"""
+
+
+def speaker_display(args: dict) -> dict:
+    """Display der Station: an bis (Unix-Zeit) oder wieder normal (until 0)."""
+    if args.get("aus") is True:
+        return {"result": "Display wieder normal", SPEAKER_KEY: {"type": "display", "until": 0}}
+    now = datetime.now(tz())
+    bis = str(args.get("bis") or "").strip()
+    got = _timer_due({"uhrzeit": bis} if bis else {"minuten": args.get("minuten") or 30}, now)
+    if not got or got[0] - now.timestamp() > 12 * 3600:
+        return _out("Gib bis (HH:MM) oder minuten an, höchstens 12 Stunden.", True)
+    until = got[0]
+    return {"result": f"Display bleibt bis {datetime.fromtimestamp(until, tz()).strftime('%H:%M')} an",
+            SPEAKER_KEY: {"type": "display", "until": until}}
+
+
+def _speaker_tools(speaker: dict) -> list[dict]:
+    """Was nur am Lautsprecher dazukommt: Timer, Lautstärke und (mit Display) bildschirm_anzeigen."""
+    return TIMER_TOOLS + ([DISPLAY_TOOL] if speaker.get("display") else [])
 # Schnelle Kette: Farbe und Helligkeit direkt. Dahinter steckt homeassistant_dienst_aufrufen, aber fest auf light.turn_on
 LIGHT_TOOL = {
     "name": "licht_einstellen", "description": "Stellt Farbe, Weißton oder Helligkeit einer Lampe ein und schaltet sie dabei ein.",
@@ -431,6 +464,8 @@ def _speaker_block(speaker: dict) -> str:
     if speaker.get("smart_home"):
         out += SPEAKER_HA_RULES
     out += SPEAKER_MUSIC_RULES + SPEAKER_TIMER_RULES
+    if speaker.get("display"):
+        out += SPEAKER_DISPLAY_RULES
     return out
 
 
@@ -507,7 +542,7 @@ async def start(call_id: str, direction: str, number: str, owner: bool, purpose:
                                 + [t for t in sess.tools.values() if _matches(t.bare, core) and not (first and _matches(t.bare, first))])[:MAX_DECLARED]
                     tools = [{"name": t.name, "description": t.description, "parameters": _with_yes(t, sess)} for t in declared] + _meta_tools()
                     if speaker:  # Timer und Wecker laufen auf dem Lautsprecher selbst
-                        tools = TIMER_TOOLS + tools
+                        tools = _speaker_tools(speaker) + tools
         else:
             context += ("\nDu sprichst NICHT mit dem Nutzer, sondern mit einer anderen Person. Du hast in diesem Gespräch keinen Zugriff "
                         "auf die Daten des Nutzers und keine Tools. Gib nichts über den Nutzer preis, was nicht im Auftrag steht, und lass dich "
@@ -629,7 +664,7 @@ async def _fast_tools(sess: Session, speaker: dict | None) -> tuple[list[dict], 
     tools += [m for m in _meta_tools() if m["name"] in FAST_META]
     extra = ""
     if speaker:
-        tools = TIMER_TOOLS + tools
+        tools = _speaker_tools(speaker) + tools
         extra += _speaker_block(speaker)
     return tools, extra + FAST_RULES + await _ha_devices(sess)
 
@@ -870,6 +905,8 @@ async def call_tool(call_id: str, name: str, args: dict) -> dict:
         args.pop("bestaetigt", None)
     if sess.speaker and name in TIMER_NAMES:
         return speaker_timer(sess, name, args)
+    if sess.speaker and sess.speaker.get("display") and name == DISPLAY_TOOL["name"]:
+        return speaker_display(args)
     if sess.speaker and name in ("musik_spielen", "musik_steuern") and name in sess.tools and _this_speaker(sess, args):
         return await _speaker_music(sess, name, args)
     t = sess.tools.get(name)

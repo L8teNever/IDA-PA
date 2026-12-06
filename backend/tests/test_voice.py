@@ -603,7 +603,7 @@ def test_speaker_extras_only_for_device_ticket(monkeypatch):
     assert extra["device"] == "wohnzimmer" and extra["smart_home"] is True and len(extra["prompt"]) == 4000
     assert web.take_extra(t) is None  # nur einmal
     t2 = c.post("/device/ticket", headers=h).json()["ticket"]  # ohne Body: keine Extras, aber gültig
-    assert web.take_extra(t2) == {"device": "wohnzimmer", "prompt": "", "smart_home": False, "name": "", "voice": "", "oneshot": False, "announce": "", "spotify": "", "timers": [], "volume": None}
+    assert web.take_extra(t2) == {"device": "wohnzimmer", "prompt": "", "smart_home": False, "name": "", "voice": "", "oneshot": False, "announce": "", "spotify": "", "music_playing": False, "display": False, "timers": [], "volume": None}
     assert web.take_extra(web.make_ticket("geheim")) is None  # Tickets der App haben nie Extras
 
 
@@ -1077,3 +1077,21 @@ def test_speaker_volume_prefers_spotify_while_it_plays():
     # ausdrücklich alles / ausdrücklich Musik
     assert vol({"schritt": -15, "ziel": "gesamt"}, True)["type"] == "volume"
     assert vol({"wert": 40, "ziel": "musik"}, False) == {"action": "volume", "value": 40}
+
+
+def test_speaker_display_tool():
+    """Display der IDA Station: nur mit display=true, an bis Uhrzeit / Minuten, aus = wieder normal."""
+    from app.services import voice_bridge as vb
+    assert vb.DISPLAY_TOOL not in vb._speaker_tools({"device": "x"})
+    assert vb.DISPLAY_TOOL in vb._speaker_tools({"device": "x", "display": True})
+    assert "DISPLAY DER STATION" in vb._speaker_block({"display": True})
+    assert "DISPLAY DER STATION" not in vb._speaker_block({})
+    out = vb.speaker_display({"minuten": 10})
+    cmd = out[vb.SPEAKER_KEY]
+    assert cmd["type"] == "display" and 590 <= cmd["until"] - time.time() <= 610
+    out = vb.speaker_display({})
+    assert 1790 <= out[vb.SPEAKER_KEY]["until"] - time.time() <= 1810  # ohne Angabe 30 Minuten
+    out = vb.speaker_display({"bis": "23:30"})
+    assert out[vb.SPEAKER_KEY]["until"] > time.time() and "23:30" in out["result"]
+    assert vb.speaker_display({"aus": True})[vb.SPEAKER_KEY] == {"type": "display", "until": 0}
+    assert vb.SPEAKER_KEY not in vb.speaker_display({"minuten": 13 * 60})  # mehr als 12 Stunden: nein
