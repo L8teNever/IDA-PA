@@ -35,6 +35,14 @@ function roomHtml(r) {
         <label class="fld"><span>Eigener Schlüssel (optional)</span><input data-in="device_key" type="password" placeholder="wie allgemein" autocomplete="new-password" data-lpignore="true"></label>
       </div>
       <label class="fld"><span>Anweisungen an Stella nur für diesen Raum</span><textarea data-in="prompt" rows="3"></textarea></label>
+      <div class="sgrp" style="margin-top:0">Standort (damit IDA sich hier von sich aus melden kann)</div>
+      <div class="fld-row">
+        <label class="fld"><span>Breitengrad</span><input data-in="lat" inputmode="decimal" autocomplete="off" placeholder="48.838600"></label>
+        <label class="fld"><span>Längengrad</span><input data-in="lon" inputmode="decimal" autocomplete="off" placeholder="9.859000"></label>
+        <label class="fld"><span>Umkreis (m)</span><input data-in="radius_m" type="number" min="20" max="5000" step="10"></label>
+      </div>
+      <div class="btn-row"><button class="es-btn" data-act="here"><span class="ms">my_location</span>Standort des Handys übernehmen</button></div>
+      <p class="sub-intro" style="margin:0" data-f="geoHint"></p>
       <div class="btn-row">
         <button class="es-btn primary" data-act="save"><span class="ms">save</span>Speichern</button>
         <button class="es-btn danger" data-act="del"><span class="ms">delete</span>Raum löschen</button>
@@ -45,6 +53,13 @@ function roomHtml(r) {
 
 function fillRoomInputs(card, r) {
   for (const k of ["name", "device_name", "prompt"]) card.querySelector(`[data-in="${k}"]`).value = r[k] ?? "";
+  const has = r.lat || r.lon;
+  card.querySelector('[data-in="lat"]').value = has ? r.lat : "";
+  card.querySelector('[data-in="lon"]').value = has ? r.lon : "";
+  card.querySelector('[data-in="radius_m"]').value = r.radius_m ?? 150;
+  card.querySelector('[data-f="geoHint"]').textContent = has
+    ? "IDA meldet sich hier nur, wenn dein Handy im Umkreis ist. Mehrere Räume am selben Ort: der zuletzt benutzte gewinnt."
+    : "Ohne Standort meldet sich IDA hier nie von sich aus. Stell dich an den Lautsprecher und tippe auf „Standort des Handys übernehmen“.";
 }
 
 function updateRoom(card, r) {
@@ -134,6 +149,12 @@ function settingsHtml(s) {
       <input id="spWake" type="range" min="0" max="10" step="1" value="${s.wake_level ?? 0}"
         oninput="document.getElementById('spWakeVal').textContent = this.value === '0' ? 'Standard' : this.value"></label>
     <p class="sub-intro" style="margin:0">Höher = hört dich auch von weiter weg, springt aber leichter aus Versehen an. Wirkt sofort nach dem Speichern (ab Firmware 0.4.0).</p>
+    <label class="srow"><span class="smain"><b>Nachtmodus</b><small>LED-Ring nachts dunkler (ab Firmware mit Nachtmodus)</small></span><input type="checkbox" id="spNight" ${s.night_led ? "checked" : ""}></label>
+    <div class="fld-row">
+      <label class="fld"><span>Nacht ab (Uhr)</span><input id="spNightFrom" type="number" min="0" max="23" value="${s.night_from ?? 22}"></label>
+      <label class="fld"><span>Nacht bis (Uhr)</span><input id="spNightTo" type="number" min="0" max="23" value="${s.night_to ?? 7}"></label>
+      <label class="fld"><span>Helligkeit nachts (%)</span><input id="spNightLevel" type="number" min="1" max="100" value="${s.night_level ?? 10}"></label>
+    </div>
     <label class="srow"><span class="smain"><b>Smart Home ohne Nachfrage</b><small>Licht & Co. direkt schalten</small></span><input type="checkbox" id="spHome" ${s.smart_home ? "checked" : ""}></label>
     <label class="srow"><span class="smain"><b>Signaltöne</b><small>Zuhören, Ende, Fehler</small></span><input type="checkbox" id="spTones" ${s.tones ? "checked" : ""}></label>
     <div class="btn-row"><button class="es-btn primary" id="spSave"><span class="ms">save</span>Speichern</button></div>
@@ -175,9 +196,19 @@ export async function render(el, id) {
     else if (a === "mute") await api.post(`${path}/mute`, { muted: !r.muted });
     else if (a === "save") {
       const v = (k) => card.querySelector(`[data-in="${k}"]`).value;
-      await api.put(path, { name: v("name"), device_name: v("device_name"), device_key: typed(card.querySelector('[data-in="device_key"]')), prompt: v("prompt") });
+      const num = (k) => { const x = parseFloat(v(k).replace(",", ".")); return Number.isFinite(x) ? x : 0; };
+      await api.put(path, { name: v("name"), device_name: v("device_name"), device_key: typed(card.querySelector('[data-in="device_key"]')), prompt: v("prompt"),
+        lat: num("lat"), lon: num("lon"), radius_m: Math.round(num("radius_m")) || 150 });
       card.querySelector('[data-in="device_key"]').value = "";
       toast("Gespeichert");
+    } else if (a === "here") {
+      try {
+        const p = await api.get("/speaker/phone-position");
+        card.querySelector('[data-in="lat"]').value = p.lat.toFixed(6);
+        card.querySelector('[data-in="lon"]').value = p.lon.toFixed(6);
+        toast(`Standort übernommen (Genauigkeit ${p.acc ? Math.round(p.acc) + " m" : "unbekannt"}, ${p.alter_sec != null ? "Stand vor " + Math.round(p.alter_sec / 60) + " Min" : ""}) – jetzt Speichern`);
+      } catch (err) { toast(err.message); }
+      return;
     } else if (a === "del") {
       if (!confirm(`Raum „${r.name}“ löschen?`)) return;
       await api.del(path);
@@ -228,6 +259,7 @@ export async function render(el, id) {
             ida_url: $("spUrl").value, device_key: typed($("spKey")), access_client_id: $("spAid").value, access_client_secret: typed($("spAsec")),
             prompt: $("spPrompt").value, smart_home: $("spHome").checked, tones: $("spTones").checked,
             silence_end_s: Number($("spSilence").value), max_minutes: Number($("spMax").value), speech_rms: Number($("spRms").value), wake_level: Number($("spWake").value),
+            night_led: $("spNight").checked, night_from: Number($("spNightFrom").value), night_to: Number($("spNightTo").value), night_level: Number($("spNightLevel").value),
           });
           toast("Gespeichert");
           settingsDrawn = false;

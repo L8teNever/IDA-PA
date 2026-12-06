@@ -83,6 +83,8 @@ def speaker_extra(name: str, body: dict | None) -> dict:
             "name": re.sub(r"[^\w äöüÄÖÜß-]", "", str(b.get("name") or ""))[:32].strip(),
             "voice": voice if re.fullmatch(r"[A-Z][a-z]{2,15}", voice) else "",
             "oneshot": b.get("oneshot") is True,
+            # IDA meldet sich von sich aus: das ist der Text, den sie sagen soll (leer = ganz normales Gespräch)
+            "announce": re.sub(r"[\x00-\x1f]", " ", str(b.get("announce") or ""))[:800].strip(),
             # so heißt er in der Spotify-App (Soloist), leer = Spotify aus
             "spotify": re.sub(r"[\x00-\x1f]", "", str(b.get("spotify") or ""))[:64].strip(),
             # Lautstärke des Lautsprechers in Prozent (für „lauter“/„leiser“), None = unbekannt
@@ -203,10 +205,12 @@ async def run(ws, settings, ida: Ida | None = None, connect=None, active: set | 
     try:
         info = await ida.start(call_id, "web", "", True, "", resume, mode, speaker=speaker if mode == "speaker" else None)
         voice = (speaker or {}).get("voice") or info.get("voice") or "Aoede"
-        oneshot = mode == "speaker" and bool((speaker or {}).get("oneshot"))
-        kind = "tasks" if info.get("mode") == "tasks" else ("speaker_command" if oneshot else "speaker") if mode == "speaker" else "web"
+        announce = str((speaker or {}).get("announce") or "") if mode == "speaker" else ""
+        oneshot = mode == "speaker" and bool((speaker or {}).get("oneshot")) and not announce
+        speaker_kind = "speaker_announce" if announce else "speaker_command" if oneshot else "speaker"
+        kind = "tasks" if info.get("mode") == "tasks" else speaker_kind if mode == "speaker" else "web"
         session = make_session(settings, info, ida=ida, call_id=call_id, instructions=prompt.instructions(info.get("context") or "", owner=True, kind=kind),
-                               tools=info.get("tools") or [], sink=sink, kickoff=prompt.kickoff(owner=True, kind=kind, resumed=bool(info.get("resumed"))),
+                               tools=info.get("tools") or [], sink=sink, kickoff=prompt.kickoff(owner=True, kind=kind, brief=announce, resumed=bool(info.get("resumed"))),
                                client_vad=settings.voice_web_vad, connect=connect, voice=voice, oneshot=oneshot)
         if mode == "speaker" and hasattr(session, "quiet"):  # Lautsprecher: kein „Moment“ o. Ä. beim Warten, Wunsch von Simon 04.12.2026
             session.quiet = True
@@ -217,7 +221,7 @@ async def run(ws, settings, ida: Ida | None = None, connect=None, active: set | 
         await session.open()
         await sink._json({"type": "ready", "rate": 24000, "agent": info.get("agent") or "Stella", "offline": bool(info.get("offline"))})
         if not oneshot:  # Befehls-Modus: keine Begrüßung, der Befehl ist schon unterwegs
-            if mode == "speaker" and hasattr(session, "greet"):  # schnelle Kette: „Ja?“ sofort aus dem Vorrat, ohne Claude
+            if mode == "speaker" and not announce and hasattr(session, "greet"):  # schnelle Kette: „Ja?“ sofort aus dem Vorrat, ohne Claude
                 await session.greet()
             else:
                 await session.kickoff()

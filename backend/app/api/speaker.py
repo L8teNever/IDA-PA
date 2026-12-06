@@ -59,6 +59,21 @@ async def board(ws: WebSocket):
             await ws.close()
 
 
+@router.get("/phone-position")
+async def phone_position():
+    """Handy-Standort von IDA Info – für „Standort des Handys übernehmen“ beim Raum (der Nutzer steht dann am Lautsprecher)."""
+    from ..services import info_api
+    from ..services.errors import Invalid
+    try:
+        now = await info_api.request("GET", "/now")
+    except Invalid as e:
+        return JSONResponse({"detail": str(e)}, status_code=503)
+    pos = now.get("pos") or {}
+    if pos.get("lat") is None or pos.get("lon") is None:
+        return JSONResponse({"detail": "Das Handy hat noch keinen Standort gemeldet."}, status_code=404)
+    return {"lat": pos["lat"], "lon": pos["lon"], "acc": pos.get("acc"), "alter_sec": now.get("alter_sec")}
+
+
 # Flash-Container: Firmware-Teile, esptool-js und die Vorgaben fürs Einrichten (Seite Lautsprecher → Board per USB)
 FLASH_PATH = re.compile(r"(fw/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*|vendor/[A-Za-z0-9_.-]+\.js|board-config\.json)")
 

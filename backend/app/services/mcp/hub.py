@@ -32,7 +32,7 @@ from ..claude import prompts
 from ..errors import Invalid, NotFound
 from ..code import approvals, commit_msg, git, github, projects as code_projects, sandbox
 from ..memory import store as memory
-from . import chats_tools, device_tools, info_tools, kalender_tools, kontext_tools, music_tools, server_tools, tasks_tools, voice_tools, web_tools, wiki_tools
+from . import chats_tools, device_tools, info_tools, kalender_tools, kontext_tools, music_tools, server_tools, speaker_tools, tasks_tools, voice_tools, web_tools, wiki_tools
 from .identity import Identity, get
 
 E = {"type": "string"}
@@ -154,6 +154,8 @@ def _spec(ids: list[str]) -> list[tuple[str, str, str, dict]]:
         tools += device_tools.spec()
     if info_tools.enabled():  # IDA Info eingerichtet (INFO_URL): Simons Handy – Ort, Aktivität, Zeitleiste, Bereiche (Ida und Stella)
         tools += info_tools.spec()
+    if speaker_tools.enabled() and info_tools.enabled():  # Lautsprecher-Server (SPEAKER_URL) und Handy-Standort (IDA Info): IDA meldet sich im Raum
+        tools += speaker_tools.spec()
     if voice_tools.enabled():  # Voice-Dienst eingerichtet (VOICE_URL): Stella telefoniert
         tools += [(VOICE, n, d, schema) for n, d, schema in voice_tools.spec()]
     # Spotify: Ida und Stella; am Lautsprecher gehen Pause/Weiter/Lautstärke auch ohne Spotify-Anmeldung
@@ -172,6 +174,8 @@ def _allowed(who: str, name: str, me: Identity) -> bool:
         return (me.is_main and me.interactive and not me.code) or (not me.interactive and not me.code)
     if who == info_tools.INFO:
         return info_tools.allowed(me)
+    if who == speaker_tools.SPEAKER:
+        return speaker_tools.allowed(me)
     if who == device_tools.DEVICES:
         return (me.code and bool(me.chat_id)) or (me.is_main and not me.code)
     if who == VOICE:
@@ -355,6 +359,8 @@ async def _call(db: AsyncSession, me: Identity, name: str, a: dict) -> dict:
         return await voice_tools.call(db, me, name, a)
     if name.startswith("musik_"):
         return await music_tools.call(db, me, name, a)
+    if name.startswith("lautsprecher_"):
+        return await speaker_tools.call(me, name, a)
 
     async def own_routine(rid: str) -> Routine:
         r = await db.get(Routine, rid)

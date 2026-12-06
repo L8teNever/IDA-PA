@@ -120,6 +120,11 @@ def instructions(context: str, *, owner: bool, kind: str, brief: str = "", read_
                                 "nötige Rückfrage, eine Auswahl, „Soll ich …?“) oder erwartet er erkennbar eine Folgefrage, stell die Frage als "
                                 "letzten Satz mit Fragezeichen und ruf NICHT auflegen auf. Dann hört das Mikrofon weiter zu, und nach seiner "
                                 "Antwort entscheidest du wieder genauso. Stell nie eine Frage nur aus Höflichkeit („Kann ich noch etwas tun?“).",
+             "speaker_announce": "Du meldest dich von dir aus bei Simon über den Lautsprecher im Raum (kein Telefon, kein Bildschirm). Er hat dich nicht "
+                                 "gerufen, er ist aber nach seinem Handy-Standort in der Nähe. Sag kurz und gesprochen, was anliegt, wie eine gute "
+                                 "Assistentin im Raum: ruhig, ohne Begrüßungsfloskel und ohne Erklärung, woher du es weißt. Danach hört das Mikrofon "
+                                 "zu: Antwortet er, hilf wie am Lautsprecher üblich. Kommt nichts, leg ohne weitere Worte auf. Verweise nie auf etwas "
+                                 "zum Anschauen.",
              "in": "Der Nutzer ruft dich an.", "out": "Du rufst an."}.get(kind, "")
     parts = [context.strip(), VOICE_RULES, JARVIS if owner else "", ADHD if owner else "", OWNER if owner else STRANGER, where]
     if brief:
@@ -137,6 +142,9 @@ def kickoff(*, owner: bool, kind: str, brief: str = "", resumed: bool = False) -
         return ("Der Nutzer hat in der Aufgaben-App auf Sprechen getippt. Sag eine ganz kurze Begrüßung, die zum Thema Aufgaben passt "
                 "(z. B. „Was steht an?“, „Schieß los, ich schreib mit.“, „Was soll auf die Liste?“ – jedes Mal anders, höchstens fünf Wörter), "
                 "dann stopp und hör zu.")
+    if kind == "speaker_announce":
+        return ("Sag dem Nutzer jetzt von dir aus, in ein, zwei kurzen Sätzen, was anliegt, ohne Begrüßung und ohne zu erklären, woher du es "
+                "weißt, dann stopp und hör zu. Anlass:\n" + brief.strip())
     if kind == "speaker":
         return ("Der Nutzer hat dich gerade am Lautsprecher mit deinem Namen gerufen. Sag nur ein, zwei Wörter, dass du da bist "
                 "(z. B. „Ja?“, „Bin da.“, „Was gibt's?“ – jedes Mal anders), dann stopp und hör zu.")
