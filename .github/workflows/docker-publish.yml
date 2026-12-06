@@ -1,4 +1,5 @@
-# Tests (IDA: SQLite + PostgreSQL, Kalender/Wiki: SQLite, Code), dann Images bauen und nach GHCR pushen
+# Tests (IDA: SQLite + PostgreSQL, Kalender/Wiki: SQLite, Code), dann Images bauen und nach GHCR pushen – nur die, deren Inhalt
+# sich seit dem veröffentlichten :latest geändert hat (.github/scripts/image_changed.py), damit nur diese Dienste neu starten
 # (ghcr.io/<owner>/<repo>:latest, ida-kalender:latest, ida-wiki:latest, ida-code:latest, ida-dashboard:latest, ida-tasks:latest, ida-html:latest, ida-docs:latest, ida-launcher:latest, ida-google-stack:latest, ida-mail:latest, ida-chats-rs:latest, ida-korrektur:latest, ida-whisper:latest, ida-igstories:latest, ida-piper:latest, ida-health:latest, ida-info:latest, ida-whatsapp:latest).
 name: Test & Docker-Image
 
@@ -340,7 +341,13 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # Nur bauen, wenn sich seit dem veröffentlichten :latest etwas geändert hat, das ins Image kommt (COPY/ADD im Dockerfile).
+      # Sonst bleibt die Prüfsumme gleich und der Dienst auf dem Server wird nicht neu gestartet. „Run workflow“ baut alle.
+      - id: check
+        name: Geändert?
+        run: python3 .github/scripts/image_changed.py "${{ matrix.dockerfile }}" "${{ matrix.image }}"
       - id: meta
+        if: steps.check.outputs.build == 'true'
         uses: docker/metadata-action@v5
         with:
           images: ${{ matrix.image }}
@@ -349,6 +356,7 @@ jobs:
             type=sha,format=short
             type=semver,pattern={{version}}
       - uses: docker/build-push-action@v6
+        if: steps.check.outputs.build == 'true'
         with:
           context: .
           file: ${{ matrix.dockerfile }}

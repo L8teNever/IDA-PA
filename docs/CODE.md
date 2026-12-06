@@ -44,6 +44,9 @@ Die KI nutzt sie mit `sandbox_ausfuehren`, der Nutzer im Tab „Sandbox“ der C
 - Das Projekt kommt als Kopie nach `/workspace`, ohne `.git` und `.env`. Änderungen landen nicht im echten Projekt.
 - 2 GB RAM und 2 CPUs. Mehr RAM (bis `SANDBOX_MAX_GB`, Standard 6) fragt die KI mit `sandbox_mehr_ram`, der Nutzer bestätigt im Thread. Das gilt bis zum nächsten Stopp.
 - 15 Minuten ohne Befehl: Die Sandbox stoppt samt allem, was darin läuft. Dateien bleiben, nach 7 Tagen ohne Nutzung wird alles gelöscht.
+- **Installationen sind gemeinsam:** Was ein Thread installiert, haben alle Sandboxen. `/usr/local` (npm -g, pip), `/root` (Rust/cargo, ~/.local, Caches von npm/pip/uv/pnpm) liegen in den Volumes `ida-sandboxes-local` und `ida-sandboxes-root`. apt-Pakete merkt sich ein Hook in `/root/.ida-sandbox/apt-pakete`, eine neue Sandbox installiert sie beim Anlegen aus dem gemeinsamen Paket-Cache (`ida-sandboxes-apt`, `ida-sandboxes-apt-lists`) nach (höchstens 75 s). Nur `/workspace` mit `node_modules`, `.venv`, `target` gehört jedem Thread allein, das Installieren dort geht dank der Caches schnell.
+- Ältere Sandboxen ohne diese Volumes werden beim nächsten Start neu angelegt, ihr `/workspace` bleibt.
+- Ist etwas Gemeinsames kaputt (z. B. ein schlechtes `npm i -g`): im Tab „Sandbox“ der Knopf ↺ bzw. `POST /api/v1/code/sandbox-shared/reset`. Geht nur, wenn keine Sandbox läuft; die Projektordner bleiben.
 - Eingeschaltet wird sie mit `SANDBOX_SECRET` in der `.env`.
 - Netz: Internet ja, Server und lokales Netz nein. Das regelt die Firewall des Servers über die Schnittstelle `ida-sandbox0` (`ida-sandbox-firewall.service`, auf dem Server eingerichtet). Auf einem neuen Server muss sie dort neu eingerichtet werden, sonst erreicht die Sandbox interne Dienste.
 

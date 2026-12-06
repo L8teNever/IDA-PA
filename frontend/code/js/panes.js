@@ -1,7 +1,7 @@
 // Rechter Bereich eines Projekts: Dateien (Explorer + Ansicht), Änderungen (Diff, Commit, Push, Branch, PR).
 // Am PC als eigene Insel rechts, am Handy/Tablet als großer Dialog mit denselben Tabs.
 import { api, rawUrl } from "./api.js";
-import { esc, fmtBytes, fmtRel, formDialog, md, openModal, popMenu, toast } from "./ui.js";
+import { confirmDialog, esc, fmtBytes, fmtRel, formDialog, md, openModal, popMenu, toast } from "./ui.js";
 import { modelInfo, state } from "./store.js";
 import { mountActions } from "./actions.js";
 import { ctx } from "./chat.js";
@@ -27,7 +27,7 @@ export function fillTab(el, projectId, tab, { onChange } = {}) {
 async function mountSandbox(el, isCurrent) {
   if (!ctx.id) { el.innerHTML = `<div class="sb-note">Die Sandbox gehört zu einem Thread. Öffne einen Thread oder schick die erste Nachricht.</div>`; return; }
   const thread = ctx.id;
-  el.innerHTML = `<div class="sb"><div class="sb-head"><span id="sbState">…</span><button type="button" class="btn-tonal sm" id="sbStop"><span class="ms">stop_circle</span>Stoppen</button></div>
+  el.innerHTML = `<div class="sb"><div class="sb-head"><span id="sbState">…</span><span class="sb-acts"><button type="button" class="icon-btn sm" id="sbReset" title="Gemeinsame Installationen aller Sandboxen zurücksetzen" aria-label="Gemeinsame Installationen zurücksetzen"><span class="ms">restart_alt</span></button><button type="button" class="btn-tonal sm" id="sbStop"><span class="ms">stop_circle</span>Stoppen</button></span></div>
     <pre class="sb-out" id="sbOut"></pre>
     <form class="sb-in" id="sbForm"><span>$</span><input id="sbCmd" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Befehl" aria-label="Befehl"><label title="Vorher den aktuellen Projektstand kopieren"><input type="checkbox" id="sbCopy">Projekt kopieren</label></form></div>`;
   const out = el.querySelector("#sbOut"), state = el.querySelector("#sbState"), cmd = el.querySelector("#sbCmd");
@@ -52,6 +52,12 @@ async function mountSandbox(el, isCurrent) {
     } catch (err) { log(`${err.message}\n`); }
     cmd.disabled = false;
     cmd.focus();
+    show();
+  };
+  // Was in einer Sandbox installiert wird, haben alle. Ist dabei etwas kaputtgegangen: hier alles Gemeinsame verwerfen.
+  el.querySelector("#sbReset").onclick = async () => {
+    if (!await confirmDialog("Gemeinsame Installationen zurücksetzen?", "Alles, was in Sandboxen installiert wurde (apt, npm -g, pip, Rust, Caches), ist danach weg, in allen Threads. Die Projektordner der Sandboxen bleiben. Geht nur, wenn keine Sandbox läuft.", { ok: "Zurücksetzen", danger: true })) return;
+    try { await api.post("/code/sandbox-shared/reset"); log("Gemeinsame Installationen zurückgesetzt.\n"); } catch (err) { toast(err.message); }
     show();
   };
   el.querySelector("#sbStop").onclick = async () => { try { await api.post(`/code/sandbox/${thread}/stop`); log("Sandbox gestoppt.\n"); } catch (err) { toast(err.message); } show(); };

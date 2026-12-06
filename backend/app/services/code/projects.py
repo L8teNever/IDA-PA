@@ -101,10 +101,31 @@ def _check_url(url: str) -> str:
     return url
 
 
+def repo_key(url: str | None) -> str | None:
+    """Gleiches Repo, egal wie geschrieben (Groß/klein, .git, / am Ende): owner/repo bei GitHub, sonst die Adresse."""
+    if not url:
+        return None
+    url = url.strip()
+    return (git.full_name(url) or url.rstrip("/").removesuffix(".git").rstrip("/")).lower()
+
+
+async def by_repo(db: AsyncSession, repo_url: str | None) -> CodeProject | None:
+    """Projekt, das schon auf dieses Repo zeigt (ein Repo = ein Projekt, sonst laufen zwei Ordner auf dasselbe Repo)."""
+    key = repo_key(repo_url)
+    if not key:
+        return None
+    for p in (await db.scalars(select(CodeProject).where(CodeProject.repo_url.is_not(None)))).all():
+        if repo_key(p.repo_url) == key:
+            return p
+    return None
+
+
 async def create(db: AsyncSession, name: str, repo_url: str | None = None) -> CodeProject:
     name = (name or "").strip()
     if repo_url:
         repo_url = _check_url(repo_url)
+        if dup := await by_repo(db, repo_url):
+            raise Invalid(f"Dieses Repo ist schon als Projekt „{dup.name}“ da – öffne es dort")
         if not name:
             name = repo_url.rstrip("/").rsplit("/", 1)[-1].removesuffix(".git")
     if not name:

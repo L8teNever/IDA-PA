@@ -17,6 +17,8 @@ let thread = null;        // geöffneter Thread (Titel usw.)
 let q = "";               // Suche in der Seitenleiste
 let paneTab = ["files", "changes", "actions", "sandbox"].includes(localStorage.getItem("code-pane")) ? localStorage.getItem("code-pane") : null; // offener Tab rechts (PC), null = zu
 const open = new Set();   // aufgeklappte Projekte in der Seitenleiste
+const allThreads = new Set(); // Projekte, bei denen „Alle anzeigen“ gedrückt ist (sonst nur die obersten SIDE_TOP Threads)
+const SIDE_TOP = 3;
 const wide = () => matchMedia("(min-width: 1200px)").matches;
 const desktop = () => matchMedia("(min-width: 961px)").matches;
 
@@ -158,6 +160,10 @@ function drawSide() {
     const active = route.project === p.id;
     const expanded = needle || open.has(p.id) || active;
     const busy = p.threadList.some((t) => t.running || t.waiting) || p.status === "cloning";
+    // Eingeklappt: die obersten 3, dazu immer der offene Thread und alle, die laufen oder auf Freigabe warten. Beim Suchen alle.
+    const all = needle || allThreads.has(p.id) || threads.length <= SIDE_TOP;
+    const shown = all ? threads : threads.filter((t, i) => i < SIDE_TOP || route.thread === t.id || t.running || t.waiting);
+    const hidden = threads.length - shown.length;
     return `<div class="side-proj ${expanded ? "open" : ""}">
       <div class="side-proj-row ${active && route.view === "project" ? "active" : ""}">
         <button type="button" class="side-chev" data-toggle="${p.id}" aria-label="${expanded ? "Zuklappen" : "Aufklappen"}"><span class="ms">chevron_right</span></button>
@@ -165,11 +171,13 @@ function drawSide() {
           <span class="tree-label">${esc(p.name)}</span>${busy ? `<span class="ms spin side-busy">progress_activity</span>` : `<span class="tree-count">${p.threadList.length || ""}</span>`}</a>
         <a class="icon-btn sm side-add" href="/p/${p.id}/neu" title="Neuer Thread in ${esc(p.name)}" aria-label="Neuer Thread"><span class="ms">add</span></a>
       </div>
-      ${expanded ? `<div class="side-threads">${threads.map((t) => `<a class="side-thread ${route.thread === t.id ? "active" : ""} ${t.waiting ? "wait" : ""} ${t.pinned ? "pinned" : ""}" href="/p/${p.id}/t/${t.id}" data-thread="${t.id}">
+      ${expanded ? `<div class="side-threads">${shown.map((t) => `<a class="side-thread ${route.thread === t.id ? "active" : ""} ${t.waiting ? "wait" : ""} ${t.pinned ? "pinned" : ""}" href="/p/${p.id}/t/${t.id}" data-thread="${t.id}">
           <span class="ms ${t.running && !t.waiting ? "spin" : ""}">${threadIcon(t)}</span>
           <span class="tree-label">${esc(t.title)}</span>${t.pinned ? `<span class="ms side-pin" title="Angepinnt">keep</span>` : ""}<span class="tree-count">${t.waiting ? "Freigabe" : t.running ? "" : fmtRel(t.updated_at)}</span>
           <button type="button" class="icon-btn sm side-more" data-thread-menu="${t.id}" title="Umbenennen, anpinnen …" aria-label="Thread-Menü"><span class="ms">more_horiz</span></button></a>`).join("")
-        || `<div class="side-none">${p.status === "cloning" ? "wird geklont …" : "Noch keine Threads"}</div>`}</div>` : ""}
+        || `<div class="side-none">${p.status === "cloning" ? "wird geklont …" : "Noch keine Threads"}</div>`}${
+        hidden ? `<button type="button" class="side-all" data-all-threads="${p.id}"><span class="ms">expand_more</span>Alle anzeigen (${threads.length})</button>`
+        : !needle && allThreads.has(p.id) && threads.length > SIDE_TOP ? `<button type="button" class="side-all" data-all-threads="${p.id}"><span class="ms">expand_less</span>Weniger anzeigen</button>` : ""}</div>` : ""}
     </div>`;
   }).join("");
   box.innerHTML = html || `<div class="side-empty">${needle ? "Nichts gefunden." : "Noch keine Projekte."}</div>`;
@@ -313,7 +321,7 @@ function drawHome() {
       : waiting ? `<span class="c-wait"><span class="ms">front_hand</span>${waiting} wartet auf Freigabe</span>`
       : running ? `<span class="c-run"><span class="ms spin">progress_activity</span>${running} Thread${running > 1 ? "s" : ""} arbeite${running > 1 ? "n" : "t"}</span>`
       : `<span>${p.threadList.length} Thread${p.threadList.length === 1 ? "" : "s"}</span>`;
-    return `<a class="proj-card" href="/p/${p.id}"><span class="proj-card-ic"><span class="ms">${p.repo_url ? "folder_code" : "folder"}</span></span>
+    return `<a class="proj-card" href="/p/${p.id}"><button type="button" class="icon-btn sm proj-card-del" data-del-project="${p.id}" title="Projekt löschen" aria-label="Projekt löschen"><span class="ms">delete</span></button><span class="proj-card-ic"><span class="ms">${p.repo_url ? "folder_code" : "folder"}</span></span>
       <span class="proj-card-main"><b>${esc(p.name)}</b><small>${p.repo_url ? esc(repoName(p.repo_url)) : "nur lokal"}</small></span>
       <span class="proj-card-foot">${status}<span class="muted">${fmtRel(p.updated_at)}</span></span></a>`;
   };
@@ -368,9 +376,15 @@ async function addProject() {
           const repos = await api.get(`/github/repos?q=${encodeURIComponent(qv)}`);
           const box = el.querySelector("#apRepos");
           if (!box) return;
-          box.innerHTML = repos.length ? repos.map((r, i) => `<button type="button" class="set-li" data-i="${i}"><span class="ms">${r.private ? "lock" : "public"}</span>
-            <span class="ct"><span>${esc(r.full_name)}</span><small>${esc(r.description || r.default_branch || "")}</small></span><span class="ms">download</span></button>`).join("") : `<div class="side-empty">Keine Repos gefunden.</div>`;
-          box.querySelectorAll("[data-i]").forEach((b) => (b.onclick = () => { const r = repos[+b.dataset.i]; create({ name: r.name, repo_url: r.clone_url }, b); }));
+          // Ein Repo = ein Projekt: schon vorhandene sind markiert und öffnen das bestehende Projekt
+          const have = (r) => state.projects.find((p) => p.repo_url && repoName(p.repo_url).toLowerCase() === r.full_name.toLowerCase());
+          box.innerHTML = repos.length ? repos.map((r, i) => { const ex = have(r); return `<button type="button" class="set-li" data-i="${i}"><span class="ms">${r.private ? "lock" : "public"}</span>
+            <span class="ct"><span>${esc(r.full_name)}</span><small>${ex ? `Schon da als „${esc(ex.name)}“ – öffnen` : esc(r.description || r.default_branch || "")}</small></span><span class="ms">${ex ? "arrow_forward" : "download"}</span></button>`; }).join("") : `<div class="side-empty">Keine Repos gefunden.</div>`;
+          box.querySelectorAll("[data-i]").forEach((b) => (b.onclick = () => {
+            const r = repos[+b.dataset.i], ex = have(r);
+            if (ex) { m.close(); navigate(urlOf({ project: ex.id })); return; }
+            create({ name: r.name, repo_url: r.clone_url }, b);
+          }));
         } catch (e) { const box = el.querySelector("#apRepos"); if (box) box.innerHTML = `<div class="ferr">${esc(e.message)}</div>`; }
       };
       el.querySelector("#apQ").oninput = () => { clearTimeout(t); t = setTimeout(load, 300); };
@@ -507,10 +521,21 @@ function projectMenu(anchor) {
     if (v === "devices") chooseDevices(p);
     if (v === "context") editContext(p);
     if (v === "publish") publish();
-    if (v === "delete" && await confirmDialog("Projekt löschen?", `„${p.name}“ mit allen Threads löschen? Nicht gepushte Änderungen gehen verloren. Das Repo auf GitHub bleibt.`, { ok: "Löschen", danger: true })) {
-      if (await attempt(() => api.del(`/code/projects/${p.id}`), "Projekt gelöscht")) { await loadTree().catch(() => {}); navigate("/"); }
-    }
+    if (v === "delete") deleteProject(p);
   }, { align: "right" });
+}
+
+// Projekt löschen (Menü in der Projektansicht und Knopf auf der Karte): Ordner und Threads weg, das Repo auf GitHub bleibt
+async function deleteProject(p) {
+  if (!p) return;
+  const n = p.threadList?.length ?? p.threads ?? 0;
+  const txt = `„${p.name}“${n ? ` mit ${n === 1 ? "einem Thread" : `allen ${n} Threads`}` : ""} löschen? Nicht gepushte Änderungen gehen verloren. Das Repo auf GitHub bleibt.`;
+  if (!await confirmDialog("Projekt löschen?", txt, { ok: "Löschen", danger: true })) return;
+  if (await attempt(() => api.del(`/code/projects/${p.id}`), "Projekt gelöscht")) {
+    open.delete(p.id); allThreads.delete(p.id);
+    await loadTree().catch(() => {});
+    if (route.project === p.id) navigate("/"); else show(route);
+  }
 }
 
 const stacksOf = (p) => p.server_stacks || (p.server_stack ? [p.server_stack] : []);
@@ -717,6 +742,10 @@ async function onClick(e) {
   }
   const tog = t.closest("[data-toggle]");
   if (tog) { const id = tog.dataset.toggle; if (open.has(id) && route.project !== id) open.delete(id); else open.add(id); drawSide(); return; }
+  const allBtn = t.closest("[data-all-threads]");
+  if (allBtn) { const id = allBtn.dataset.allThreads; if (allThreads.has(id)) allThreads.delete(id); else allThreads.add(id); drawSide(); return; }
+  const delP = t.closest("[data-del-project]");
+  if (delP) { e.preventDefault(); e.stopImmediatePropagation(); return deleteProject(state.projects.find((x) => x.id === delP.dataset.delProject)); }
   const del = t.closest("[data-del-thread]");
   if (del) return deleteThread(del.dataset.delThread);
   const tm = t.closest("[data-thread-menu]");

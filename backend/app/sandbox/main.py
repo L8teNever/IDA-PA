@@ -3,6 +3,8 @@
 Nur dieser Dienst bekommt den Docker-Socket, und er kann nichts außer Sandbox-Containern anlegen: festes Image, keine Ordner
 vom Server, eigenes Netz, RAM-Grenze. Er kennt keine Zugangsdaten von IDA. Läuft 15 Minuten kein Befehl, wird die Sandbox
 gestoppt (auch was darin noch läuft); ihr Ordner bleibt, nach 7 Tagen ohne Nutzung wird alles gelöscht.
+Was man installiert, haben alle Sandboxen: /usr/local und /root liegen in gemeinsamen Volumes (SHARED), apt-Pakete werden in
+neuen Sandboxen aus einem gemeinsamen Paket-Cache nachinstalliert (SETUP). Nur /workspace gehört jedem Thread allein.
 Siehe docs/CODE.md. Anfragen brauchen x-sandbox-secret.
 """
 import asyncio
@@ -29,6 +31,30 @@ KEEP_S = 7 * 24 * 3600
 MAX_TIMEOUT = 600
 OUTPUT = 20000  # so viele Zeichen vom Ende der Ausgabe kommen zurück
 
+# Gemeinsam für alle Sandboxen (Volume -> Ort). Ein leeres Volume füllt Docker beim ersten Einhängen mit dem Inhalt des Images,
+# so kommt Node nach /usr/local. Die Namen passen nie auf name_of(thread), das Aufräumen löscht sie also nicht.
+SHARED = {
+    "ida-sandboxes-local": "/usr/local",          # npm -g, pip install (als root), eigene Programme
+    "ida-sandboxes-root": "/root",                # ~/.cargo, ~/.rustup, ~/.local, Caches von npm/pip/uv/pnpm, .bashrc
+    "ida-sandboxes-apt": "/var/cache/apt/archives",  # heruntergeladene .deb, damit neue Sandboxen sie nicht neu laden
+    "ida-sandboxes-apt-lists": "/var/lib/apt/lists",
+}
+SETUP_S = 75   # so lange darf das Nachinstallieren der apt-Pakete in einer neuen Sandbox dauern
+APT_LIST = "/root/.ida-sandbox/apt-pakete"   # liegt im gemeinsamen /root
+# Läuft einmal in jeder neuen Sandbox: apt behält die .deb (Debian-Images löschen sie sonst), merkt sich nach jedem apt-Lauf die
+# installierten Pakete in APT_LIST und installiert, was andere Sandboxen schon haben. Fehler hier stoppen die Sandbox nie.
+SETUP = f"""
+rm -f /etc/apt/apt.conf.d/docker-clean
+echo 'Binary::apt::APT::Keep-Downloaded-Packages "true";' > /etc/apt/apt.conf.d/10ida-keep
+echo 'DPkg::Post-Invoke {{ "mkdir -p /root/.ida-sandbox && {{ apt-mark showmanual; cat {APT_LIST} 2>/dev/null; }} | sort -u > {APT_LIST}.neu && mv {APT_LIST}.neu {APT_LIST} || true"; }};' > /etc/apt/apt.conf.d/90ida-gemeinsam
+[ -s {APT_LIST} ] || exit 0
+fehlt=$(comm -23 <(sort -u {APT_LIST}) <(apt-mark showmanual | sort -u) | xargs)
+[ -n "$fehlt" ] || exit 0
+export DEBIAN_FRONTEND=noninteractive
+ls /var/lib/apt/lists/*_Packages >/dev/null 2>&1 || apt-get update -qq
+apt-get install -y -qq --no-install-recommends $fehlt || for p in $fehlt; do apt-get install -y -qq --no-install-recommends "$p"; done
+"""
+
 
 def safe_thread(thread: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,40}", thread or ""):
@@ -38,6 +64,10 @@ def safe_thread(thread: str) -> str:
 
 def name_of(thread: str) -> str:
     return f"ida-sandbox-{safe_thread(thread)}"
+
+
+def shared_binds() -> set[str]:
+    return {f"{vol}:{path}" for vol, path in SHARED.items()}
 
 
 def demux(raw: bytes) -> str:
@@ -83,14 +113,23 @@ class Sandboxes:
         info = await self._inspect(name)
         if info and info["State"]["Running"]:
             return name
+        if info and not shared_binds() <= set(info.get("HostConfig", {}).get("Binds") or []):
+            # ältere Sandbox ohne die gemeinsamen Volumes: Container neu anlegen (Mounts lassen sich nicht nachrüsten), /workspace bleibt
+            log.info("Sandbox %s: wird mit den gemeinsamen Volumes neu angelegt", thread)
+            r = await self.docker.delete(f"/containers/{name}", params={"force": "true"})
+            if r.status_code not in (204, 404):
+                r.raise_for_status()
+            info = None
+        created = not info
         if not info:
             await self._prepare()
             limit = BASE_GB * GB
             r = await self.docker.post("/containers/create", params={"name": name}, json={
-                "Image": f"{IMAGE}:{TAG}", "Cmd": ["sleep", "infinity"], "WorkingDir": "/workspace", "Env": ["CI=1"],
+                "Image": f"{IMAGE}:{TAG}", "Cmd": ["sleep", "infinity"], "WorkingDir": "/workspace",
+                "Env": ["CI=1", "PIP_BREAK_SYSTEM_PACKAGES=1"],   # pip darf nach /usr/local (gemeinsam), Debian sperrt das sonst
                 "Labels": {"ida.sandbox": "1", "ida.sandbox.thread": thread},
                 "HostConfig": {"Memory": limit, "MemorySwap": limit, "NanoCpus": CPUS * 10 ** 9, "PidsLimit": 1024,
-                               "Binds": [f"{name}:/workspace"], "NetworkMode": NETWORK,
+                               "Binds": [f"{name}:/workspace", *sorted(shared_binds())], "NetworkMode": NETWORK,
                                "SecurityOpt": ["no-new-privileges:true"], "CapDrop": ["NET_RAW", "MKNOD", "AUDIT_WRITE"]}})
             r.raise_for_status()
         else:
@@ -99,7 +138,46 @@ class Sandboxes:
         if r.status_code not in (204, 304):
             r.raise_for_status()
         self.last[thread] = time.time()
+        if created:
+            try:
+                out = await self._exec(name, ["timeout", "-k", "5", str(SETUP_S), "bash", "-c", SETUP])
+                if out[0]:
+                    log.warning("Sandbox %s: Nachinstallieren mit Exit %s: %s", thread, out[0], out[1][-500:])
+            except Exception:  # noqa: BLE001 – die Sandbox geht auch ohne
+                log.exception("Sandbox %s: Nachinstallieren fehlgeschlagen", thread)
         return name
+
+    async def _exec(self, name: str, cmd: list[str]) -> tuple[int | None, str]:
+        """Befehl im Container, wartet aufs Ende: (Exit-Code, Ausgabe)."""
+        r = await self.docker.post(f"/containers/{name}/exec", json={
+            "AttachStdout": True, "AttachStderr": True, "Tty": False, "WorkingDir": "/workspace", "Cmd": cmd})
+        r.raise_for_status()
+        exec_id = r.json()["Id"]
+        raw = bytearray()
+        async with self.docker.stream("POST", f"/exec/{exec_id}/start", json={"Detach": False, "Tty": False}) as s:
+            s.raise_for_status()
+            async for chunk in s.aiter_raw():
+                if len(raw) < 8 * 1024 * 1024:  # sehr viel Ausgabe: weiterlesen, aber nicht alles behalten
+                    raw += chunk
+        code = (await self.docker.get(f"/exec/{exec_id}/json")).json().get("ExitCode")
+        return code, demux(bytes(raw))
+
+    async def reset_shared(self) -> dict:
+        """Gemeinsame Installationen verwerfen (z. B. wenn ein kaputtes npm -g alle Sandboxen stört). Nur, wenn keine Sandbox läuft:
+        gestoppte Container werden entfernt (ihr /workspace bleibt), dann die gemeinsamen Volumes gelöscht."""
+        r = await self.docker.get("/containers/json", params={"all": "true", "filters": '{"label":["ida.sandbox=1"]}'})
+        r.raise_for_status()
+        boxes = r.json()
+        if any(c["State"] == "running" for c in boxes):
+            raise HTTPException(409, "Erst alle Sandboxen stoppen")
+        for c in boxes:
+            if thread := c["Labels"].get("ida.sandbox.thread", ""):
+                await self.docker.delete(f"/containers/{name_of(thread)}", params={"force": "true"})
+        for vol in SHARED:
+            r = await self.docker.delete(f"/volumes/{vol}")
+            if r.status_code not in (204, 404):
+                r.raise_for_status()
+        return {"ok": True}
 
     async def _set_memory(self, name: str, gb: int) -> None:
         r = await self.docker.post(f"/containers/{name}/update", json={"Memory": gb * GB, "MemorySwap": gb * GB})
@@ -111,19 +189,7 @@ class Sandboxes:
         self.last[thread] = time.time()
         try:
             name = await self.ensure(thread)
-            r = await self.docker.post(f"/containers/{name}/exec", json={
-                "AttachStdout": True, "AttachStderr": True, "Tty": False, "WorkingDir": "/workspace",
-                "Cmd": ["timeout", "-k", "5", str(timeout), "bash", "-lc", command]})
-            r.raise_for_status()
-            exec_id = r.json()["Id"]
-            raw = bytearray()
-            async with self.docker.stream("POST", f"/exec/{exec_id}/start", json={"Detach": False, "Tty": False}) as s:
-                s.raise_for_status()
-                async for chunk in s.aiter_raw():
-                    if len(raw) < 8 * 1024 * 1024:  # sehr viel Ausgabe: weiterlesen, aber nicht alles behalten
-                        raw += chunk
-            code = (await self.docker.get(f"/exec/{exec_id}/json")).json().get("ExitCode")
-            text = demux(bytes(raw))
+            code, text = await self._exec(name, ["timeout", "-k", "5", str(timeout), "bash", "-lc", command])
             out = {"exit": code, "ausgabe": text[-OUTPUT:], "gekuerzt": len(text) > OUTPUT}
             if code == 124:
                 out["hinweis"] = f"Nach {timeout} s abgebrochen."
@@ -237,6 +303,11 @@ def create_app(boxes: Sandboxes | None = None) -> FastAPI:
         check(x_sandbox_secret)
         await box.stop(thread)
         return await box.status(thread)
+
+    @app.post("/sandboxes/shared/reset")
+    async def reset_shared(x_sandbox_secret: str | None = Header(None)):
+        check(x_sandbox_secret)
+        return await box.reset_shared()
 
     @app.get("/sandbox/{thread}")
     async def status(thread: str, x_sandbox_secret: str | None = Header(None)):

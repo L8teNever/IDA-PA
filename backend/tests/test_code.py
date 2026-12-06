@@ -79,6 +79,10 @@ def test_projects_clone_new_and_empty(client, code_on, github):
     # empty local project
     e = client.post(f"{API}/code/projects", json={"name": "Leer"}).json()
     assert e["status"] == "ready" and client.get(f"{API}/code/projects/{e['id']}").json()["git"]["has_commits"] is False
+    # ein Repo = ein Projekt: dasselbe Repo noch einmal (auch anders geschrieben) geht nicht
+    for again in (hello["clone_url"], hello["clone_url"].removesuffix(".git") + "/"):
+        r = client.post(f"{API}/code/projects", json={"repo_url": again})
+        assert r.status_code == 400 and "„hello“" in r.json()["detail"]
     # bad addresses
     assert client.post(f"{API}/code/projects", json={"repo_url": "ssh://x/y"}).status_code == 400
     assert "Zugangsdaten" in client.post(f"{API}/code/projects", json={"repo_url": "https://user:pw@github.com/a/b"}).json()["detail"]

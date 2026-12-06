@@ -542,6 +542,12 @@ async def sandbox_status(chat_id: str, db: DB):
     return {"eingerichtet": sandbox.enabled(), **(await sandbox.status(chat_id) if sandbox.enabled() else {})}
 
 
+@router.post("/sandbox-shared/reset")
+async def sandbox_reset_shared(db: DB):
+    await code_area.require(db)
+    return await sandbox.reset_shared()
+
+
 @router.post("/sandbox/{chat_id}/run")
 async def sandbox_run(chat_id: str, body: SandboxRun, db: DB):
     c = await _sandbox_chat(db, chat_id)

@@ -72,5 +72,10 @@ async def stop(thread: str) -> dict:
     return await _call("POST", f"/sandbox/{thread}/stop", timeout=60)
 
 
+async def reset_shared() -> dict:
+    """Gemeinsame Installationen aller Sandboxen verwerfen (/usr/local, /root, apt-Cache); geht nur, wenn keine Sandbox läuft."""
+    return await _call("POST", "/sandboxes/shared/reset", timeout=120)
+
+
 async def memory(thread: str, gb: int) -> dict:
     return await _call("POST", f"/sandbox/{thread}/memory", json={"gb": gb}, timeout=60)
