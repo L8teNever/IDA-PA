@@ -2584,9 +2584,27 @@ function replyHead(m, net = null, adj = false) {   // net: im gemeinsamen Verlau
   const grp = cur()?.type === "group" && !m.mine;
   return `<div class="rqrow ${side} ${m.mine ? "me" : "them"} ${grp ? "grp" : ""}"${dn} data-a="jump" data-id="${esc(m.reply_to)}"><span class="rqline"></span><span class="rq-b">${what}</span></div>`;
 }
+// Gesicherte Snaps (Server: snapkeep.rs): m.snapkeep = { saved, until }. Gespeichert = Schloss, bleibt; gelesen = Sanduhr mit Resttagen,
+// danach ist der Snap ganz weg (Bild und Nachricht); ungelesen = nichts (läuft erst ab „gelesen“).
+const snapDays = (m) => Math.max(0, Math.ceil((m.snapkeep.until - Date.now()) / 864e5));
+function snapMk(m) {
+  const k = m.snapkeep; if (!k) return "";
+  if (k.saved) return '<span class="ms snapk on" title="Snap gespeichert – bleibt im Chat">lock</span>';
+  if (!k.until) return "";
+  const d = snapDays(m);
+  return `<span class="snapk" title="Snap wird am ${fmtShort.format(new Date(k.until))} entfernt – lange drücken → „Snap speichern“"><span class="ms">hourglass_bottom</span>${d} T</span>`;
+}
+async function snapKeep(m, saved) {
+  try {
+    const r = await api(`/chats/${encodeURIComponent(cid(m))}/snaps/${encodeURIComponent(mid(m))}/keep`, { method: "POST", body: JSON.stringify({ saved }) });
+    m.snapkeep = { saved: r.saved, until: r.until };
+    drawMsgs();
+    toast(saved ? "Snap gespeichert – bleibt im Chat" : "Nicht mehr gespeichert – wird in 30 Tagen entfernt");
+  } catch (e) { toast(`Ging nicht: ${e.message}`); }
+}
 function tmLine(m) {   // klein in der Blase: Stift für „bearbeitet“ (Tippen auf die Blase zeigt den alten Text), Häkchen – das Netzwerk zeigt die Farbe, die Uhrzeit kommt beim Wischen nach links
   const bits = m.edit_failed && !m.deleted ? '<span class="efl">nicht bearbeitet</span>' : m.edited && !m.deleted ? `<span class="ms edi${S.openEdits?.has(m.id) ? " on" : ""}" title="Bearbeitet" aria-label="bearbeitet">edit</span>` : "";
-  const t = ticks(m), bk = isBm(m) ? `<span class="ms bmk" title="${esc(BM.get(bmKey(m))?.note || "Gemerkt")}">bookmark</span>` : "";
+  const t = ticks(m), bk = (isBm(m) ? `<span class="ms bmk" title="${esc(BM.get(bmKey(m))?.note || "Gemerkt")}">bookmark</span>` : "") + snapMk(m);
   return bits || t || bk ? `<span class="tm">${bk}${bits}${t}</span>` : "";
 }
 const edTap = (m) => m.edited && !m.deleted && !m.pending && !!m.prev?.length;   // bearbeitet und frühere Fassung bekannt: Tippen auf die Blase klappt sie auf
@@ -4414,6 +4432,7 @@ function menu(m) {
       ${m.text ? '<button data-c="copy" title="Gedrückt halten: Smart Copy"><span class="ms">content_copy</span>Text kopieren<span class="ms sc-hint" aria-hidden="true">auto_awesome</span></button>' : ""}
       ${canEdit(m) ? '<button data-c="edit"><span class="ms">edit</span>Bearbeiten</button>' : ""}
       ${!m.pending && !m.typing ? (isBm(m) ? '<button data-c="bmnote"><span class="ms">edit_note</span>' + (BM.get(bmKey(m))?.note ? "Notiz bearbeiten" : "Notiz hinzufügen") + '</button><button data-c="bm"><span class="ms">bookmark_remove</span>Nicht mehr merken</button>' : '<button data-c="bm"><span class="ms">bookmark_add</span>Merken</button>') : ""}
+      ${m.snapkeep ? (m.snapkeep.saved ? '<button data-c="snapunkeep"><span class="ms">lock_open</span>Snap nicht mehr speichern</button>' : '<button data-c="snapkeep"><span class="ms">lock</span>Snap speichern</button>') : ""}
       ${IDA && !m.pending && (m.text || m.files.length || m.was) ? '<button data-c="ida"><span class="ms">auto_awesome</span>An Ida schicken</button>' : ""}
       ${sf ? (sfKnown ? stkBtnHtml(sf) : '<button data-c="stkwait" disabled><span class="ms spin">progress_activity</span>Sticker-Favoriten …</button>') : ""}
       ${m.files[0] ? '<button data-c="open"><span class="ms">open_in_new</span>Datei öffnen</button>' : ""}
@@ -4445,6 +4464,8 @@ function menu(m) {
     if (c === "fwd") forwardPick(m);
     if (c === "bm") toggleBm(m);
     if (c === "bmnote") bmNote(m);
+    if (c === "snapkeep") snapKeep(m, true);
+    if (c === "snapunkeep") snapKeep(m, false);
     if (c === "ida") toIda(m);
     if (c === "copy") navigator.clipboard?.writeText(m.text).then(() => toast("Kopiert"), () => toast("Kopieren nicht möglich"));
     if (c === "unread") markUnread(m.chat ? { ...(known(m.chat) || { id: m.chat }), id: m.chat } : cur(), mid(m));

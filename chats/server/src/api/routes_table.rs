@@ -97,6 +97,7 @@ pub const ROUTES: &[(&str, &str, &str, &str)] = &[
     ("api", "POST", "/api/v1/chats/{chat_id}/pin", "pin"),
     ("api", "POST", "/api/v1/chats/{chat_id}/unread", "mark_unread"),
     ("api", "POST", "/api/v1/chats/{chat_id}/upload", "upload"),
+    ("api", "POST", "/api/v1/chats/{chat_id}/snaps/{msg_id}/keep", "snap_keep"),
     ("api", "POST", "/api/v1/clientlog", "client_log"),
     ("api", "GET", "/api/v1/drafts", "draft_list"),
     ("api", "POST", "/api/v1/drafts", "draft_save"),

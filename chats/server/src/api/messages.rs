@@ -236,7 +236,13 @@ pub async fn keep_deleted(st: &Shared, chat_id: &str, mut items: Vec<Value>) -> 
         }
         out.push(m);
     }
-    out
+    // Snaps: merken, Frist/gespeichert an die Nachricht (snapkeep.rs)
+    let cid = chat_id.to_string();
+    db(st, move |s| {
+        crate::snapkeep::annotate(s, &cid, &mut out);
+        out
+    })
+    .await
 }
 
 fn all_saved(st: &Shared, files: &Value) -> bool {
@@ -263,12 +269,23 @@ fn keep_snaps(st: &Shared, items: &[Value]) {
                     Ok(false) => {}
                     _ => continue,
                 }
+                if st.store.snap_gone(&src).unwrap_or(true) {
+                    continue; // nach 30 Tagen aufgeräumt: nicht wieder herunterladen
+                }
                 st.api.c().snap_saving.insert(src.clone());
                 let (st2, mime) = (st.clone(), gs(f, "mime").to_string());
                 tokio::spawn(async move { save_snap(st2, src, mime).await });
             }
         }
     }
+}
+
+/// Snap im Hintergrund sichern („Snap speichern“, wenn er noch nicht gesichert ist).
+pub fn save_snap_bg(st: &Shared, src: String, mime: String) {
+    if !st.api.c().snap_saving.insert(src.clone()) {
+        return;
+    }
+    tokio::spawn(save_snap(st.clone(), src, mime));
 }
 
 async fn save_snap(st: Shared, src: String, mime: String) {

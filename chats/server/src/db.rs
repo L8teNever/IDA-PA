@@ -81,6 +81,11 @@ pub fn init_schema(c: &Connection) -> Result<(), rusqlite::Error> {
 /// store.py
 fn store_schema(c: &Connection) -> Result<(), rusqlite::Error> {
     c.execute_batch("CREATE TABLE IF NOT EXISTS msgs (chat TEXT, id TEXT, at TEXT, text TEXT, files TEXT, hidden INTEGER DEFAULT 0, PRIMARY KEY (chat, id))")?;
+    // Gesicherte Snaps: 30 Tage ab „gelesen“ (seen), gespeicherte (saved) für immer, aufgeräumte (gone) nicht wieder sichern – snapkeep.rs
+    c.execute_batch(
+        "CREATE TABLE IF NOT EXISTS snap_keep (src TEXT PRIMARY KEY, chat TEXT NOT NULL, mid TEXT NOT NULL, seen REAL, saved INTEGER NOT NULL DEFAULT 0, gone INTEGER NOT NULL DEFAULT 0)",
+    )?;
+    c.execute_batch("CREATE INDEX IF NOT EXISTS snap_keep_chat ON snap_keep (chat, mid)")?;
     // Frühere Fassungen bearbeiteter Nachrichten (älteste zuerst)
     c.execute_batch("CREATE TABLE IF NOT EXISTS edits (chat TEXT, id TEXT, n INTEGER, text TEXT, PRIMARY KEY (chat, id, n))")?;
     // Sprachnachrichten als Text; `words` = Wörter mit Zeitpunkten (JSON), leer = keine
@@ -274,7 +279,7 @@ mod tests {
         init_schema(&c).unwrap();
         init_schema(&c).unwrap();
         let n: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'", [], |r| r.get(0)).unwrap();
-        assert_eq!(n, 42);
+        assert_eq!(n, 43); // + snap_keep (snapkeep.rs)
         let v: String = c.query_row("SELECT v FROM chat_stats_meta WHERE k='schema_v'", [], |r| r.get(0)).unwrap();
         assert_eq!(v, "3");
     }

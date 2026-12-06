@@ -216,7 +216,11 @@ pub async fn beeper_read(st: &Shared, chat_id: &str, snaps: bool) -> ApiResult<b
         }
         had_unread = true;
         match read_chat(st, &sub, snaps).await {
-            Ok(true) => did_any = true,
+            Ok(true) => {
+                did_any = true;
+                let (s2, now) = (sub.clone(), st.clock.now());
+                let _ = db(st, move |s| s.snap_seen(&s2, now)).await; // gesicherte Snaps: 30 Tage ab jetzt (snapkeep.rs)
+            }
             Ok(false) => {}
             Err(e) => {
                 tracing::warn!(target: "ida.chats", "Chat {sub} (Teil von {chat_id}) gelesen markieren fehlgeschlagen: {}", py_str_any(&e.detail));

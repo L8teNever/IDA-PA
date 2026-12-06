@@ -32,6 +32,7 @@ pub mod privacy;
 pub mod pyhtml;
 pub mod schedule;
 pub mod smartcopy;
+pub mod snapkeep;
 pub mod snapdb;
 pub mod spell;
 pub mod state;

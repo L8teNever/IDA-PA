@@ -466,6 +466,7 @@ fn handler(module: &str, name: &str) -> Option<Handler> {
         ("api", "react") => h!(send::react),
         ("api", "unreact") => h!(send::unreact),
         ("api", "upload") => h!(send::upload),
+        ("api", "snap_keep") => h!(crate::snapkeep::keep),
         ("api", "edit") => h!(send::edit),
         ("api", "forward") => h!(send::forward),
         ("api", "archive_chat") => h!(read::archive_chat),

@@ -1422,6 +1422,10 @@ button.callcard:active { background: color-mix(in srgb, currentColor 10%, transp
 /* Gemerkte Nachrichten: Lesezeichen in der Blase, Notiz in Treffern und auf der Info-Seite, Notiz-Blatt */
 .b .tm .bmk { font-size: 13px; vertical-align: -2px; margin-right: 3px; color: var(--accent); }
 .b.me .tm .bmk { color: inherit; }
+/* gesicherter Snap: Schloss = gespeichert (bleibt), Sanduhr + Tage = wird nach 30 Tagen ab „gelesen“ entfernt (snapkeep.rs) */
+.b .tm .snapk { display: inline-flex; align-items: center; gap: 1px; margin-right: 4px; font-size: 11px; color: var(--muted); vertical-align: -1px; }
+.b .tm .snapk .ms, .b .tm .ms.snapk { font-size: 13px; }
+.b .tm .ms.snapk.on { color: var(--accent); }
 .snote { display: flex; align-items: center; gap: 4px; margin-top: 2px; font-size: 12.5px; color: var(--accent); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .snote .ms { font-size: 15px; flex: none; }
 .snote mark { background: color-mix(in srgb, var(--accent) 35%, transparent); color: inherit; border-radius: 3px; }
@@ -2154,3 +2158,17 @@ body.light .vid.round { box-shadow: 0 0 0 3px rgba(0,0,0,.08); }
 .mini .mbar { display: block; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; margin-top: 3px; }
 .mini .mbar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .25s linear; }
 .mini .mspd { flex: none; height: 28px; min-width: 40px; padding: 0 8px; border: 0; border-radius: 14px; background: var(--surface-highest); color: var(--on-surface); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+
+/* ---------------- Desktop & Tablet: Chatliste links schwebt (runde Ecken, Glas wie Kopf und Eingabe), der Hintergrund des Chats geht bis ganz links ---------------- */
+@media (min-width: 861px) {
+  .shell { --sidew: clamp(320px, 28vw, 400px); grid-template-columns: var(--sidew) 1fr; position: relative; overflow: hidden; }
+  .side { z-index: 2; margin: 10px 0 10px 10px; border-right: 0; border-radius: 28px; isolation: isolate;
+    background: color-mix(in srgb, var(--surface-high) 82%, transparent); -webkit-backdrop-filter: blur(16px) saturate(1.2); backdrop-filter: blur(16px) saturate(1.2);
+    box-shadow: 0 4px 18px rgba(0,0,0,.35), inset 0 0 0 1px color-mix(in srgb, var(--on-surface) 7%, transparent); }
+  .conv { z-index: 1; }
+  /* Hintergrund: unter der Liste durch bis an den linken Rand (die Liste steht darüber) */
+  .conv.hasbg { overflow: visible; }
+  .conv.hasbg::before { left: calc(-1 * var(--sidew)); }
+  .conv.hasbg.bgsoft::before { left: calc(-1 * var(--sidew) - var(--bgblur, 40px) * 1.5); }
+  body.light .side { background: color-mix(in srgb, #ffffff 86%, transparent); box-shadow: 0 3px 14px rgba(0,0,0,.14), inset 0 0 0 1px rgba(0,0,0,.06); }
+}
