@@ -3,6 +3,7 @@
 
 pub mod api;
 pub mod app;
+pub mod autotidy;
 pub mod beeper;
 pub mod birthdays;
 pub mod bus;
@@ -27,6 +28,7 @@ pub mod mailcodes;
 pub mod mcp;
 pub mod org;
 pub mod push;
+pub mod privacy;
 pub mod pyhtml;
 pub mod schedule;
 pub mod smartcopy;

@@ -234,7 +234,7 @@ pub async fn send(st: Shared, r: Req) -> ApiResult<Response> {
     }
     let want_id = body_bool(&raw, "want_id", false)?;
     let chat_id = r.p("chat_id").to_string();
-    let text = py_strip(&body.text).to_string();
+    let text = crate::privacy::clean_links(py_strip(&body.text)); // Tracking-Parameter aus Links (gleiche Regeln wie cleanLinks in der App)
     if text.is_empty() {
         return Err(ApiError::new(400, "Leere Nachricht"));
     }
@@ -290,7 +290,7 @@ pub async fn send(st: Shared, r: Req) -> ApiResult<Response> {
 
 /// `api.send(chat_id, Send(text, reply_to, mentions))` ohne Absender-Angabe (z. B. „Später senden“): derselbe Weg wie aus der App.
 pub async fn send_plain(st: &Shared, chat_id: &str, text: &str, reply_to: Option<&str>, mentions: &[Mention]) -> ApiResult<String> {
-    let text = py_strip(text).to_string();
+    let text = crate::privacy::clean_links(py_strip(text));
     if text.is_empty() {
         return Err(ApiError::new(400, "Leere Nachricht"));
     }
@@ -487,7 +487,8 @@ pub async fn send_attachment(
         att["duration"] = json!(round2(duration));
     }
     let mut body = json!({"attachment": att});
-    let t = py_strip(text);
+    let t = crate::privacy::clean_links(py_strip(text));
+    let t = t.as_str();
     if !t.is_empty() {
         body["text"] = json!(head_chars(t, 8000));
     }
@@ -517,6 +518,7 @@ pub async fn upload(st: Shared, r: Req) -> ApiResult<Response> {
     let voice = form.flag("voice")?;
     let duration = form.float("duration")?;
     let sticker = form.flag("sticker")?;
+    let keep_meta = form.flag("keep_meta")?; // Knopf über dem Senden-Knopf: Standort, Kamera usw. ausnahmsweise mitschicken
     let chat_id = r.p("chat_id").to_string();
     check_ids(&[&chat_id])?;
     if !reply_to.is_empty() {
@@ -551,6 +553,15 @@ pub async fn upload(st: Shared, r: Req) -> ApiResult<Response> {
     }
     // Favoriten-Sticker: kommt als Sticker an, nicht als Foto
     let kind = if sticker && mime.starts_with("image/") { "sticker" } else { att_type(&mime, voice) };
+    if !keep_meta && matches!(kind, "image" | "sticker") {
+        match crate::privacy::strip_image(&data) {
+            crate::privacy::Strip::Done(clean) => data = clean,
+            crate::privacy::Strip::Broken => {
+                tracing::warn!(target: "ida.chats", "Foto an {chat_id}: Metadaten ließen sich nicht entfernen ({mime}, {} Bytes) – Original gesendet", data.len());
+            }
+            crate::privacy::Strip::Clean | crate::privacy::Strip::Unsupported => {}
+        }
+    }
     let out = send_attachment(&st, &chat_id, data, &name, &mime, kind, duration, &text, &reply_to).await?;
     let id = match &out {
         Value::Object(o) => o.get("pendingMessageID").cloned().unwrap_or(Value::Null),
@@ -571,7 +582,7 @@ pub async fn edit(st: Shared, r: Req) -> ApiResult<Response> {
     str_too_long(&[json!("body"), json!("text")], &b.text, 8000)?;
     let (chat_id, msg_id) = (r.p("chat_id").to_string(), r.p("msg_id").to_string());
     check_ids(&[&chat_id, &msg_id])?;
-    let text = py_strip(&b.text);
+    let text = crate::privacy::clean_links(py_strip(&b.text));
     if text.is_empty() {
         return Err(ApiError::new(400, "Leere Nachricht"));
     }

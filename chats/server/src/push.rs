@@ -24,7 +24,7 @@ pub const FCM_SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging"
 pub const AUTOREAD: [&str; 2] = ["open", "always"];
 pub const CHAT_AUTOREAD: [&str; 3] = ["open", "always", "off"];
 /// Ein/Aus-Einstellungen mit Standardwert (Reihenfolge wie `push.PREFS`)
-pub const PREFS: [(&str, bool); 7] = [
+pub const PREFS: [(&str, bool); 8] = [
     ("snaps_quiet", false),
     ("snap_join", true),
     ("stt_local", false),
@@ -32,6 +32,7 @@ pub const PREFS: [(&str, bool); 7] = [
     ("mail_codes", false),
     ("auto_keep", false),
     ("wa_typing_push", true),
+    ("auto_tidy", true),
 ];
 /// Text-Einstellungen mit Standardwert (`push.STR_PREFS`)
 pub const STR_PREFS: [(&str, &str); 3] = [("stt_cf", ""), ("snap_seen", "open"), ("keys", "")];

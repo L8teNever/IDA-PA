@@ -2129,3 +2129,28 @@ body.light .vid.round { box-shadow: 0 0 0 3px rgba(0,0,0,.08); }
 .igtrow:hover { background: var(--surface-high); }
 .igtrow .igtchat { flex: none; color: var(--muted); }
 .sv-top [data-sv=save].on .ms, .sv-top [data-sv=igseen].on .ms { font-variation-settings: "FILL" 1; }
+
+/* ---------------- Foto-Metadaten: kleiner Knopf über dem Senden-Knopf (nur mit Foto in der Ablage) ---------------- */
+.sendcol { display: flex; flex-direction: column; align-items: center; gap: 6px; flex: none; }
+.metabtn { width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center; cursor: pointer;
+  background: var(--surface-high); color: var(--muted); animation: pop .18s ease-out; }
+.metabtn .ms { font-size: 20px; }
+.metabtn.keep { background: color-mix(in srgb, var(--accent) 22%, var(--surface-high)); color: var(--accent); }
+.metabtn[hidden] { display: none; }
+
+/* ---------------- Mini-Player oben: laufende Sprachnachricht, deren Player gerade nicht zu sehen ist ---------------- */
+.mini { position: fixed; z-index: 40; top: calc(env(safe-area-inset-top) + 8px); left: 10px; width: calc(100% - 20px); box-sizing: border-box;
+  display: flex; align-items: center; gap: 4px; padding: 4px 6px 4px 4px; border-radius: 26px;
+  background: color-mix(in srgb, var(--surface-high) 88%, transparent); -webkit-backdrop-filter: blur(18px) saturate(1.4); backdrop-filter: blur(18px) saturate(1.4);
+  box-shadow: 0 4px 18px rgba(0,0,0,.28); color: var(--on-surface); animation: miniin .2s var(--ease-out, ease-out); transition: opacity .18s, translate .18s; }
+.mini.out { opacity: 0; translate: 0 -8px; pointer-events: none; }
+.mini[hidden] { display: none; }
+@keyframes miniin { from { opacity: 0; translate: 0 -8px; } }
+.mini .icon-btn { width: 40px; height: 40px; flex: none; }
+.mini [data-m=play] { background: var(--accent); color: var(--on-accent); border-radius: 50%; }
+.mini .mtxt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; padding: 2px 6px; cursor: pointer; }
+.mini .mtxt b { font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mini .mtxt small { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mini .mbar { display: block; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; margin-top: 3px; }
+.mini .mbar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .25s linear; }
+.mini .mspd { flex: none; height: 28px; min-width: 40px; padding: 0 8px; border: 0; border-radius: 14px; background: var(--surface-highest); color: var(--on-surface); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }

@@ -8,7 +8,7 @@ const COLORS = ["rot", "orange", "gelb", "salbei", "gruen", "tuerkis", "blau", "
 let AUTOREAD = new Map();   // automatisch gelesen: ID → "open" (beim Öffnen), "always" (sofort, ohne Öffnen) oder "off" (trotz App-Regel aus)
 let ARNET = {};             // dasselbe pro App (z. B. gmessages = SMS): Netzwerk → "open" oder "always"
 let NEXT_ONLY = null;   // openDm: Filter, der beim nächsten Öffnen dieses Chats gilt
-let PREFS = { keys: "", snaps_quiet: false, snap_join: true, stt_local: false, stt_auto: false, stt_cf: "", snap_seen: "open", snap_open: false, mail_codes: false, mail_ok: false, auto_keep: false, wa_typing_push: true };   // Einstellungen für alle Geräte (im Dienst gespeichert)
+let PREFS = { keys: "", snaps_quiet: false, snap_join: true, stt_local: false, stt_auto: false, stt_cf: "", snap_seen: "open", snap_open: false, mail_codes: false, mail_ok: false, auto_keep: false, wa_typing_push: true, auto_tidy: true };   // Einstellungen für alle Geräte (im Dienst gespeichert)
 let IG_TRAY = { enabled: false, items: [], loaded: false };   // Instagram-Liste (igTrayLoad) – früh, weil Liste und Ring sie beim Start lesen
 let MUTES = new Map();   // stummgeschaltete Chats: ID → bis (ms, 0 = bis du es aufhebst)
 // Privat-Modus (Einstellungen pro Gerät, siehe pvApply weiter unten) – früh, weil Liste und Verlauf schon beim Start pvReapply() rufen
@@ -18,6 +18,7 @@ const PV = (() => { const d = { on: false, secs: 5, media: true, names: false, s
 if (PV.start) PV.on = true;   // „Beim Öffnen der App an“
 const PEEK = new Map();   // Schlüssel → Timer (0 = solange die Maus drauf ist)
 const TRAY = [];   // Ablage im Eingabefeld: { file, key, url } (siehe trayAdd)
+let KEEP_META = false;   // Knopf über dem Senden-Knopf: Fotos dieses Mal MIT Standort/Kamera-Daten senden (sonst entfernt der Server sie); nach dem Senden wieder aus
 const S = { chats: [], next: null, q: "", f: "all", id: null, only: "", pins: [], pinI: 0, pinNote: "", msgs: [], more: false, oldest: null, seq: 0, sending: false, reply: null, edit: null, voice: {}, vwords: {}, vopen: {}, vbusy: {} };
 
 const fmtDay = new Intl.DateTimeFormat("de-DE", { weekday: "long", day: "2-digit", month: "long" });
@@ -224,6 +225,7 @@ function routeNow() {
   if (!$("#list .row") || hadDraft) drawList();
   if (!id) discardRec();   // Chat verlassen: laufende Aufnahme verwerfen, Mikrofon frei
   if (id) { openChat(); clearNotes(id); } else { $("#conv").innerHTML = `<div class="conv-empty"><span class="ms">forum</span><p>Wähle einen Chat aus.</p></div>`; bgApply(); }
+  if (cur$) miniSoon();
 }
 
 // ---------------- Nachrichten-Zwischenspeicher ----------------
@@ -917,7 +919,11 @@ function orgStub(id) {
 const VIS_TEXT = { "": "Immer", show: "Immer", new: "Nur bei neuen Nachrichten", hidden: "Ausgeblendet" };
 const netVis = (c) => c.merged || grpOf(c.id) || String(c.network).includes("|") ? "" : ORG.nets[netKey(c.network)] || "";   // Netzwerk-Regel gilt nicht für Zusammengeführte
 const ownVis = (c) => VIS.get(c.id)?.mode || VIS.get(grpOf(c.id)?.id)?.mode || "";
-const visOf = (c) => { if (!c) return ""; const v = ownVis(c); return v === "show" ? "" : v || netVis(c); };
+// Code-/Paket-Chats (Server: autotidy.rs setzt c.auto = { kind: code|paket|dienst, until }): nach Ablauf wie ausgeblendet – „Immer zeigen“ geht vor.
+// Vor Ablauf ganz normal sichtbar (sonst fehlte der Code-Chip oben). Zusammengeführte Chats nie (der Server markiert sie nicht; grpRow erbt Felder vom ersten).
+const autoOf = (c) => (c && !c.merged && !c.community && c.auto?.until ? c.auto : null);
+const autoGone = (c) => { const a = autoOf(c); return !!a && Date.now() >= a.until && (a.kind !== "dienst" || !left(c)); };   // „dienst“ (ohne Code) erst, wenn gelesen
+const visOf = (c) => { if (!c) return ""; const v = ownVis(c); return v === "show" ? "" : v || netVis(c) || (autoGone(c) ? "hidden" : ""); };
 const labelOf = () => S.f.startsWith("l:") ? ORG.labels.find((l) => l.id === S.f.slice(2)) : null;
 const inLabel = (l, c) => l.chats.some((x) => x.id === c.id || (c.merged || []).some((m) => m.id === x.id));
 // Liste „Snapchat“: nur Snapchat-Chats (auch zusammengeführte mit Snapchat drin); oben, wer neue, noch nicht angesehene Snaps hat
@@ -929,7 +935,7 @@ const snapNew = (c) => (c?.merged ? c.merged.filter(snapNet) : snapNet(c) ? [c] 
 const OPEN_DAYS = 30;
 function unanswered(c) {
   const l = c?.last;
-  if (!l || l.mine || l.kind === "reaction" || c.type === "group" || ownChat(c.id) || visOf(c) === "hidden") return false;
+  if (!l || l.mine || l.kind === "reaction" || c.type === "group" || ownChat(c.id) || autoOf(c) || visOf(c) === "hidden") return false;   // Code-/Paket-Chats: da gibt es nichts zu antworten
   const at = Date.parse(l.at || c.at || "");
   return !at || Date.now() - at < OPEN_DAYS * 864e5;
 }
@@ -942,6 +948,12 @@ function shown(c) {
   const v = visOf(c);
   if (S.f === "hidden") return !!v;
   return !v || (v === "new" && !!left(c));
+}
+let autoT = 0;
+function autoTimer() {   // beim nächsten Ablauf eines Code-/Paket-Chats neu zeichnen (sonst verschwände er erst beim nächsten Laden)
+  clearTimeout(autoT);
+  const now = Date.now(), next = Math.min(...(S.chats || []).map((c) => autoOf(c)?.until || Infinity).filter((u) => u > now));
+  if (Number.isFinite(next)) autoT = setTimeout(drawList, Math.min(next - now + 500, 2 ** 31 - 1));
 }
 function grpRow(g) {   // Gruppe als eine Zeile: Titel vom ersten Chat, neueste Zeit, Ungelesene zusammengezählt
   const live = g.chats.map((m) => ({ ...m, ...(known(m.id) || {}) })), head = live[0];
@@ -1818,6 +1830,7 @@ function lastLine(c) {   // "Du: …" / in Gruppen "Name: …" / sonst nur der T
 const moreObs = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) { moreObs.disconnect(); loadChats({ more: true }); } }, { root: $("#list"), rootMargin: "0px 0px 1200px 0px" });
 let SHOWN = new Set();   // Zeilen der Liste beim letzten Zeichnen (für das Einblenden neu nachgeladener)
 function drawList() {
+  autoTimer();
   if (S.f === "igst" && !S.q) return drawIgList();
   const pinIds = new Set(PINS.map((p) => p.id)), showPins = S.f === "all" && !S.q;
   const pinned = showPins ? collapse(PINS.map((p) => { const c = known(p.id); return c ? { ...c, pinned: true } : p; })) : [];
@@ -2328,7 +2341,8 @@ async function openChat() {
     <div class="inwrap"><div class="tray" id="tray" hidden></div><button class="tochip" id="toBtn" type="button" aria-label="Senden an …" hidden></button>
     <textarea id="txt" rows="1" placeholder="Nachricht" enterkeyhint="send"></textarea>
     <button class="aibtn" id="aiBtn" type="button" aria-label="Mit KI umschreiben" title="Mit KI umschreiben" hidden><span class="ms">auto_awesome</span></button></div>
-    <button class="send mic" id="sendBtn" type="submit" aria-label="Sprachnachricht aufnehmen"><span class="ms">mic</span></button></form>
+    <div class="sendcol"><button class="metabtn" id="metaBtn" type="button" hidden></button>
+    <button class="send mic" id="sendBtn" type="submit" aria-label="Sprachnachricht aufnehmen"><span class="ms">mic</span></button></div></form>
     <div class="recbar" id="recbar" hidden><button class="icon-btn" type="button" data-rec="cancel" aria-label="Verwerfen"><span class="ms">delete</span></button>
       <span class="recdot"></span><span class="rectime" id="rectime">0:00</span><div class="recwave" id="recwave"></div>
       <button class="icon-btn" type="button" data-rec="pause" aria-label="Pause"><span class="ms">pause</span></button>
@@ -2953,6 +2967,7 @@ const CAS_N = 16, CAS_STEP = 22;
 // „X was invited to / joined / was removed from the chat“ im Einzelchat: nur die Brücke (Snapchat, SMS), die intern das Konto austauscht
 const memberNoise = (m) => !!m.sys && !!cur() && (cur().merged?.find((x) => x.id === m.chat) || cur()).type !== "group" && /^.{1,120} (joined|was invited to|was removed from) the chat\.?$/is.test((m.text || "").trim());
 function drawMsgs({ stick = false, keepTop = false } = {}) {
+  if (cur$) miniSoon();   // Player neu gezeichnet oder anderer Chat: Mini-Player prüfen
   const box = $("#msgs"); if (!box) return;
   ogApply();
   const only = activeOnly(), L = S.msgs.filter((m) => (!only || !m.chat || m.chat === only) && !memberNoise(m));   // Filter oben rechts: nur ein Netzwerk eines zusammengeführten Chats
@@ -3100,6 +3115,7 @@ $("#conv").addEventListener("click", (e) => {
 const audio = new Audio();
 audio.preload = "none";
 let cur$ = null, speed = 1;   // cur$ = Adresse der laufenden Nachricht
+let MINI = { src: null, chat: "", mid: "", who: "", title: "", dur: 0 };   // laufende Sprachnachricht für den Mini-Player (miniDraw)
 const voiceEl = (src) => [...document.querySelectorAll(".voice")].find((v) => v.dataset.src === src);
 // Mitlesen beim Abhören: Der Text steht als einzelne Wörter da, das gerade gesprochene leuchtet (hiWords). Zeitpunkte kommen von Cloudflare (f.words /
 // S.vwords: [[Start s, Ende s, "Wort"], …]); ohne sie (Beeper, ältere Umwandlungen) wird geschätzt: die Länge der Nachricht nach Buchstaben auf die
@@ -3223,8 +3239,54 @@ function paint() {   // Zustand der Player bei jedem Tick (nur was sich ändert,
     const du = v.querySelector(".dur"); if (du && du.textContent !== s.time) du.textContent = s.time;
     const sp = v.querySelector(".spd"); if (sp && sp.textContent !== speedTxt()) sp.textContent = speedTxt();
   });
-  hiWords();
+  hiWords(); miniDraw();
 }
+// ---------------- Mini-Player oben: die laufende Sprachnachricht weiterhören, wenn ihr Player nicht zu sehen ist ----------------
+// (hochgescrollt, anderer Chat, Chatliste). Zeigt Absender und Chat, Fortschritt, Pause/Weiter, Tempo und ✕ (beenden). Tipp auf den Text
+// springt zur Nachricht (auch in einen anderen Chat, gotoMsg). Läuft über dasselbe audio wie die Player im Chat – nichts doppelt.
+function miniOnScreen() {   // Player der laufenden Nachricht sichtbar im Verlauf (nicht unter Kopf oder Eingabe)?
+  const v = cur$ && voiceEl(cur$); if (!v || !v.closest("#msgs") || !document.body.contains(v)) return false;
+  const r = v.getBoundingClientRect(), top = $(".chead")?.getBoundingClientRect().bottom ?? 0, bot = $("#dock")?.getBoundingClientRect().top ?? innerHeight;
+  return r.height > 0 && r.bottom > top + 8 && r.top < bot - 8;
+}
+function miniDraw() {
+  const on = !!cur$ && MINI.src === cur$ && !audio.ended && (!audio.paused || audio.currentTime > 0 || !!SCRUB.hold) && !miniOnScreen();
+  let el = $("#mini");
+  if (!on) { if (el && !el.classList.contains("out")) { el.classList.add("out"); setTimeout(() => { if (el.classList.contains("out")) el.hidden = true; }, 180); } return; }
+  if (!el) {
+    el = document.createElement("div"); el.id = "mini"; el.className = "mini";
+    el.innerHTML = `<button class="icon-btn" data-m="play" aria-label="Pause"><span class="ms">pause</span></button>
+      <div class="mtxt" data-m="go" role="button" title="Zur Nachricht"><b></b><small></small><span class="mbar"><i></i></span></div>
+      <button class="mspd" data-m="speed" aria-label="Tempo"></button><button class="icon-btn" data-m="close" aria-label="Beenden"><span class="ms">close</span></button>`;
+    el.addEventListener("click", (e) => {
+      const a = e.target.closest("[data-m]")?.dataset.m;
+      if (a === "play") { if (audio.paused) audio.play().catch(() => {}); else audio.pause(); }
+      else if (a === "speed") cycleSpeed();
+      else if (a === "close") { audio.pause(); cur$ = null; MINI.src = null; audio.removeAttribute("src"); paint(); }
+      else if (a === "go" && MINI.mid) gotoMsg(MINI.chat, MINI.mid);
+      else if (a === "go" && MINI.chat) go(grpOf(MINI.chat)?.id || MINI.chat);
+    });
+    document.body.append(el);
+  }
+  // Platz: über dem Verlauf unter dem Kopf des Chats; ohne offenen Chat oben über der Liste (am PC in der jeweiligen Spalte)
+  const host = (S.id ? $("#conv") : $(".side"))?.getBoundingClientRect();
+  const below = S.id ? Math.max(0, ...["#conv .chead", "#conv .pinbar", "#conv .codebar"].map((q) => { const x = $(q); if (!x || x.hidden) return 0; const r = x.getBoundingClientRect(); return r.height ? r.bottom : 0; })) : 0;   // unter Kopf, angehefteten Nachrichten und Code-Leiste
+  if (host?.width) { el.style.left = `${host.left + 10}px`; el.style.width = `${host.width - 20}px`; }
+  el.style.top = below ? `${below + 4}px` : "";
+  el.hidden = false; el.classList.remove("out");
+  const d = isFinite(audio.duration) && audio.duration > 0 ? audio.duration : MINI.dur, t = audio.currentTime || 0, playing = !audio.paused;
+  const here = MINI.chat && (MINI.chat === S.id || grpOf(MINI.chat)?.id === S.id);
+  el.querySelector("b").textContent = MINI.who;
+  el.querySelector("small").textContent = [here ? "" : MINI.title, d ? `${mmss(t)} / ${mmss(d)}` : mmss(t)].filter(Boolean).join(" · ");
+  el.querySelector(".mbar i").style.width = `${d ? Math.min(100, (t / d) * 100).toFixed(1) : 0}%`;
+  const ic = el.querySelector("[data-m=play] .ms"), icon = playing ? "pause" : "play_arrow";
+  if (ic.textContent !== icon) { ic.textContent = icon; ic.parentElement.setAttribute("aria-label", playing ? "Pause" : "Weiter"); }
+  const sp = el.querySelector(".mspd"); if (sp.textContent !== speedTxt()) sp.textContent = speedTxt();
+}
+let miniRaf = 0;
+const miniSoon = () => { if (!miniRaf) miniRaf = requestAnimationFrame(() => { miniRaf = 0; miniDraw(); }); };
+document.addEventListener("scroll", () => { if (cur$) miniSoon(); }, true);   // Verlauf scrollt: Player raus aus dem Bild → Mini-Player
+addEventListener("resize", () => { if (cur$) miniSoon(); });
 audio.addEventListener("timeupdate", paint);
 audio.addEventListener("play", () => { paint(); if (!HI.raf) HI.raf = requestAnimationFrame(hiLoop); });
 audio.addEventListener("pause", paint);
@@ -3235,6 +3297,8 @@ audio.addEventListener("error", () => { SCRUB.hold = null; toast("Sprachnachrich
 function togglePlay(v) {
   const src = v.dataset.src;
   if (cur$ !== src) {
+    const m = bubbleMsg(v), c = known(cid(m)) || cur();
+    MINI = { src, chat: m ? cid(m) : S.id || "", mid: m ? mid(m) : "", who: m ? (m.mine ? "Du" : clean(m.sender) || clean(c?.title || "")) : "Sprachnachricht", title: clean(cur()?.title || ""), dur: +v.dataset.dur || 0 };
     audio.pause(); cur$ = src;
     audio.src = mediaUrl({ src, mime: v.dataset.mime || "" });
     audio.playbackRate = speed;
@@ -4779,7 +4843,7 @@ function setEdit(m) {
   if (m) { bar.innerHTML = `<span class="ms">edit</span><div><b>Bearbeiten</b>${esc(m.text.slice(0, 100))}</div><button class="icon-btn" data-a="cancel" aria-label="Abbrechen"><span class="ms">close</span></button>`; ta.focus(); }
 }
 async function saveEdit() {
-  const m = S.edit, ta = $("#txt"), text = ta.value.trim(), id = S.id;
+  const m = S.edit, ta = $("#txt"), text = cleanLinks(ta.value.trim()), id = S.id;
   if (!m || !text || S.sending) return;
   if (text === m.text) return setEdit(null);
   const old = m.text, was = m.edited;
@@ -4979,8 +5043,41 @@ function fixLater() {
     bar.hidden = false;
   }, 1000);
 }
+// ---------------- Links ohne Tracking: ?igsh=… (Instagram), ?si=… (YouTube/Spotify), utm_… usw. fliegen vor dem Senden raus ----------------
+// Gleiche Regeln wie privacy::clean_links im Server (der bereinigt auch Bildunterschriften, „Später senden“ und Agenten) –
+// hier nur, damit die wartende Blase schon den Text hat, der wirklich ankommt (landed() vergleicht den Text).
+const TRACK_ALL = new Set(["fbclid", "gclid", "dclid", "gbraid", "wbraid", "msclkid", "yclid", "igsh", "igshid", "mc_cid", "mc_eid", "_hsenc", "_hsmi", "mkt_tok", "ttclid", "twclid", "srsltid"]);
+const hostIs = (h, d) => h === d || h.endsWith(`.${d}`);
+function tracking(host, key) {
+  const k = key.toLowerCase();
+  if (k.startsWith("utm_") || TRACK_ALL.has(k)) return true;
+  const yt = hostIs(host, "youtube.com") || hostIs(host, "youtu.be");
+  if (k === "si") return yt || hostIs(host, "spotify.com");
+  if (k === "pp") return yt;
+  if (k === "s" || k === "t") return hostIs(host, "x.com") || hostIs(host, "twitter.com");
+  if (["is_from_webapp", "sender_device", "_r", "_t"].includes(k)) return hostIs(host, "tiktok.com");
+  return false;
+}
+function cleanUrl(url) {
+  const hi = url.indexOf("#"), pre = hi < 0 ? url : url.slice(0, hi), frag = hi < 0 ? null : url.slice(hi + 1);
+  const qi = pre.indexOf("?"); if (qi < 0) return url;
+  const base = pre.slice(0, qi), parts = pre.slice(qi + 1).split("&").filter(Boolean);
+  const auth = base.replace(/^[a-z]+:\/\//i, "").split(/[/?#]/)[0], host = auth.slice(auth.lastIndexOf("@") + 1).split(":")[0].toLowerCase();
+  const keep = parts.filter((p) => !tracking(host, p.split("=")[0]));
+  if (keep.length === parts.length) return url;
+  return base + (keep.length ? `?${keep.join("&")}` : "") + (frag === null ? "" : `#${frag}`);
+}
+function urlEnd(m) {   // Satzzeichen am Ende gehören nicht zur URL; ) ] } nur, wenn sie in der URL nicht geöffnet wurden
+  const n = (s, c) => s.split(c).length - 1, pair = { ")": "(", "]": "[", "}": "{" };
+  while (m) {
+    const c = m.at(-1);
+    if (".,;:!?*_~".includes(c) || (pair[c] && n(m, pair[c]) < n(m, c))) m = m.slice(0, -1); else break;
+  }
+  return m;
+}
+const cleanLinks = (t) => !t.includes("://") ? t : t.replace(/\bhttps?:\/\/[^\s<>"'`]+/gi, (m) => { const u = urlEnd(m); return cleanUrl(u) + m.slice(u.length); });
 async function send(override) {
-  const ta = $("#txt"), text = (typeof override === "string" ? override : ta.value).trim();
+  const ta = $("#txt"), text = cleanLinks((typeof override === "string" ? override : ta.value).trim());
   hideFix();
   if (S.edit) return saveEdit();
   if (!text) return;
@@ -5272,7 +5369,7 @@ function pickWhen({ silent = false, title = "Später senden" }, done) {
   document.body.append(d);
 }
 async function scheduleText(w) {   // den Text im Eingabefeld für später vormerken
-  const ta = $("#txt"), text = ta?.value.trim(); if (!text || ownChat(S.id)) return;
+  const ta = $("#txt"), text = cleanLinks(ta?.value.trim() || ""); if (!text || ownChat(S.id)) return;
   const rep = S.reply;
   try {
     const x = await api(`/chats/${encodeURIComponent(S.id)}/schedule`, { method: "POST", body: JSON.stringify({ text, at: w.at, silent: w.silent, target: rep?.chat || target(), reply_to: rep ? mid(rep) : null,
@@ -5485,9 +5582,20 @@ function trayDraw() {
     }));
     $("#form")?.classList.toggle("hastray", TRAY.length > 0);
   }
-  attMark(); sendMode();
+  metaDraw(); attMark(); sendMode();
+}
+function metaDraw() {   // nur sichtbar, wenn ein Foto in der Ablage liegt
+  const b = $("#metaBtn"); if (!b) return;
+  const img = TRAY.some((x) => /^image\/(jpeg|png|webp)$/.test(x.file.type || ""));
+  if (!img) KEEP_META = false;
+  b.hidden = !img || ownChat(S.id);
+  b.classList.toggle("keep", KEEP_META);
+  b.innerHTML = `<span class="ms">${KEEP_META ? "location_on" : "location_off"}</span>`;
+  const t = KEEP_META ? "Metadaten bleiben drin (Standort, Kamera, Zeit) – tippen zum Entfernen" : "Standort & Kamera-Daten werden entfernt – tippen, um sie mitzuschicken";
+  b.title = t; b.setAttribute("aria-label", t); b.setAttribute("aria-pressed", String(KEEP_META));
 }
 function trayBind() {
+  $("#metaBtn")?.addEventListener("click", () => { KEEP_META = !KEEP_META; buzz(10); metaDraw(); toast(KEEP_META ? "Fotos gehen mit Standort & Kamera-Daten raus" : "Standort & Kamera-Daten werden entfernt"); });
   $("#tray")?.addEventListener("click", (e) => {
     const b = e.target.closest("[data-t]"); if (!b) return;
     const k = b.closest(".tthumb")?.dataset.k;
@@ -5528,10 +5636,11 @@ function trayPeek(list, i, { pick = false } = {}) {   // groß ansehen: Ablage (
   ovOpen("bild", () => close(true));
 }
 function sendTray() {
-  const ta = $("#txt"), text = ta?.value.trim() || "", files = TRAY.splice(0).map((x) => { if (x.url) setTimeout(() => URL.revokeObjectURL(x.url), 1000); return x.file; });
+  const keepMeta = KEEP_META; KEEP_META = false;
+  const ta = $("#txt"), text = cleanLinks(ta?.value.trim() || ""), files = TRAY.splice(0).map((x) => { if (x.url) setTimeout(() => URL.revokeObjectURL(x.url), 1000); return x.file; });
   trayDraw(); closeAtt();
   if (ta) { ta.value = ""; fitTxt(ta); sendMode(); setDraft(S.id, ""); }
-  const runs = files.map((f, i) => prepFile(f, { text: i === 0 ? text : "" }));   // alle gleich als wartend zeigen, dann nacheinander hochladen
+  const runs = files.map((f, i) => prepFile(f, { text: i === 0 ? text : "", keepMeta }));   // alle gleich als wartend zeigen, dann nacheinander hochladen
   runs.reduce((p, r) => p.then(r), Promise.resolve());
 }
 // ---------------- Sticker-Favoriten: lange auf einen Sticker drücken → „Zu Sticker-Favoriten“; im Plus-Menü unter „Sticker“ alle Favoriten ----------------
@@ -5647,23 +5756,24 @@ function pickFiles(files) {   // Galerie/Dateien/Einfügen/Ziehen: alles landet 
 const size = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1).replace(".", ",")} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 function kindOf(t) { return t.startsWith("image/") ? "image" : t.startsWith("video/") ? "video" : t.startsWith("audio/") ? "audio" : "file"; }
 const sendFile = (file, o) => prepFile(file, o)();
-function prepFile(file, { text = "", voice = false, duration = 0, sticker = false } = {}) {   // zeigt die Datei sofort als wartend; der Rückgabewert lädt hoch
+function prepFile(file, { text = "", voice = false, duration = 0, sticker = false, keepMeta = false } = {}) {   // zeigt die Datei sofort als wartend; der Rückgabewert lädt hoch
   const id = S.id, rep = S.reply; setReply(null);
   const local = URL.createObjectURL(file);
   const tmp = { id: `tmp${Date.now()}${Math.random()}`, text, reply_to: rep?.id || null, reactions: [], mine: true, pending: true, pendingFile: true, at: new Date().toISOString(),
     type: voice ? "VOICE" : "MEDIA", sender: "", progress: 0, files: [{ local, kind: voice ? "audio" : kindOf(file.type), mime: file.type, name: file.name, size: file.size, duration, sticker }] };
   const to = rep?.chat || target(), go = hold(tmp, id, Promise.resolve(), () => URL.revokeObjectURL(local));
   S.msgs.push(tmp); drawMsgs({ stick: true });
-  return () => go.then((ok) => { if (voice) recLog("rec-warten-fertig", { ok, to, cancelled: !!tmp.cancelled }); return ok && upload(file, { text, voice, duration, sticker, id, rep, to, local, tmp }); },
+  return () => go.then((ok) => { if (voice) recLog("rec-warten-fertig", { ok, to, cancelled: !!tmp.cancelled }); return ok && upload(file, { text, voice, duration, sticker, keepMeta, id, rep, to, local, tmp }); },
     (e) => { if (voice) recLog("rec-warten-fehler", { e: String(e?.message || e) }); });
 }
-function upload(file, { text, voice, duration, sticker, id, rep, to, local, tmp }) {
+function upload(file, { text, voice, duration, sticker, keepMeta, id, rep, to, local, tmp }) {
   const fd = new FormData();
   fd.append("file", file, file.name || (voice ? "Sprachnachricht.webm" : "datei"));
   if (text) fd.append("text", text);
   if (rep?.id) fd.append("reply_to", mid(rep));
   if (voice) { fd.append("voice", "true"); fd.append("duration", String(duration)); }
   if (sticker) fd.append("sticker", "true");
+  if (keepMeta) fd.append("keep_meta", "true");   // sonst nimmt der Server Standort, Kamera usw. aus dem Foto
   return new Promise((ok) => {   // XHR statt fetch: so gibt es einen Fortschrittsbalken
     const x = new XMLHttpRequest();
     // auch beim Hochladen lässt sie sich noch abbrechen – bis die Datei ganz beim Server ist
@@ -6594,6 +6704,7 @@ function redrawSett() {
       <p class="ihint">Jeder Text wird nur einmal umwandandelt und dann auf dem Server gespeichert${STT.saved ? ` (bisher ${STT.saved})` : ""} – er bleibt bei Updates erhalten und steht auf allen Geräten. Automatisch gilt für neue Sprachnachrichten anderer, die nach dem Einschalten kommen (bis 10 Minuten Länge); ältere wandelst du per Antippen um. Lokal läuft auf dem Prozessor und braucht für eine Nachricht einen Moment. Gilt auf allen Geräten.</p></div>`,
     codes: `<div class="icard"><small>Bestätigungscodes</small>
       ${row("mail", "Codes aus Mails", !PREFS.mail_ok ? "Nicht verfügbar – der Mail-Dienst ist nicht eingerichtet (MAIL_URL)" : PREFS.mail_codes ? "An – neue Mails werden nach Codes durchsucht und oben auf der Startseite gezeigt" : "Aus – nur Codes aus Chats erscheinen oben", 'data-s="mailcodes"', `<span class="sw${PREFS.mail_codes ? " on" : ""}" aria-hidden="true"></span>`)}
+      ${row("cleaning_services", "Code- & Paket-Chats aufräumen", PREFS.auto_tidy ? "An – Chats, die nur Codes oder Lieferinfos schicken, nie unter „Unbeantwortet“ und nach Ablauf ausgeblendet (unter „Ausgeblendet“)" : "Aus – solche Chats bleiben wie alle anderen", 'data-s="autotidy"', `<span class="sw${PREFS.auto_tidy ? " on" : ""}" aria-hidden="true"></span>`)}
       <p class="ihint">Kommt ein Code per Chat (auch SMS) oder Mail, steht er 3 Minuten oben auf der Startseite zum Kopieren – der Server prüft das auch, wenn die App zu ist. Der Server prüft jede neue Mail, auch wenn die App zu ist, mit derselben einfachen Regel wie im Chat (keine KI). Gilt auf allen Geräten.</p></div>`,
     snap: `<div class="icard"><small>Snapchat</small>
       ${row("photo_camera", "Snaps nicht als neue Nachricht", PREFS.snaps_quiet ? "An – nur Textnachrichten melden sich und schieben den Chat nach oben" : "Aus – jeder Snap zählt wie eine Nachricht", 'data-s="snaps"', `<span class="sw${PREFS.snaps_quiet ? " on" : ""}" aria-hidden="true"></span>`)}
@@ -6694,6 +6805,7 @@ document.addEventListener("click", (e) => {
   if (a === "snaps") return setPref("snaps_quiet", !PREFS.snaps_quiet);
   if (a === "autokeep") return setPref("auto_keep", !PREFS.auto_keep);
   if (a === "watyping") return setPref("wa_typing_push", !PREFS.wa_typing_push);
+  if (a === "autotidy") return setPref("auto_tidy", !PREFS.auto_tidy);
   if (a === "mailcodes") { if (!PREFS.mail_ok) return toast("Der Mail-Dienst ist nicht eingerichtet (MAIL_URL)"); return setPref("mail_codes", !PREFS.mail_codes).then(loadCodes); }
   if (a === "fcmfile") return fcmUpload(t.dataset.k);
   if (a === "fcmdel") return fcmRemove();

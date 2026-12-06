@@ -313,6 +313,7 @@ pub async fn build_list(st: &Shared, q: &str, unread: bool, inbox: &str, cursor:
     apply_read_hold(st, &mut items);
     apply_ro(st, &mut items);
     hooks::whatsapp_apply_list(st, &mut items);
+    crate::autotidy::apply_list(st, &mut items); // Code-/Paket-Chats: nie „Unbeantwortet“, nach Ablauf ausgeblendet (app.js autoOf)
     if unread {
         items.retain(|c| c.get("unread").is_some_and(truthy));
     }

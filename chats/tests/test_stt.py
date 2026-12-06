@@ -167,7 +167,7 @@ def test_automatisch_fehler_wird_nicht_gesichert_und_nicht_gehaemmert(client, fa
 
 
 def test_stt_prefs_standard(client):
-    assert client.get(f"{API}/prefs").json() == {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_seen": "open", "snap_open": True, "mail_ok": False, "auto_keep": False, "wa_typing_push": True, "keys": ""}
+    assert client.get(f"{API}/prefs").json() == {"snaps_quiet": False, "snap_join": True, "stt_local": False, "stt_auto": False, "mail_codes": False, "stt_cf": "", "snap_seen": "open", "snap_open": True, "mail_ok": False, "auto_keep": False, "wa_typing_push": True, "auto_tidy": True, "keys": ""}
 
 
 def test_neu_umwandeln_ersetzt_den_alten_text(client, fake):
