@@ -216,7 +216,8 @@ function routeNow() {
   const was = S.id, hadDraft = !!was && (drDirty.has(was) || !!draftOf(was));
   if (was) flushDrafts();
   const cm = c ? fitMsgs(c.msgs, isGrp(id)) : [], cOk = c && cm.length === c.msgs.length;   // passt der Speicher nicht mehr, gilt auch sein „Ältere laden“ nicht
-  S.id = id; S.msgs = cm; S.more = cOk ? c.more : false; S.oldest = cOk ? c.oldest : null; S.reply = null; S.edit = null; S.to = null;
+  let oq = []; try { oq = OUTBOX.filter((m) => m.oq && m.chatId === id); } catch { /* beim Start noch nicht da */ }   // offline Abgeschicktes gleich wieder zeigen
+  S.id = id; S.msgs = oq.length ? cm.concat(oq).sort((a, b) => (a.at || "").localeCompare(b.at || "")) : cm; S.more = cOk ? c.more : false; S.oldest = cOk ? c.oldest : null; S.reply = null; S.edit = null; S.to = null;
   S.pins = []; S.pinI = 0; S.pinNote = ""; $("#conv")?.classList.remove("haspin");
   S.only = id && filterKeep() ? FILT[id] || "" : "";   // Filter: gemerkt oder – beim Verlassen des Chats – zurückgesetzt
   if (NEXT_ONLY && NEXT_ONLY.chat === id) { S.only = NEXT_ONLY.only; if (filterKeep()) { FILT[id] = S.only; saveFilt(); } }   // aus der Gruppeninfo: gleich die richtige App
@@ -2942,7 +2943,7 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   const prog = m.pendingFile ? `<div class="prog"><i style="width:${Math.round((m.progress || 0) * 100)}%"></i></div>` : "";
   const mc = cur()?.merged, net = mc ? netKey((mc.find((x) => x.id === (m.chat || target())) || {}).network) : null;
   const rh = m.reply_to && !m.deleted && rmode !== "cont";
-  return `${name}${rh ? replyHead(m, net, rmode === "adj" || rmode === "adjx" ? rmode : "") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}${dupBadge(m)}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""} ${holdB(m, true)}"${m.abort ? ` style="--hd:-${holdT(m)}ms"` : ""}>${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${edTap(m) ? "edc" : ""} ${call ? "callbub" : ""} ${m.mine && m.by && !m.deleted ? "agent" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, (visual && !split) || stkOnly(m))}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : edTap(m) ? ` data-a="edits" data-id="${esc(m.id)}"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${editFail(m)}${seenBtn(m)}${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? `${m.mine ? rcIcon(m) : ""}${fmtTime.format(new Date(m.at))}` : ""}</span></div>`;
+  return `${name}${rh ? replyHead(m, net, rmode === "adj" || rmode === "adjx" ? rmode : "") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}${dupBadge(m)}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""} ${holdB(m, true)}"${m.abort ? ` style="--hd:-${holdT(m)}ms"` : ""}>${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${edTap(m) ? "edc" : ""} ${call ? "callbub" : ""} ${m.mine && m.by && !m.deleted ? "agent" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, (visual && !split) || stkOnly(m))}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : m.oq ? ` data-a="oq" data-id="${esc(m.id)}"` : edTap(m) ? ` data-a="edits" data-id="${esc(m.id)}"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${editFail(m)}${oqLine(m)}${seenBtn(m)}${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? `${m.mine ? rcIcon(m) : ""}${fmtTime.format(new Date(m.at))}` : ""}</span></div>`;
 }
 const NETS = [["ida", "ida"], ["untis", "untis"], ["snapchat", "snapchat"], ["instagram", "instagram"], ["whatsapp", "whatsapp"], ["signal", "signal"], ["telegram", "telegram"], ["discord", "discord"],
   ["messenger", "messenger"], ["facebook", "messenger"], ["gmessages", "gmessages"], ["google messages", "gmessages"], ["googlechat", "googlechat"], ["google chat", "googlechat"],
@@ -3105,6 +3106,7 @@ $("#conv").addEventListener("click", (e) => {
   if (a.dataset.a === "openapp") return openApp(a.dataset.chat || null);
   if (a.dataset.a === "reply") return setReply(S.msgs.find((m) => m.id === a.dataset.id));
   if (a.dataset.a === "undo") return OUTBOX.find((m) => m.id === a.dataset.id)?.abort?.();
+  if (a.dataset.a === "oq") return oqMenu(a.dataset.id);
   if (a.dataset.a === "iref") return gotoMsg(a.dataset.chat, a.dataset.m);
   if (a.dataset.a === "ida-opt") {
     const m = bubbleMsg(a); if (m) m.options = [];
@@ -5183,6 +5185,7 @@ async function send(override) {
   setReply(null); ta.focus();
   const run = (async () => {   // go wartet auch auf die Texte davor: so gehen sie in der Reihenfolge raus, in der du sie abgeschickt hast
     if (!(await go)) return;
+    if (navigator.onLine === false || oqWaiting()) return oqAdd(tmp, to, body, false);   // offline oder schon etwas in der Warteschlange: hinten anstellen
     try {
       await api(`/chats/${encodeURIComponent(to)}/send`, { method: "POST", body });
       tmp.sentAt = Date.now();
@@ -5191,6 +5194,7 @@ async function send(override) {
       const c = id === S.id ? cur() : null; if (c) { c.at = new Date().toISOString(); c.unread = 0; unSeen(c); refreshReadBar(); drawList(); }
       loadChats({ quiet: true });
     } catch (e) {
+      if (oqNet(e)) return oqAdd(tmp, to, body, true);   // kein Netz: Blase bleibt und geht raus, sobald wieder Internet da ist
       unhold(tmp); S.msgs = S.msgs.filter((m) => m !== tmp);
       if (id === S.id) { drawMsgs(); if (!ta.value.trim()) { ta.value = text; ta.dispatchEvent(new Event("input")); setReply(rep); } }
       toast(`Nicht gesendet: ${e.message}`);
@@ -5212,6 +5216,84 @@ function hold(tmp, chatId, after, onUndo) {   // → Promise: true = jetzt sende
   });
 }
 function unhold(tmp) { const i = OUTBOX.indexOf(tmp); if (i >= 0) OUTBOX.splice(i, 1); }
+// Offline senden: Texte, die ohne Internet abgeschickt werden, warten in OUTBOX (m.oq) und in localStorage (übersteht Neuladen und
+// Schließen der App). Sobald wieder Netz da ist (online, App wieder offen, sonst alle 20 s), gehen sie der Reihe nach raus.
+// Kam eine Anfrage evtl. schon an (Antwort verloren), wird vor dem nächsten Versuch nachgesehen, ob die Nachricht im Chat steht – sonst käme sie doppelt.
+// Nur Text (mit Antwort und Erwähnungen); Dateien, Sprachnachrichten, Bearbeiten und Reaktionen brauchen weiter Netz.
+const OQ_KEY = "chats-outbox", OQ_GONE = new Set();
+let oqT = 0, oqBusy = false;
+const oqNet = (e) => !e?.login && (!e?.status || [502, 503, 504, 520, 521, 522, 523, 524, 530].includes(e.status));
+const oqWaiting = () => OUTBOX.some((m) => m.oq && !m.oq.failed);
+const oqRead = () => { try { const x = JSON.parse(localStorage.getItem(OQ_KEY) || "[]"); return Array.isArray(x) ? x : []; } catch { return []; } };
+function oqSave() {   // Einträge anderer Tabs bleiben stehen
+  const stored = oqRead(), had = new Set(stored.map((x) => x.id));
+  const ids = new Set(OUTBOX.map((m) => m.id)), other = stored.filter((x) => !ids.has(x.id) && !OQ_GONE.has(x.id));
+  // aus dem Speicher geholte nur zurückschreiben, solange sie dort noch stehen (sonst hat ein anderer Tab sie schon geschickt)
+  const mine = OUTBOX.filter((m) => m.oq && (m.oq.mine !== false || had.has(m.id))).map((m) => ({ id: m.id, chatId: m.chatId, text: m.text, reply_to: m.reply_to, at: m.at, to: m.oq.to, body: m.oq.body, tried: !!m.oq.tried, failed: m.oq.failed || "" }));
+  try { localStorage.setItem(OQ_KEY, JSON.stringify([...other, ...mine])); } catch { /* voll: nur im Speicher */ }
+}
+const oqDraw = (m) => { if (m.chatId === S.id && $("#msgs")) drawMsgs(); };
+function oqAdd(tmp, to, body, tried) {
+  tmp.oq = { to, body, tried }; tmp.abort = null; if (!OUTBOX.includes(tmp)) OUTBOX.push(tmp);
+  oqSave(); oqDraw(tmp);
+  if (!oqAdd.told) { oqAdd.told = true; toast("Kein Internet – wird gesendet, sobald du wieder online bist"); }
+  oqLater(navigator.onLine === false ? 20000 : 3000);
+}
+function oqLater(ms = 20000) { clearTimeout(oqT); oqT = OUTBOX.some((m) => m.oq) ? setTimeout(oqFlush, ms) : 0; }
+function oqDrop(m) { OQ_GONE.add(m.id); delete m.oq; unhold(m); S.msgs = S.msgs.filter((x) => x !== m); oqSave(); oqDraw(m); }
+async function oqLanded(m) {   // schon angekommen? (gleicher Text, eigene Nachricht, frühestens 10 s vor dem Abschicken)
+  const d = await api(`/chats/${encodeURIComponent(m.oq.to)}/messages`);
+  return (d.items || []).some((x) => x.mine && x.text === m.text && Date.parse(x.at) >= Date.parse(m.at) - 10000);
+}
+function oqFlush() {
+  clearTimeout(oqT); oqT = 0;
+  if (oqBusy || !oqWaiting()) return;
+  const run = async () => {
+    oqBusy = true;
+    try {
+      for (const m of OUTBOX.filter((x) => x.oq && !x.oq.failed).sort((a, b) => a.at.localeCompare(b.at))) {
+        if (!m.oq) continue;
+        if (m.oq.mine === false && !oqRead().some((x) => x.id === m.id)) { delete m.oq; m.sentAt = Date.now(); OQ_GONE.add(m.id); continue; }   // ein anderer Tab hat sie schon geschickt
+        try {
+          if (!(m.oq.tried && await oqLanded(m))) {
+            m.oq.tried = true; oqSave();
+            await api(`/chats/${encodeURIComponent(m.oq.to)}/send`, { method: "POST", body: m.oq.body });
+          }
+        } catch (e) {
+          if (oqNet(e)) return oqLater();
+          if (e.login) { toast("Anmeldung abgelaufen – deine Nachrichten warten weiter. Antippen zum Neuladen", () => location.reload()); return; }
+          m.oq.failed = e.message || "Fehler"; oqSave(); oqDraw(m); continue;
+        }
+        const to = m.oq.to; OQ_GONE.add(m.id); delete m.oq; m.sentAt = Date.now(); oqSave();
+        STATS.delete(m.chatId); STATS.delete(to); STATS_OVERVIEW = null;
+        if (m.chatId === S.id) { drawMsgs(); setTimeout(() => { if (m.chatId === S.id) loadMsgs({ quiet: true }); }, 600); }
+      }
+      if (OUTBOX.some((m) => m.sentAt && !m.oq)) loadChats({ quiet: true });
+    } finally { oqBusy = false; }
+  };
+  return navigator.locks ? navigator.locks.request(OQ_KEY, run) : run();   // zwei Tabs schicken nicht gleichzeitig
+}
+function oqMenu(id) {
+  const m = OUTBOX.find((x) => x.id === id && x.oq); if (!m) return;
+  sheetPick([["now", "send", "Jetzt senden", m.oq.failed ? `Ging nicht: ${m.oq.failed}` : "Wartet auf Internet"],
+    ["edit", "edit", "Zurück ins Eingabefeld", "Wird nicht gesendet, du bearbeitest den Text"], ["del", "delete", "Nicht senden", ""]], "", (a) => {
+    if (!m.oq) return;
+    if (a === "now") { m.oq.failed = ""; oqSave(); oqDraw(m); return oqFlush(); }
+    const ta = $("#txt"), here = m.chatId === S.id;
+    oqDrop(m);
+    if (a === "edit") { if (here && ta) { ta.value = ta.value.trim() ? `${m.text}\n${ta.value}` : m.text; ta.dispatchEvent(new Event("input")); ta.focus(); } else setDraft(m.chatId, m.text); }
+  });
+}
+const oqLine = (m) => !m.oq ? "" : m.oq.failed ? `<div class="efail"><span class="ms">error</span><span>Nicht gesendet: ${esc(m.oq.failed)} – antippen</span></div>`
+  : '<div class="efail oqw"><span class="ms">cloud_off</span><span>Wird gesendet, sobald du online bist</span></div>';
+for (const x of oqRead()) {   // nach Neuladen: wartende Nachrichten wieder in ihren Chat
+  if (!x?.id || !x.to || !x.body || OUTBOX.some((m) => m.id === x.id)) continue;
+  OUTBOX.push({ id: x.id, chatId: x.chatId, text: x.text || "", reply_to: x.reply_to || null, reactions: [], mine: true, pending: true, at: x.at || new Date().toISOString(), files: [], type: "TEXT", sender: "",
+    holdAt: 0, oq: { to: x.to, body: x.body, tried: !!x.tried, failed: x.failed || "", mine: false } });
+}
+window.addEventListener("online", () => oqFlush());
+document.addEventListener("visibilitychange", () => { if (!document.hidden) oqFlush(); });
+setTimeout(oqFlush, 1500);
 // Solange man zurückholen kann: Textblase ist erst nur ein Umriss und füllt sich von rechts nach links mit ihrer Farbe (HOLD ms); links daneben ein ✕
 // mit ablaufendem Ring. ✕ oder die Blase antippen holt sie zurück (Text wieder ins Eingabefeld).
 const holdT = (m) => Math.min(HOLD, Date.now() - (m.holdAt || 0));

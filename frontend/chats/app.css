@@ -1601,6 +1601,8 @@ button.callcard:active { background: color-mix(in srgb, currentColor 10%, transp
 /* Bearbeitung nicht gesendet (Netzwerk kann nicht bearbeiten): rot unter der Blase, wie Beeper */
 .efail { display: flex; align-items: flex-start; gap: 5px; max-width: min(320px, 80vw); margin: 3px 6px 0; font-size: 12px; line-height: 1.35; color: var(--error, #ffb4ab); text-align: right; }
 .bw:not(.me) .efail { text-align: left; }
+.efail.oqw { color: var(--on-surface-variant, #c4c7c5); }
+.b[data-a="oq"] { cursor: pointer; }
 .efail .ms { flex: none; font-size: 15px; margin-top: 1px; }
 .b .tm .efl { color: var(--error, #ffb4ab); opacity: 1; }
 .b.me .tm:has(.efl) { opacity: 1; }
