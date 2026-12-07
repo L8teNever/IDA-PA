@@ -5,6 +5,7 @@ import { $, esc, toast } from "../../ui/dom.js";
 import { subHead } from "./index.js";
 import * as flashPage from "./speaker-flash.js";
 import * as photosPage from "./speaker-photos.js";
+import * as routinesPage from "./speaker-routines.js";
 import * as sdPage from "./speaker-sd.js";
 
 const STATE = { idle: "bereit", muted: "stumm", connecting: "verbindet", listening: "hört zu", talking: "spricht" };
@@ -19,6 +20,7 @@ function roomHtml(r) {
     <div class="kv"><span>Zustand</span><b data-f="state"></b></div>
     <div class="kv"><span>Zuletzt</span><b data-f="last"></b></div>
     <div class="kv"><span>Spotify</span><b data-f="spotify"></b></div>
+    <div class="kv" data-f="phoneRow"><span>Handy</span><b data-f="phone"></b></div>
     <div class="kv" data-f="timersRow"><span>Timer</span><b data-f="timers"></b></div>
     <div class="kv" data-f="levelsRow"><span>Pegel</span><b class="mono" data-f="levels"></b></div>
     <div class="btn-row">
@@ -78,6 +80,10 @@ function updateRoom(card, r) {
   const sp = r.spotify || {};
   f("spotify").textContent = sp.error || (!sp.running ? "noch nicht verbunden"
     : sp.playing ? `${sp.track}${sp.artist ? ` – ${sp.artist}` : ""}` : `bereit als „${sp.name}“`);
+  const ph = r.phone || {};
+  f("phoneRow").hidden = !r.screen;
+  f("phone").textContent = ph.present == null ? "kein Handy gekoppelt (am Display: Einstellungen → Handy in der Nähe)"
+    : `${ph.name ? `${ph.name}: ` : ""}${ph.present ? "da" : "weg"}`;
   f("timersRow").hidden = !r.timers.length;
   f("timers").textContent = r.timers.map((t) => `${t.label} (${time(t.due)})`).join(", ");
   const st = r.stats || {};
@@ -168,6 +174,7 @@ export async function render(el, id) {
   if (id === "flash") return flashPage.render(el);
   if (id === "sd") return sdPage.render(el);
   if (id === "fotos") return photosPage.render(el);
+  if (id === "routinen") return routinesPage.render(el);
   flashPage.latestFirmware().then((v) => { latestFw = v; });
   el.innerHTML = subHead("Lautsprecher & Spotify", "/einstellungen") + `
     <div class="pcard" id="spMusic"><div class="sub-intro">Lade …</div></div>
@@ -179,6 +186,8 @@ export async function render(el, id) {
       <span class="smain"><b>SD-Karte für die Station</b><small>Raspberry Pi mit Display: Karte beschreiben (über deinen PC)</small></span><span class="ms schev">chevron_right</span></a>
     <a class="srow" href="/einstellungen/lautsprecher/fotos"><span class="sic"><span class="ms">photo_library</span></span>
       <span class="smain"><b>Fotorahmen</b><small>Bilder für das Display der Station hochladen</small></span><span class="ms schev">chevron_right</span></a>
+    <a class="srow" href="/einstellungen/lautsprecher/routinen"><span class="sic"><span class="ms">bolt</span></span>
+      <span class="smain"><b>Routinen</b><small>Wenn dein Handy kommt oder geht: Geräte, Musik, Display</small></span><span class="ms schev">chevron_right</span></a>
     <div id="spRooms"><div class="sub-intro">Lade …</div></div>
     <details class="pcard"><summary class="sub-intro" style="cursor:pointer;margin:0"><span class="ms" style="vertical-align:-5px">emergency_home</span> Was das Licht am Board bedeutet</summary>
       ${[["aus", "wartet auf „Computer“"], ["blau", "hört dich gerade sprechen"], ["grün pulsierend", "Stella spricht"], ["rot, dauerhaft", "stumm"], ["türkis, schnell blinkend", "Wecker oder Timer klingelt, „Computer“ macht ihn aus (ab 0.4.3)"],

@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api/v1/speaker", tags=["speaker"])
 log = logging.getLogger("ida.speaker")
 
 # Nur diese Pfade der Server-API (alles unter /api/ des Lautsprecher-Servers)
-ALLOWED = ("state", "settings", "rooms/", "photos", "photos/")
+ALLOWED = ("state", "settings", "rooms/", "photos", "photos/", "routines", "routines/", "home")
 
 
 @router.websocket("/board")
