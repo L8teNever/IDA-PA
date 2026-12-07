@@ -4,6 +4,7 @@ import { api } from "../../api.js";
 import { $, esc, toast } from "../../ui/dom.js";
 import { subHead } from "./index.js";
 import * as flashPage from "./speaker-flash.js";
+import * as photosPage from "./speaker-photos.js";
 import * as sdPage from "./speaker-sd.js";
 
 const STATE = { idle: "bereit", muted: "stumm", connecting: "verbindet", listening: "hört zu", talking: "spricht" };
@@ -166,6 +167,7 @@ function settingsHtml(s) {
 export async function render(el, id) {
   if (id === "flash") return flashPage.render(el);
   if (id === "sd") return sdPage.render(el);
+  if (id === "fotos") return photosPage.render(el);
   flashPage.latestFirmware().then((v) => { latestFw = v; });
   el.innerHTML = subHead("Lautsprecher & Spotify", "/einstellungen") + `
     <div class="pcard" id="spMusic"><div class="sub-intro">Lade …</div></div>
@@ -175,6 +177,8 @@ export async function render(el, id) {
       <span class="smain"><b>Board per USB</b><small>Firmware installieren, WLAN und Raum einrichten</small></span><span class="ms schev">chevron_right</span></a>
     <a class="srow" href="/einstellungen/lautsprecher/sd"><span class="sic"><span class="ms">sd_card</span></span>
       <span class="smain"><b>SD-Karte für die Station</b><small>Raspberry Pi mit Display: Karte beschreiben (über deinen PC)</small></span><span class="ms schev">chevron_right</span></a>
+    <a class="srow" href="/einstellungen/lautsprecher/fotos"><span class="sic"><span class="ms">photo_library</span></span>
+      <span class="smain"><b>Fotorahmen</b><small>Bilder für das Display der Station hochladen</small></span><span class="ms schev">chevron_right</span></a>
     <div id="spRooms"><div class="sub-intro">Lade …</div></div>
     <details class="pcard"><summary class="sub-intro" style="cursor:pointer;margin:0"><span class="ms" style="vertical-align:-5px">emergency_home</span> Was das Licht am Board bedeutet</summary>
       ${[["aus", "wartet auf „Computer“"], ["blau", "hört dich gerade sprechen"], ["grün pulsierend", "Stella spricht"], ["rot, dauerhaft", "stumm"], ["türkis, schnell blinkend", "Wecker oder Timer klingelt, „Computer“ macht ihn aus (ab 0.4.3)"],

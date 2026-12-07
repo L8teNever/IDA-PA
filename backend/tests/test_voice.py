@@ -974,6 +974,17 @@ def test_music_reaches_the_speaker_socket():
     asyncio.run(live.send_music(WebSink(Ws()), {"action": "load", "uri": "spotify:track:x", "value": None}))
     assert sent == [{"type": "music", "action": "load", "uri": "spotify:track:x"}]
     asyncio.run(live.send_music(object(), {"action": "pause"}))  # Telefon: kein Lautsprecher, nichts passiert
+    # Display der Station: Seite und Karte müssen vollständig ankommen
+    from app.services import voice_bridge as vb
+    for args, make in (({"seite": "weather"}, vb.speaker_display),
+                       ({"ueberschrift": "17 × 23", "gross": "391", "zeilen": ["a"]}, vb.speaker_card)):
+        cmd = make(args)[vb.SPEAKER_KEY]
+        sent.clear()
+        asyncio.run(live.send_music(WebSink(Ws()), cmd))
+        assert sent == [cmd]
+    assert "error" in vb.speaker_card({})
+    assert vb.speaker_card({"zeilen": "x\ny\n"})[vb.SPEAKER_KEY]["lines"] == ["x", "y"]
+    assert vb.CARD_TOOL in vb._speaker_tools({"display": True}) and vb.CARD_TOOL not in vb._speaker_tools({})
 
 
 def test_spotify_liked_and_own_playlists():
@@ -1094,4 +1105,6 @@ def test_speaker_display_tool():
     out = vb.speaker_display({"bis": "23:30"})
     assert out[vb.SPEAKER_KEY]["until"] > time.time() and "23:30" in out["result"]
     assert vb.speaker_display({"aus": True})[vb.SPEAKER_KEY] == {"type": "display", "until": 0}
+    assert vb.speaker_display({"seite": "weather"})[vb.SPEAKER_KEY] == {"type": "display", "page": "weather"}
+    assert vb.SPEAKER_KEY not in vb.speaker_display({"seite": "kueche"})
     assert vb.SPEAKER_KEY not in vb.speaker_display({"minuten": 13 * 60})  # mehr als 12 Stunden: nein

@@ -182,19 +182,37 @@ TIMER_TOOLS = [
      "parameters": {"type": "object", "properties": {"name": {"type": "string", "description": "leer = alle"}}}},
 ]
 TIMER_NAMES = {t["name"] for t in TIMER_TOOLS}
-# Nur an Lautsprechern mit IDA Station (Display): Display nachts auf Wunsch anlassen
+# Seiten der IDA Station (Namen wie in ida-speaker pi/src/pages.rs); Timer und Songtext gibt es nur, solange etwas läuft
+DISPLAY_PAGES = {"clock": "Uhr", "clockweather": "Uhr mit Wetter", "weather": "Wetter", "timer": "Timer", "media": "Spotify",
+                 "lyrics": "Songtext", "calendar": "Kalender", "home": "Smart Home"}
+# Nur an Lautsprechern mit IDA Station (Display): Seite zeigen, Display nachts auf Wunsch anlassen
 DISPLAY_TOOL = {
     "name": "bildschirm_anzeigen",
-    "description": "Display der IDA Station an diesem Lautsprecher anlassen (nachts 22–7 Uhr ist es sonst aus): bis eine Uhrzeit oder "
-                   "für ein paar Minuten. aus=true: wieder normal.",
+    "description": "Display der IDA Station an diesem Lautsprecher: eine Seite zeigen (seite) oder das Display anlassen (nachts 22–7 Uhr "
+                   "ist es sonst aus) bis eine Uhrzeit oder für ein paar Minuten. aus=true: wieder normal.",
     "parameters": {"type": "object", "properties": {
+        "seite": {"type": "string", "enum": list(DISPLAY_PAGES), "description": "diese Seite zeigen (geht nach etwa 90 Sekunden von selbst zurück)"},
         "bis": {"type": "string", "description": "HH:MM, so lange bleibt es an"},
         "minuten": {"type": "number", "description": "statt bis: so viele Minuten (ohne beides 30)"},
         "aus": {"type": "boolean", "description": "true = wieder normal (nachts aus)"}}}}
+# Antwort-Karte auf der Station: Frage und Antwort stehen dort von selbst, die Karte ist für das, was man lieber sieht als hört
+CARD_TOOL = {
+    "name": "karte_zeigen",
+    "description": "Zeigt auf dem Display der IDA Station eine große Karte: ein Ergebnis riesig (gross) oder eine kurze Liste (zeilen).",
+    "parameters": {"type": "object", "properties": {
+        "ueberschrift": {"type": "string", "description": "kurz, z. B. „17 × 23“ oder „Pfannkuchen“"},
+        "gross": {"type": "string", "description": "der eine Wert, ganz kurz: „391“, „9:30“, „-3 °C“, „6:00 – 18:30“"},
+        "zeilen": {"type": "array", "items": {"type": "string"}, "description": "höchstens 6 kurze Zeilen (Zutaten, Termine, Aufgaben)"}}}}
 SPEAKER_DISPLAY_RULES = """
 DISPLAY DER STATION: Nachts (22–7 Uhr) ist das Display aus. „Lass den Bildschirm an“, „Zeig das bis 23 Uhr an“, „Mach das Display
 für 10 Minuten an“ -> bildschirm_anzeigen (bis oder minuten). „Bildschirm wieder normal/aus“ -> bildschirm_anzeigen aus=true.
 Danach nur kurz bestätigen („Bleibt bis 23 Uhr an.“).
+„Zeig mir Spotify / das Wetter / den Kalender / Smart Home / die Uhr / den Songtext / den Timer“ -> bildschirm_anzeigen seite=…
+(media, weather, calendar, home, clock, lyrics, timer), danach nichts weiter sagen. Bei „Wie lange läuft der Timer noch?“ reicht
+timer_liste: die Timer-Seite erscheint dann von selbst.
+KARTE: Frage und Antwort stehen von selbst auf dem Display. Ist die Antwort eine Zahl, Uhrzeit, ein Rechenergebnis oder eine Liste
+(Zutaten, Termine, Hausaufgaben, Öffnungszeiten), ruf zusätzlich karte_zeigen auf und sprich die Antwort wie gewohnt. Sonst nicht,
+nie beim Schalten, bei Musik oder Timern.
 """
 
 
@@ -202,6 +220,11 @@ def speaker_display(args: dict) -> dict:
     """Display der Station: an bis (Unix-Zeit) oder wieder normal (until 0)."""
     if args.get("aus") is True:
         return {"result": "Display wieder normal", SPEAKER_KEY: {"type": "display", "until": 0}}
+    page = str(args.get("seite") or "").strip().lower()
+    if page:
+        if page not in DISPLAY_PAGES:
+            return _out(f"Diese Seite gibt es nicht. Möglich: {', '.join(DISPLAY_PAGES)}.", True)
+        return {"result": f"Zeige {DISPLAY_PAGES[page]}", SPEAKER_KEY: {"type": "display", "page": page}}
     now = datetime.now(tz())
     bis = str(args.get("bis") or "").strip()
     got = _timer_due({"uhrzeit": bis} if bis else {"minuten": args.get("minuten") or 30}, now)
@@ -212,9 +235,22 @@ def speaker_display(args: dict) -> dict:
             SPEAKER_KEY: {"type": "display", "until": until}}
 
 
+def speaker_card(args: dict) -> dict:
+    """Karte fürs Display der Station, gekürzt auf das, was darauf passt."""
+    def short(v, n: int) -> str:
+        return " ".join(str(v if v is not None else "").split())[:n]
+    raw = args.get("zeilen")
+    raw = raw.split("\n") if isinstance(raw, str) else raw if isinstance(raw, list) else []
+    card = {"type": "card", "title": short(args.get("ueberschrift"), 60), "big": short(args.get("gross"), 30),
+            "lines": [t for t in (short(x, 60) for x in raw) if t][:6]}
+    if not (card["title"] or card["big"] or card["lines"]):
+        return _out("Gib ueberschrift, gross oder zeilen an.", True)
+    return {"result": "Steht auf dem Display", SPEAKER_KEY: card}
+
+
 def _speaker_tools(speaker: dict) -> list[dict]:
-    """Was nur am Lautsprecher dazukommt: Timer, Lautstärke und (mit Display) bildschirm_anzeigen."""
-    return TIMER_TOOLS + ([DISPLAY_TOOL] if speaker.get("display") else [])
+    """Was nur am Lautsprecher dazukommt: Timer, Lautstärke und (mit Display) bildschirm_anzeigen und karte_zeigen."""
+    return TIMER_TOOLS + ([DISPLAY_TOOL, CARD_TOOL] if speaker.get("display") else [])
 # Schnelle Kette: Farbe und Helligkeit direkt. Dahinter steckt homeassistant_dienst_aufrufen, aber fest auf light.turn_on
 LIGHT_TOOL = {
     "name": "licht_einstellen", "description": "Stellt Farbe, Weißton oder Helligkeit einer Lampe ein und schaltet sie dabei ein.",
@@ -907,6 +943,8 @@ async def call_tool(call_id: str, name: str, args: dict) -> dict:
         return speaker_timer(sess, name, args)
     if sess.speaker and sess.speaker.get("display") and name == DISPLAY_TOOL["name"]:
         return speaker_display(args)
+    if sess.speaker and sess.speaker.get("display") and name == CARD_TOOL["name"]:
+        return speaker_card(args)
     if sess.speaker and name in ("musik_spielen", "musik_steuern") and name in sess.tools and _this_speaker(sess, args):
         return await _speaker_music(sess, name, args)
     t = sess.tools.get(name)
@@ -1064,8 +1102,12 @@ def speaker_timer(sess: Session, name: str, args: dict) -> dict:
         live = [t for t in timers if t.get("due", 0) > now.timestamp()]
         if not live:
             return {"result": "Keine Timer oder Wecker gestellt."}
-        return {"timer": [{"name": t["label"], "klingelt_um": datetime.fromtimestamp(t["due"], tz()).strftime("%H:%M"),
-                           "noch": _left(t["due"], now.timestamp())} for t in sorted(live, key=lambda t: t["due"])]}
+        out = {"timer": [{"name": t["label"], "klingelt_um": datetime.fromtimestamp(t["due"], tz()).strftime("%H:%M"),
+                          "noch": _left(t["due"], now.timestamp())} for t in sorted(live, key=lambda t: t["due"])]}
+        # IDA Station: beim Nachfragen gleich die Timer-Seite zeigen (Wecker haben keine)
+        if sess.speaker.get("display") and any(not t.get("alarm") for t in live):
+            out[SPEAKER_KEY] = {"type": "display", "page": "timer"}
+        return out
     label = str(args.get("name") or "").strip()
     if label:
         want = spotify.norm(label)

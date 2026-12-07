@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api/v1/speaker", tags=["speaker"])
 log = logging.getLogger("ida.speaker")
 
 # Nur diese Pfade der Server-API (alles unter /api/ des Lautsprecher-Servers)
-ALLOWED = ("state", "settings", "rooms/")
+ALLOWED = ("state", "settings", "rooms/", "photos", "photos/")
 
 
 @router.websocket("/board")
@@ -109,7 +109,7 @@ async def proxy(path: str, request: Request):
     base = get_settings().speaker_url.rstrip("/")
     if not base:
         return JSONResponse({"detail": "Lautsprecher-Server ist nicht eingerichtet (SPEAKER_URL in der .env)."}, status_code=503)
-    if ".." in path or not (path in ALLOWED or path.startswith(ALLOWED[2])):
+    if ".." in path or not (path in ALLOWED or path.startswith(tuple(a for a in ALLOWED if a.endswith("/")))):
         return JSONResponse({"detail": "Unbekannt"}, status_code=404)
     body = await request.body()
     try:
