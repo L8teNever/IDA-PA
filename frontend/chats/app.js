@@ -13,7 +13,7 @@ let IG_TRAY = { enabled: false, items: [], loaded: false };   // Instagram-Liste
 let MUTES = new Map();   // stummgeschaltete Chats: ID → bis (ms, 0 = bis du es aufhebst)
 // Privat-Modus (Einstellungen pro Gerät, siehe pvApply weiter unten) – früh, weil Liste und Verlauf schon beim Start pvReapply() rufen
 const PV_KEY = "chats-privacy";
-const PV = (() => { const d = { on: false, secs: 5, media: true, names: false, start: false, btn: false, chats: {} };   // chats: Chat → 1 immer / 0 nie unscharf
+const PV = (() => { const d = { on: false, secs: 5, media: true, names: false, start: false, btn: false, chats: {}, nopres: {} };   // nopres: Chat → 1 = Online-Status nicht zeigen   // chats: Chat → 1 immer / 0 nie unscharf
   try { return { ...d, ...JSON.parse(localStorage.getItem(PV_KEY) || "{}") }; } catch { return d; } })();
 if (PV.start) PV.on = true;   // „Beim Öffnen der App an“
 const PEEK = new Map();   // Schlüssel → Timer (0 = solange die Maus drauf ist)
@@ -1379,7 +1379,9 @@ function infoHtml(c, d) {
   const pg = infoPage(), P = pages.find((x) => x[0] === pg);
   const setCard = `<div class="icard"><small>Einstellungen</small>${pages.map(([k, ic, t, sm]) => `<button class="irow" data-i="ipage" data-p="${k}"><span class="ms">${ic}</span><span class="it"><b>${t}</b>${sm ? `<small>${esc(sm)}</small>` : ""}</span><span class="ms ichev" aria-hidden="true">chevron_right</span></button>`).join("")}</div>`;
   if (pg === "online" && waOnlId(c)) return `<div class="ihead"><button class="icon-btn" data-i="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>Online-Zeiten</b></div>
-  <div class="ibody"><div class="isub">${waOnlCard(c)}</div></div>`;
+  <div class="ibody"><div class="isub"><div class="icard">
+      <button class="irow" data-i="nopres"><span class="ms">${presHidden(c) ? "visibility_off" : "visibility"}</span><span class="it"><b>Online-Status im Chat zeigen</b><small>${presHidden(c) ? "Aus – kein grüner Punkt, kein „online“ oder „zuletzt …“. Die Zeiten hier werden weiter mitgeschrieben" : "An – grüner Punkt und „zuletzt online“ in Liste und Chat"}</small></span><span class="sw${presHidden(c) ? "" : " on"}" aria-hidden="true"></span></button>
+    </div>${waOnlCard(c)}</div></div>`;
   if (pg === "einstellungen") return `<div class="ihead"><button class="icon-btn" data-i="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>Einstellungen</b></div>
   <div class="ibody"><div class="isub">${setCard}</div></div>`;
   if (P) return `<div class="ihead"><button class="icon-btn" data-i="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>${esc(P[2])}</b></div>
@@ -1491,6 +1493,7 @@ document.addEventListener("click", (e) => {
   if (a === "ipage") return infoOpen(e.target.closest("[data-p]").dataset.p);
   if (a === "rename") return renameSheet(c);
   if (a === "stats-sync") return loadStats(c, true);
+  if (a === "nopres") return presHide(c, !presHidden(c));
   if (a === "onl") { const st = waOnlSt(c); st.r = e.target.closest("[data-r]").dataset.r; if (st.r === "custom" && !st.a) { st.a = waOnlDay(-6); st.b = waOnlDay(0); } return waOnlLoad(c); }
   if (a === "dm") { const t = e.target.closest("[data-i=dm]"); return openDm(t.dataset.from, t.dataset.user, t.dataset.name); }
   if (a === "pin") { togglePin(c); setTimeout(() => { const el = $("#info"); if (el) morphHtml(el, infoHtml(cur(), ABOUT.get(c.id)?.d)); }, 50); return; }
@@ -3810,8 +3813,15 @@ function waSyncList(items) {
 // Im Chat: ein Punkt am Profilbild – grün = online, grau = offline – und nur offline klein unter dem Namen
 // „zuletzt heute 13:50“ (früher stand das neben dem Namen und hat ihn abgeschnitten).
 // Nur, wenn der WhatsApp-Dienst die Person verfolgt („online“ ist dann immer mitgeliefert).
+// Online-Status für einzelne Kontakte ausblenden (Online-Zeiten → Schalter): nirgends Punkt, „online“ oder „zuletzt …“ – mitgeschrieben wird weiter
+const presHidden = (c) => !!c && [c.id, waOnlId(c), ...(c.merged || []).map((m) => m.id)].some((id) => id && PV.nopres?.[id]);
+function presHide(c, on) {
+  const id = waOnlId(c) || c.id, nopres = { ...(PV.nopres || {}) };
+  if (on) nopres[id] = 1; else for (const k of [id, c.id, ...(c.merged || []).map((m) => m.id)]) delete nopres[k];
+  pvSet({ nopres }); waPresDraw(); drawList(); redrawInfo();
+}
 function waPres(c) {
-  if (!c) return null;
+  if (!c || presHidden(c)) return null;
   for (const id of [c.id, ...(c.merged || []).map((m) => m.id)]) {
     const p = WA_PRES.get(id);
     if (p) return p;

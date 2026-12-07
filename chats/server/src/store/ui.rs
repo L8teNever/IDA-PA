@@ -38,7 +38,7 @@ fn is_pos(v: &Value) -> bool {
 pub fn ui_default() -> Value {
     json!({
         "rev": 0,
-        "pv": {"on": false, "media": true, "names": false, "secs": 5, "start": false, "btn": false, "chats": {}},
+        "pv": {"on": false, "media": true, "names": false, "secs": 5, "start": false, "btn": false, "chats": {}, "nopres": {}},
         "bg": {"all": "", "chats": {}, "dim": 40, "dims": {}, "blur": -1, "blurs": {}, "pos": "center", "poss": {},
                "follow": {}, "info": false, "infos": {}, "info_dim": null, "info_dims": {}},
     })
@@ -77,6 +77,10 @@ pub fn ui_norm(raw: &Value) -> Value {
         }
         if let Some(c) = rpv.get("chats").filter(|c| c.is_object()) {
             pv["chats"] = map_of(c, |v| (!v.is_null()).then(|| json!(i64::from(truthy(v)))));
+        }
+        // Online-Status dieser Chats nicht anzeigen (mitgeschrieben wird weiter; app.js presHidden)
+        if let Some(c) = rpv.get("nopres").filter(|c| c.is_object()) {
+            pv["nopres"] = map_of(c, |v| truthy(v).then(|| json!(1)));
         }
     }
     if let Some(rbg) = raw.get("bg").and_then(Value::as_object) {
@@ -153,8 +157,8 @@ pub(super) fn migrate_ui_chat(d: &Connection, pairs: &[(String, Option<String>)]
     let mut ui = ui_norm(&raw);
     let mut changed = false;
     // alle Zuordnungen, die Chats als Schlüssel haben
-    let paths: [(&str, &str); 8] =
-        [("pv", "chats"), ("bg", "chats"), ("bg", "dims"), ("bg", "blurs"), ("bg", "poss"), ("bg", "follow"), ("bg", "infos"), ("bg", "info_dims")];
+    let paths: [(&str, &str); 9] =
+        [("pv", "chats"), ("pv", "nopres"), ("bg", "chats"), ("bg", "dims"), ("bg", "blurs"), ("bg", "poss"), ("bg", "follow"), ("bg", "infos"), ("bg", "info_dims")];
     for (old, new) in pairs {
         for (a, b) in paths {
             let Some(mp) = ui[a][b].as_object_mut() else { continue };
