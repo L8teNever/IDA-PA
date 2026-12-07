@@ -44,6 +44,17 @@ def test_parse_tray_and_reels():
     assert s2["kind"] == "video" and s2["vid_url"].endswith("/2.mp4") and s2["close"] and s2["duration"] == 5.2
 
 
+def test_parse_tray_ignores_highlight_rewind():
+    user = {"username": "mia", "pk": 22}
+    real = {"user": user, "reel_type": "user_reel", "latest_reel_media": 100}
+    old = {"user": user, "reel_type": "highlight_rewind_reel"}
+    for order in ([real, old], [old, real]):
+        assert [(t["pk"], t["latest"]) for t in parse.tray({"tray": order})] == [("22", 100)]
+    assert parse.tray({"tray": [old]}) == []
+    # auch ein unbekannter zweiter Eintrag ohne Zeit verdrängt die echte Story nicht
+    assert parse.tray({"tray": [real, {"user": user}]})[0]["latest"] == 100
+
+
 def test_tags_visible_hidden_and_added_later(monkeypatch):
     it = {**_item(1, 50), "reel_mentions": [{"user": {"username": "Anna", "full_name": "Anna A"}, "width": 0.001}, {"user": None}, "kaputt"],
           "story_bloks_stickers": [{"bloks_sticker": {"sticker_data": {"ig_mention": {"username": "anna"}}}},

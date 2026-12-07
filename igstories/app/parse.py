@@ -10,10 +10,11 @@ def _best(cands: list[dict]) -> dict:
 
 def tray(data: Any) -> list[dict]:
     """Story-Leiste: wer gerade Storys hat (Benutzername, pk, neueste Story, Enge-Freunde-Story dabei)."""
-    out = []
+    out: dict[str, dict] = {}  # pro Person nur ein Eintrag
     reels = (data.get("tray") or []) if isinstance(data, dict) else []
     for reel in reels:
-        if not isinstance(reel, dict):
+        # „highlight_rewind_reel“ sind alte Highlights, keine laufende Story – sie überschrieben sonst die echte (latest = 0)
+        if not isinstance(reel, dict) or str(reel.get("reel_type") or "").startswith("highlight"):
             continue
         u = reel.get("user") or {}
         name = str(u.get("username") or "").lower()
@@ -21,12 +22,14 @@ def tray(data: Any) -> list[dict]:
         if not name or not pk.isdigit():
             continue
         latest = int(reel.get("latest_reel_media") or 0)
-        out.append({"username": name, "pk": pk, "full_name": u.get("full_name") or "", "latest": latest,
+        if pk in out and out[pk]["latest"] >= latest:
+            continue
+        out[pk] = {"username": name, "pk": pk, "full_name": u.get("full_name") or "", "latest": latest,
                     "pic": str(u.get("profile_pic_url") or ""),
                     # in der Instagram-App (oder sonstwo) schon bis zur neuesten Story angesehen – IDA selbst meldet nie „gesehen“
                     "seen": bool(latest) and int(reel.get("seen") or 0) >= latest,
-                    "close": bool(reel.get("has_besties_media") or reel.get("contains_viewable_close_friends_media"))})
-    return out
+                    "close": bool(reel.get("has_besties_media") or reel.get("contains_viewable_close_friends_media"))}
+    return list(out.values())
 
 
 def tags(itm: dict) -> list[dict]:
