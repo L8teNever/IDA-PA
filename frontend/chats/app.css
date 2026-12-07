@@ -2149,6 +2149,20 @@ body.light .vid.round { box-shadow: 0 0 0 3px rgba(0,0,0,.08); }
   box-shadow: 0 4px 18px rgba(0,0,0,.28); color: var(--on-surface); animation: miniin .2s var(--ease-out, ease-out); transition: opacity .18s, translate .18s; }
 .mini.out { opacity: 0; translate: 0 -8px; pointer-events: none; }
 .mini[hidden] { display: none; }
+.mini { flex-wrap: wrap; }
+.mini .msubbtn { width: 36px; height: 36px; color: var(--muted); }
+.mini .msubbtn.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+/* Untertitel: drei Zeilen, die aktuelle bleibt in der Mitte */
+.mini .msub { flex: 0 0 100%; box-sizing: border-box; padding: 4px 12px 8px; font-size: 15px; line-height: 21px; height: calc(3 * 21px + 12px); overflow: hidden;
+  -webkit-mask-image: linear-gradient(transparent, #000 6px, #000 calc(100% - 6px), transparent); mask-image: linear-gradient(transparent, #000 6px, #000 calc(100% - 6px), transparent); }
+.mini .msub[hidden] { display: none; }
+.mini .msubin { position: relative; transition: transform .3s var(--ease-out, ease-out); color: color-mix(in srgb, var(--on-surface) 55%, transparent); }
+.mini .msubin span { transition: color .15s; }
+.mini .msubin span.now { color: var(--on-surface); font-weight: 600; }
+.mini .msubwait { color: var(--muted); font-style: italic; }
+/* Chatliste: Platz für den Mini-Player oben (auch mit offener Suche) */
+body.minitop .list { padding-top: calc(env(safe-area-inset-top) + var(--minih, 52px) + 16px); }
+body.minitop.lsrch .list { padding-top: calc(var(--minih, 52px) + 12px); }
 @keyframes miniin { from { opacity: 0; translate: 0 -8px; } }
 .mini .icon-btn { width: 40px; height: 40px; flex: none; }
 .mini [data-m=play] { background: var(--accent); color: var(--on-accent); border-radius: 50%; }
@@ -2164,11 +2178,15 @@ body.light .vid.round { box-shadow: 0 0 0 3px rgba(0,0,0,.08); }
   .shell { --sidew: clamp(320px, 28vw, 400px); grid-template-columns: var(--sidew) 1fr; position: relative; overflow: hidden; }
   .side { z-index: 2; margin: 10px 0 10px 10px; border-right: 0; border-radius: 28px; isolation: isolate;
     background: color-mix(in srgb, var(--surface-high) 82%, transparent); -webkit-backdrop-filter: blur(16px) saturate(1.2); backdrop-filter: blur(16px) saturate(1.2);
-    box-shadow: 0 4px 18px rgba(0,0,0,.35), inset 0 0 0 1px color-mix(in srgb, var(--on-surface) 7%, transparent); }
+    box-shadow: 0 2px 8px rgba(0,0,0,.15), inset 0 0 0 1px color-mix(in srgb, var(--on-surface) 7%, transparent); }   /* schwacher Schatten: ein kräftiger füllt den schmalen Rand dunkel */
   .conv { z-index: 1; }
   /* Hintergrund: unter der Liste durch bis an den linken Rand (die Liste steht darüber) */
   .conv.hasbg { overflow: visible; }
   .conv.hasbg::before { left: calc(-1 * var(--sidew)); }
   .conv.hasbg.bgsoft::before { left: calc(-1 * var(--sidew) - var(--bgblur, 40px) * 1.5); }
+  /* Profilansicht (liegt in #conv): ihr Hintergrund ebenso bis ganz links */
+  .info.hasbg { overflow: visible; }
+  .info.hasbg::before { left: calc(-1 * var(--sidew)); }
+  .info.hasbg.bgsoft::before { left: calc(-1 * var(--sidew) - var(--infoblur, 40px) * 1.5); }
   body.light .side { background: color-mix(in srgb, #ffffff 86%, transparent); box-shadow: 0 3px 14px rgba(0,0,0,.14), inset 0 0 0 1px rgba(0,0,0,.06); }
 }

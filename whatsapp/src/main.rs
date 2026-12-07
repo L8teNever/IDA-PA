@@ -588,7 +588,10 @@ async fn on_event(app: Shared, event: Arc<Event>, client: Arc<Client>) {
                 g.me = client.pn().map(|j| j.user.to_string()).unwrap_or_default();
                 g.subscribed.clear(); // nach jedem Verbinden neu abonnieren
                 g.error.clear();
-                g.presence.clear(); // Online-Status von vor der Trennung gilt nicht mehr – WhatsApp schickt ihn nach dem Abo neu
+                // „online“ von vor der Trennung gilt nicht mehr (WhatsApp schickt es nach dem Abo neu); „zuletzt online“ bleibt aber wahr
+                for p in g.presence.values_mut() {
+                    p.online = false;
+                }
             }
             app.presence_log(json!({"t": now(), "up": true}));
             // dauerhaft „online“: nur dann schickt WhatsApp den Online-Status der anderen
@@ -626,10 +629,13 @@ async fn on_event(app: Shared, event: Arc<Event>, client: Arc<Client>) {
                 app.presence_log(json!({"t": info.at, "ids": ids, "on": online}));
             }
             for u in ids {
-                let keep_seen = g.presence.get(&u).and_then(|o| o.last_seen);
+                let prev = g.presence.get(&u);
+                let (keep_seen, was_online) = (prev.and_then(|o| o.last_seen), prev.is_some_and(|o| o.online));
                 let mut i = info.clone();
                 if i.last_seen.is_none() && !online {
-                    i.last_seen = keep_seen.or(Some(now()));
+                    // ohne Zeit von WhatsApp (zuletzt-online verborgen, oder Antwort aufs Abo nach dem Verbinden): „jetzt“ nur, wenn wir sie
+                    // gerade online gesehen haben und sie jetzt geht – sonst hieß es nach jedem Neuverbinden fälschlich „zuletzt <Verbindungszeit>“
+                    i.last_seen = if was_online { Some(now()) } else { keep_seen };
                 }
                 g.presence.insert(u, i);
             }
@@ -679,12 +685,6 @@ async fn on_event(app: Shared, event: Arc<Event>, client: Arc<Client>) {
         Event::Messages(_) => {
             for m in event.messages() {
                 let src = &m.info.source;
-                if src.chat.to_string() != "status@broadcast" {
-                    // Diagnose: Nachrichten ohne Text/Bild zeigen, wie WhatsApp Einmal-Medien an verknüpfte Geräte liefert
-                    let dbg = format!("{:?}", m.message);
-                    let cut: String = dbg.chars().take(500).collect();
-                    info!("Nachricht (Einmal={}, Länge {}): {cut}", m.message.is_view_once(), dbg.len());
-                }
                 if src.chat.to_string() != "status@broadcast" && m.message.is_view_once() {
                     tokio::spawn(on_view_once(app.clone(), client.clone(), m.message.clone(), m.info.clone()));
                 }

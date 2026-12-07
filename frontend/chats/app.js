@@ -1228,7 +1228,7 @@ const infoPage = () => { const m = /^chat\/[^/]+\/info\/([a-z]+)/.exec(location.
 function infoOpen(p) { const { mdepth, ...st } = history.state || {}; pushView({ ...st, ip: (+st.ip || 0) + 1 }, "", `${urlFor(S.id)}/info/${p}`); redrawInfo(); }
 function infoBack() {
   if (history.state?.ip) return history.back();
-  history.replaceState(history.state, "", `${urlFor(S.id)}/info${infoPage() === "einstellungen" ? "" : "/einstellungen"}`); redrawInfo();
+  history.replaceState(history.state, "", `${urlFor(S.id)}/info${["einstellungen", "online"].includes(infoPage()) ? "" : "/einstellungen"}`); redrawInfo();   // Online-Zeiten hängen direkt an der Info
 }
 // Drei Punkte oben rechts in der Kontaktinfo: Anpinnen und Einstellungen. Das Menü hat wie alle Menüs die Adresse …/info/menue,
 // „Einstellungen“ ersetzt diesen Eintrag durch …/info/einstellungen – Zurück führt von dort zur Info, nicht ins Menü.
@@ -1238,10 +1238,12 @@ function infoMore(c, btn) {
   d.className = "ctx"; d.id = "ctx";
   d.innerHTML = `<div class="ctx-back clear"></div><div class="idrop" role="menu" style="top:${Math.round(r.bottom + 4)}px;right:${Math.max(8, Math.round(innerWidth - r.right))}px">
     <button data-v="pin" role="menuitem"><span class="ms">push_pin</span>${pinned ? "Lösen" : "Anpinnen"}</button>
+    ${waOnlId(c) ? '<button data-v="onl" role="menuitem"><span class="ms">schedule</span>Online-Zeiten</button>' : ""}
     <button data-v="sett" role="menuitem"><span class="ms">settings</span>Einstellungen</button></div>`;
   d.addEventListener("click", (e) => {
     const v = e.target.closest("[data-v]")?.dataset.v;
-    if (v === "sett") { infoOpen("einstellungen"); return closeMenu(); }   // erst die neue Adresse (ersetzt …/menue), dann zu: sonst nimmt das Schließen sie zurück
+    if (v === "sett") { infoOpen("einstellungen"); return closeMenu(); }
+    if (v === "onl") { infoOpen("online"); waOnlLoad(c); return closeMenu(); }   // eigene Seite (stand früher direkt in der Kontaktinfo)   // erst die neue Adresse (ersetzt …/menue), dann zu: sonst nimmt das Schließen sie zurück
     closeMenu();
     if (v === "pin") { togglePin(c); setTimeout(redrawInfo, 50); }
   });
@@ -1260,8 +1262,8 @@ async function openInfo() {
   if (location.pathname === path || sub) history.replaceState(history.state, "", urlFor(c.id));   // per Link geöffnet: davor liegt der Chat
   pushView({ ...(history.state || {}), info: true }, "", path);
   // Link auf eine Unterseite: davor liegen Info und Einstellungen, Zurück führt Ebene für Ebene zurück
-  if (sub) pushView({ ...(history.state || {}), ip: 1 }, "", `${path}/einstellungen`);
-  if (sub && sub !== "einstellungen") pushView({ ...(history.state || {}), ip: 2 }, "", `${path}/${sub}`);
+  if (sub && sub !== "online") pushView({ ...(history.state || {}), ip: 1 }, "", `${path}/einstellungen`);
+  if (sub && sub !== "einstellungen") pushView({ ...(history.state || {}), ip: sub === "online" ? 1 : 2 }, "", `${path}/${sub}`);
   const draw = (d) => { if (el.isConnected) { morphHtml(el, infoHtml(c, d)); pageTop(el, infoPage()); bgInfoApply(); } };   // nur ändern, was anders ist: kein Flackern, Bilder laden nicht neu, Stelle bleibt
   const hit = ABOUT.get(c.id);
   draw(hit?.d || null);
@@ -1376,6 +1378,8 @@ function infoHtml(c, d) {
   ].filter((x) => x[4].replace(/<[^>]*>|\s/g, ""));   // leere Seiten (z. B. keine Storys) gar nicht anbieten
   const pg = infoPage(), P = pages.find((x) => x[0] === pg);
   const setCard = `<div class="icard"><small>Einstellungen</small>${pages.map(([k, ic, t, sm]) => `<button class="irow" data-i="ipage" data-p="${k}"><span class="ms">${ic}</span><span class="it"><b>${t}</b>${sm ? `<small>${esc(sm)}</small>` : ""}</span><span class="ms ichev" aria-hidden="true">chevron_right</span></button>`).join("")}</div>`;
+  if (pg === "online" && waOnlId(c)) return `<div class="ihead"><button class="icon-btn" data-i="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>Online-Zeiten</b></div>
+  <div class="ibody"><div class="isub">${waOnlCard(c)}</div></div>`;
   if (pg === "einstellungen") return `<div class="ihead"><button class="icon-btn" data-i="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>Einstellungen</b></div>
   <div class="ibody"><div class="isub">${setCard}</div></div>`;
   if (P) return `<div class="ihead"><button class="icon-btn" data-i="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>${esc(P[2])}</b></div>
@@ -1396,7 +1400,6 @@ function infoHtml(c, d) {
         ${untis && untisCh?.web_url ? `<a href="${esc(untisCh.web_url)}" target="_blank" rel="noopener"><span class="ms">open_in_new</span>WebUntis</a>` : ""}
       </div></div></div>
     ${waStCard(c)}
-    ${waOnlCard(c)}
     ${!isGroup ? bdayCard(c) : ""}
     ${d?.error ? `<div class="iitem" style="--o:2"><div class="icard ierr"><span class="ms">cloud_off</span>${esc(d.error)}</div></div>` : ""}
     ${desc ? `<div class="iitem" style="--o:3"><div class="icard"><small>${isGroup ? "Beschreibung" : "Info"}</small><div class="idesc">${autolink(esc(desc))}</div></div></div>` : ""}
@@ -3133,7 +3136,7 @@ $("#conv").addEventListener("click", (e) => {
 const audio = new Audio();
 audio.preload = "none";
 let cur$ = null, speed = 1;   // cur$ = Adresse der laufenden Nachricht
-let MINI = { src: null, chat: "", mid: "", who: "", title: "", dur: 0 };   // laufende Sprachnachricht für den Mini-Player (miniDraw)
+let MINI = { src: null, chat: "", mid: "", who: "", title: "", dur: 0, mime: "", text: "", words: null, sub: false, busy: false };   // sub: Untertitel an (bleibt für die nächste Nachricht)   // laufende Sprachnachricht für den Mini-Player (miniDraw)
 const voiceEl = (src) => [...document.querySelectorAll(".voice")].find((v) => v.dataset.src === src);
 // Mitlesen beim Abhören: Der Text steht als einzelne Wörter da, das gerade gesprochene leuchtet (hiWords). Zeitpunkte kommen von Cloudflare (f.words /
 // S.vwords: [[Start s, Ende s, "Wort"], …]); ohne sie (Beeper, ältere Umwandlungen) wird geschätzt: die Länge der Nachricht nach Buchstaben auf die
@@ -3220,7 +3223,7 @@ function hiWords() {   // das gerade gesprochene Wort der laufenden (oder pausie
   hit?.classList.add("now");
   HI.el = hit;
 }
-function hiLoop() { hiWords(); HI.raf = audio.paused ? 0 : requestAnimationFrame(hiLoop); }   // timeupdate kommt nur ~4× pro Sekunde – zu grob fürs Mitlesen
+function hiLoop() { hiWords(); if (MINI.sub) miniSubDraw(); HI.raf = audio.paused ? 0 : requestAnimationFrame(hiLoop); }   // timeupdate kommt nur ~4× pro Sekunde – zu grob fürs Mitlesen
 function seekWord(w) {   // Wort im Text antippen: Sprachnachricht springt dorthin und spielt
   const box = w.closest(".vtext"), v = box && voiceEl(box.dataset.src); if (!v) return;
   const d = v.dataset.src === cur$ && isFinite(audio.duration) && audio.duration > 0 ? audio.duration : +v.dataset.dur || 0;
@@ -3270,16 +3273,19 @@ function miniOnScreen() {   // Player der laufenden Nachricht sichtbar im Verlau
 function miniDraw() {
   const on = !!cur$ && MINI.src === cur$ && !audio.ended && (!audio.paused || audio.currentTime > 0 || !!SCRUB.hold) && !miniOnScreen();
   let el = $("#mini");
+  document.body.classList.toggle("minitop", on && !S.id);   // Chatliste: Platz oben frei halten
   if (!on) { if (el && !el.classList.contains("out")) { el.classList.add("out"); setTimeout(() => { if (el.classList.contains("out")) el.hidden = true; }, 180); } return; }
   if (!el) {
     el = document.createElement("div"); el.id = "mini"; el.className = "mini";
     el.innerHTML = `<button class="icon-btn" data-m="play" aria-label="Pause"><span class="ms">pause</span></button>
       <div class="mtxt" data-m="go" role="button" title="Zur Nachricht"><b></b><small></small><span class="mbar"><i></i></span></div>
-      <button class="mspd" data-m="speed" aria-label="Tempo"></button><button class="icon-btn" data-m="close" aria-label="Beenden"><span class="ms">close</span></button>`;
+      <button class="mspd" data-m="speed" aria-label="Tempo"></button><button class="icon-btn msubbtn" data-m="sub" aria-label="Untertitel" title="Mitlesen (Text der Sprachnachricht)"><span class="ms">subtitles</span></button><button class="icon-btn" data-m="close" aria-label="Beenden"><span class="ms">close</span></button>
+      <div class="msub" hidden><div class="msubin"></div></div>`;
     el.addEventListener("click", (e) => {
       const a = e.target.closest("[data-m]")?.dataset.m;
       if (a === "play") { if (audio.paused) audio.play().catch(() => {}); else audio.pause(); }
       else if (a === "speed") cycleSpeed();
+      else if (a === "sub") miniSubToggle();
       else if (a === "close") { audio.pause(); cur$ = null; MINI.src = null; audio.removeAttribute("src"); paint(); }
       else if (a === "go" && MINI.mid) gotoMsg(MINI.chat, MINI.mid);
       else if (a === "go" && MINI.chat) go(grpOf(MINI.chat)?.id || MINI.chat);
@@ -3290,7 +3296,9 @@ function miniDraw() {
   const host = (S.id ? $("#conv") : $(".side"))?.getBoundingClientRect();
   const below = S.id ? Math.max(0, ...["#conv .chead", "#conv .pinbar", "#conv .codebar"].map((q) => { const x = $(q); if (!x || x.hidden) return 0; const r = x.getBoundingClientRect(); return r.height ? r.bottom : 0; })) : 0;   // unter Kopf, angehefteten Nachrichten und Code-Leiste
   if (host?.width) { el.style.left = `${host.left + 10}px`; el.style.width = `${host.width - 20}px`; }
-  el.style.top = below ? `${below + 4}px` : "";
+  const tl = !S.id && document.body.classList.contains("lsrch") ? $("#tools") : null;   // Suche offen: unter das Suchfeld
+  const tb = tl && !tl.hidden ? tl.getBoundingClientRect().bottom : 0;
+  el.style.top = below ? `${below + 4}px` : tb ? `${tb + 4}px` : "";
   el.hidden = false; el.classList.remove("out");
   const d = isFinite(audio.duration) && audio.duration > 0 ? audio.duration : MINI.dur, t = audio.currentTime || 0, playing = !audio.paused;
   const here = MINI.chat && (MINI.chat === S.id || grpOf(MINI.chat)?.id === S.id);
@@ -3300,6 +3308,56 @@ function miniDraw() {
   const ic = el.querySelector("[data-m=play] .ms"), icon = playing ? "pause" : "play_arrow";
   if (ic.textContent !== icon) { ic.textContent = icon; ic.parentElement.setAttribute("aria-label", playing ? "Pause" : "Weiter"); }
   const sp = el.querySelector(".mspd"); if (sp.textContent !== speedTxt()) sp.textContent = speedTxt();
+  miniSubDraw();
+  document.documentElement.style.setProperty("--minih", `${el.offsetHeight}px`);
+}
+// ---------------- Untertitel im Mini-Player: drei Zeilen Text, das gerade gesprochene Wort leuchtet, die Zeilen laufen mit ----------------
+// Text und Wort-Zeiten wie beim Mitlesen im Chat (S.voice/S.vwords, f.transcript/f.words). Ohne Zeiten: nach Buchstaben auf die Länge verteilt.
+// Noch kein Text: beim Einschalten umwandeln lassen (wie der Text-Knopf an der Sprachnachricht).
+function miniSubToggle() {
+  MINI.sub = !MINI.sub; MINI.subKey = "";
+  miniSubFetch(); miniDraw();
+}
+function miniSubFetch() {
+  if (MINI.sub && !MINI.text && !MINI.busy && MINI.src) {
+    const src = MINI.src; MINI.busy = true;
+    transcript(src, MINI.mime, S.id === MINI.chat ? MINI.chat : null).then((t) => {
+      if (MINI.src !== src) return;
+      MINI.text = t || ""; MINI.words = S.vwords[src] || null; if (t) S.voice[src] = t;
+    }).catch((e) => toast(`Umwandeln ging nicht: ${e.message}`)).finally(() => { if (MINI.src === src) { MINI.busy = false; MINI.subKey = ""; miniDraw(); } });
+  }
+}
+function miniWordList() {   // [[Start s, Wort], …]
+  if (MINI.words?.length) return MINI.words.map(([a, , w]) => [+a, String(w)]);
+  const parts = (MINI.text || "").split(/\s+/).filter(Boolean), total = parts.reduce((n, x) => n + x.length + 1, 0) || 1;
+  const d = isFinite(audio.duration) && audio.duration > 0 ? audio.duration : MINI.dur || 0;
+  let at = 0;
+  return parts.map((w) => { const s0 = (at / total) * d; at += w.length + 1; return [s0, w]; });
+}
+function miniSubDraw() {
+  const el = $("#mini"), box = el?.querySelector(".msub"); if (!box) return;
+  el.querySelector(".msubbtn")?.classList.toggle("on", !!MINI.sub);
+  box.hidden = !MINI.sub; if (!MINI.sub) return;
+  if (!MINI.text && S.voice[MINI.src]) { MINI.text = S.voice[MINI.src]; MINI.words = S.vwords[MINI.src] || MINI.words; }   // inzwischen im Chat umgewandelt
+  const inner = box.firstElementChild;
+  const key = `${MINI.src}|${MINI.text.length}|${MINI.busy}|${MINI.words?.length || 0}`;
+  if (MINI.subKey !== key) {   // Text neu aufbauen (nur wenn sich etwas geändert hat)
+    MINI.subKey = key; MINI.subW = miniWordList(); MINI.subI = -1;
+    inner.style.transform = "";
+    inner.innerHTML = MINI.busy ? '<span class="msubwait">Wird umgewandelt …</span>' : !MINI.text ? '<span class="msubwait">Kein Text zu dieser Sprachnachricht</span>'
+      : /^\(.*\)$/.test(MINI.text) ? `<span class="msubwait">${esc(MINI.text)}</span>` : MINI.subW.map(([, w], i) => `<span data-i="${i}">${esc(w)}</span>`).join(" ");
+  }
+  if (!MINI.subW?.length || !MINI.text) return;
+  const t = audio.currentTime || 0;
+  let i = -1; for (let k = 0; k < MINI.subW.length && MINI.subW[k][0] <= t + 0.03; k++) i = k;
+  if (i === MINI.subI) return;
+  inner.querySelector(".now")?.classList.remove("now");
+  MINI.subI = i;
+  const w = i >= 0 ? inner.querySelector(`[data-i="${i}"]`) : null;
+  w?.classList.add("now");
+  const lh = parseFloat(getComputedStyle(box).lineHeight) || 21;
+  const y = w ? Math.max(0, Math.min(w.offsetTop - lh, inner.scrollHeight - 3 * lh)) : 0;   // aktuelle Zeile in der Mitte (am Anfang oben, am Ende unten)
+  inner.style.transform = `translateY(${-Math.max(0, y)}px)`;
 }
 let miniRaf = 0;
 const miniSoon = () => { if (!miniRaf) miniRaf = requestAnimationFrame(() => { miniRaf = 0; miniDraw(); }); };
@@ -3316,7 +3374,10 @@ function togglePlay(v) {
   const src = v.dataset.src;
   if (cur$ !== src) {
     const m = bubbleMsg(v), c = known(cid(m)) || cur();
-    MINI = { src, chat: m ? cid(m) : S.id || "", mid: m ? mid(m) : "", who: m ? (m.mine ? "Du" : clean(m.sender) || clean(c?.title || "")) : "Sprachnachricht", title: clean(cur()?.title || ""), dur: +v.dataset.dur || 0 };
+    const f = m?.files?.find((x) => x.src === src);
+    MINI = { src, chat: m ? cid(m) : S.id || "", mid: m ? mid(m) : "", who: m ? (m.mine ? "Du" : clean(m.sender) || clean(c?.title || "")) : "Sprachnachricht", title: clean(cur()?.title || ""), dur: +v.dataset.dur || 0,
+      mime: v.dataset.mime || "", text: S.voice[src] || f?.transcript || "", words: S.vwords[src] || f?.words || null, sub: MINI.sub, busy: false };
+    miniSubFetch();   // Untertitel sind an: Text gleich holen
     audio.pause(); cur$ = src;
     audio.src = mediaUrl({ src, mime: v.dataset.mime || "" });
     audio.playbackRate = speed;
