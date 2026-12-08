@@ -3,6 +3,7 @@ import asyncio
 import base64
 import json
 import time
+from datetime import datetime, timedelta
 
 import httpx
 import pytest
@@ -1102,8 +1103,9 @@ def test_speaker_display_tool():
     assert cmd["type"] == "display" and 590 <= cmd["until"] - time.time() <= 610
     out = vb.speaker_display({})
     assert 1790 <= out[vb.SPEAKER_KEY]["until"] - time.time() <= 1810  # ohne Angabe 30 Minuten
-    out = vb.speaker_display({"bis": "23:30"})
-    assert out[vb.SPEAKER_KEY]["until"] > time.time() and "23:30" in out["result"]
+    bis = (datetime.now(vb.tz()) + timedelta(hours=2)).strftime("%H:%M")   # fest „23:30“ wäre vor 11:30 Uhr mehr als 12 Stunden weg
+    out = vb.speaker_display({"bis": bis})
+    assert out[vb.SPEAKER_KEY]["until"] > time.time() and bis in out["result"]
     assert vb.speaker_display({"aus": True})[vb.SPEAKER_KEY] == {"type": "display", "until": 0}
     assert vb.speaker_display({"seite": "weather"})[vb.SPEAKER_KEY] == {"type": "display", "page": "weather"}
     assert vb.SPEAKER_KEY not in vb.speaker_display({"seite": "kueche"})
