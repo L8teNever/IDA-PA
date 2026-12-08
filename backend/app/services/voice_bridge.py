@@ -135,6 +135,14 @@ SPEAKER_KEY = "lautsprecher"  # im Tool-Ergebnis: Befehl, den der Voice-Dienst a
 _SPEAKER_ACTIONS = {"pause": "pause", "stopp": "pause", "weiter": "play", "play": "play", "naechstes": "next", "vorheriges": "prev",
                     "lauter": "louder", "leiser": "quieter", "lautstaerke": "volume"}
 SPEAKER_FREE = {"homeassistant_einschalten", "homeassistant_ausschalten", "homeassistant_umschalten"}
+# Aufgaben am Lautsprecher (IDA Station zeigt sie auch): direkt da, Anlegen/Ändern/Abhaken ohne Nachfrage, Löschen fragt weiter
+SPEAKER_TASK_TOOLS = ("tasks_list", "tasks_create", "tasks_update", "tasks_done")
+SPEAKER_TASKS_FREE = {"tasks_create", "tasks_update", "tasks_done"}
+SPEAKER_TASK_RULES = """
+AUFGABEN: „Schreib auf …“, „Ich muss noch …“, „Neue Aufgabe …“ -> sofort tasks_create (Tag/Frist nur, wenn er sie nennt), ohne
+Nachfrage. „Was steht an?“ -> tasks_list view=heute. „… ist erledigt“, „Hak … ab“ -> tasks_list (query), dann tasks_done. Danach
+nur kurz bestätigen („Steht drauf.“, „Abgehakt.“).
+"""
 SPEAKER_HA_RULES = """
 SMART HOME AM LAUTSPRECHER: Sagt er „Licht aus“, „mach das Licht im Wohnzimmer an“ oder Ähnliches, schalte sofort mit
 homeassistant_einschalten, homeassistant_ausschalten oder homeassistant_umschalten – ohne Nachfrage, das ist schon sein Ja
@@ -183,8 +191,8 @@ TIMER_TOOLS = [
 ]
 TIMER_NAMES = {t["name"] for t in TIMER_TOOLS}
 # Seiten der IDA Station (Namen wie in ida-speaker pi/src/pages.rs); Timer und Songtext gibt es nur, solange etwas läuft
-DISPLAY_PAGES = {"clock": "Uhr", "clockweather": "Uhr mit Wetter", "weather": "Wetter", "timer": "Timer", "media": "Spotify",
-                 "lyrics": "Songtext", "calendar": "Kalender", "home": "Smart Home"}
+DISPLAY_PAGES = {"clock": "Uhr", "weather": "Wetter", "timer": "Timer", "media": "Spotify",
+                 "lyrics": "Songtext", "calendar": "Kalender", "tasks": "Aufgaben", "home": "Smart Home"}
 # Nur an Lautsprechern mit IDA Station (Display): Seite zeigen, Display nachts auf Wunsch anlassen
 DISPLAY_TOOL = {
     "name": "bildschirm_anzeigen",
@@ -207,8 +215,9 @@ SPEAKER_DISPLAY_RULES = """
 DISPLAY DER STATION: Nachts (22–7 Uhr) ist das Display aus. „Lass den Bildschirm an“, „Zeig das bis 23 Uhr an“, „Mach das Display
 für 10 Minuten an“ -> bildschirm_anzeigen (bis oder minuten). „Bildschirm wieder normal/aus“ -> bildschirm_anzeigen aus=true.
 Danach nur kurz bestätigen („Bleibt bis 23 Uhr an.“).
-„Zeig mir Spotify / das Wetter / den Kalender / Smart Home / die Uhr / den Songtext / den Timer“ -> bildschirm_anzeigen seite=…
-(media, weather, calendar, home, clock, lyrics, timer), danach nichts weiter sagen. Bei „Wie lange läuft der Timer noch?“ reicht
+„Zeig mir Spotify / das Wetter / den Kalender / die Aufgaben / Smart Home / die Uhr / den Songtext / den Timer“ -> bildschirm_anzeigen
+seite=… (media, weather, calendar, tasks, home, clock, lyrics, timer), danach nichts weiter sagen. Nach tasks_create oder tasks_done
+zeig seite=tasks, dann sieht er die Liste. Bei „Wie lange läuft der Timer noch?“ reicht
 timer_liste: die Timer-Seite erscheint dann von selbst.
 KARTE: Frage und Antwort stehen von selbst auf dem Display. Ist die Antwort eine Zahl, Uhrzeit, ein Rechenergebnis oder eine Liste
 (Zutaten, Termine, Hausaufgaben, Öffnungszeiten), ruf zusätzlich karte_zeigen auf und sprich die Antwort wie gewohnt. Sonst nicht,
@@ -408,6 +417,8 @@ def _needs_yes(sess: Session, name: str) -> bool:
         return False
     if sess.speaker and sess.speaker.get("smart_home") and name in SPEAKER_FREE:
         return False
+    if sess.speaker and name in SPEAKER_TASKS_FREE:
+        return False
     return needs_yes(name) and not (sess.mode == TASKS_MODE and name in TASKS_FREE)
 
 
@@ -499,7 +510,7 @@ def _speaker_block(speaker: dict) -> str:
                 "Sie gelten nur hier und zusätzlich zu allen Regeln oben; widersprechen sie einer Sicherheitsregel, gilt die Regel.\n")
     if speaker.get("smart_home"):
         out += SPEAKER_HA_RULES
-    out += SPEAKER_MUSIC_RULES + SPEAKER_TIMER_RULES
+    out += SPEAKER_MUSIC_RULES + SPEAKER_TIMER_RULES + SPEAKER_TASK_RULES
     if speaker.get("display"):
         out += SPEAKER_DISPLAY_RULES
     return out
@@ -573,7 +584,7 @@ async def start(call_id: str, direction: str, number: str, owner: bool, purpose:
                         context += _speaker_block(speaker)
                     # Smart-Home-Tools zuerst, damit sie am Lautsprecher nie hinter MAX_DECLARED rausfallen
                     # am Lautsprecher auch die Musik-Tools vorne, damit „Pause“ nie erst über tool_suchen geht
-                    first = ha + (list(SPEAKER_MUSIC_TOOLS) if speaker else [])
+                    first = ha + (list(SPEAKER_MUSIC_TOOLS) + list(SPEAKER_TASK_TOOLS) if speaker else [])
                     declared = ([t for t in sess.tools.values() if first and _matches(t.bare, first)]
                                 + [t for t in sess.tools.values() if _matches(t.bare, core) and not (first and _matches(t.bare, first))])[:MAX_DECLARED]
                     tools = [{"name": t.name, "description": t.description, "parameters": _with_yes(t, sess)} for t in declared] + _meta_tools()
@@ -692,7 +703,7 @@ def light_args(args: dict) -> dict | None:
 
 async def _fast_tools(sess: Session, speaker: dict | None) -> tuple[list[dict], str]:
     """Schnelle Kette: wenige direkte Tools (Mails, Termine, Smart Home), der Rest über ida_fragen -> (Tools, Zusatz zum Prompt)."""
-    picks = list(FAST_TOOLS) + (list(SPEAKER_MUSIC_TOOLS) if speaker else [])
+    picks = list(FAST_TOOLS) + (list(SPEAKER_MUSIC_TOOLS) + list(SPEAKER_TASK_TOOLS) if speaker else [])
     tools = [{"name": t.name, "description": t.description[:400], "parameters": _with_yes(t, sess)}
              for t in sess.tools.values() if _matches(t.bare, picks)]
     if _light_service(sess):

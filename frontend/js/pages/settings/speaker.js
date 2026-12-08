@@ -2,6 +2,7 @@
 // IDA reicht dessen Schnittstelle unter /api/v1/speaker durch; die Seite fragt alle 2 s den Zustand ab, solange sie offen ist.
 import { api } from "../../api.js";
 import { $, esc, toast } from "../../ui/dom.js";
+import { PALETTE } from "../../store.js";
 import { subHead } from "./index.js";
 import * as flashPage from "./speaker-flash.js";
 import * as photosPage from "./speaker-photos.js";
@@ -12,45 +13,52 @@ const STATE = { idle: "bereit", muted: "stumm", connecting: "verbindet", listeni
 let latestFw = "";   // Firmware, die zum Installieren bereitliegt (Flash-Container)
 const time = (s) => new Date(s * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
+// Ein Raum als Karte: oben Name und Zustand, darunter Lautstärke (mit Stumm), was gerade läuft, die Knöpfe.
+// Bearbeiten und Technik (Firmware, Pegel, Protokoll) liegen eingeklappt darunter.
 function roomHtml(r) {
-  return `<div class="pcard" data-room="${esc(r.id)}">
-    <div class="kv"><span>Raum</span><b data-f="title"></b></div>
-    <div class="kv"><span>Board</span><b data-f="conn"></b></div>
-    <div class="kv"><span>Firmware</span><b data-f="fw"></b></div>
-    <div class="kv"><span>Zustand</span><b data-f="state"></b></div>
-    <div class="kv"><span>Zuletzt</span><b data-f="last"></b></div>
-    <div class="kv"><span>Spotify</span><b data-f="spotify"></b></div>
-    <div class="kv" data-f="phoneRow"><span>Handy</span><b data-f="phone"></b></div>
-    <div class="kv" data-f="timersRow"><span>Timer</span><b data-f="timers"></b></div>
-    <div class="kv" data-f="levelsRow"><span>Pegel</span><b class="mono" data-f="levels"></b></div>
-    <div class="btn-row">
-      <button class="es-btn primary" data-act="start"><span class="ms">mic</span>Gespräch testen</button>
-      <button class="es-btn" data-act="stop"><span class="ms">stop</span>Beenden</button>
-      <button class="es-btn" data-act="mute"><span class="ms">mic_off</span><span data-f="muteLabel">Stumm</span></button>
+  const P = PALETTE.blau;
+  return `<div class="pcard sp-room" data-room="${esc(r.id)}">
+    <div class="sp-head">
+      <span class="sp-ic" style="background:${P["--container"]};color:${P["--accent"]}"><span class="ms" data-f="icon">speaker</span></span>
+      <div class="sp-title"><b data-f="title"></b><small data-f="conn"></small></div>
+      <span class="sp-state" data-f="state"></span>
     </div>
-    <label class="fld" style="margin:0"><span><span class="ms" style="vertical-align:-5px">volume_up</span> Lautstärke <b data-f="volVal"></b> %</span>
-      <input data-vol type="range" min="0" max="100" step="5"></label>
-    <div data-f="said" class="sub-intro" style="margin:0"></div>
-    <details><summary class="sub-intro" style="cursor:pointer">Protokoll</summary><pre class="mono" data-f="log" style="white-space:pre-wrap;max-height:220px;overflow:auto;font-size:12px"></pre></details>
-    <details><summary class="sub-intro" style="cursor:pointer">Einstellungen</summary>
+    <div class="sp-vol">
+      <button class="icon-btn" data-act="mute" aria-label="Stumm"><span class="ms" data-f="muteIcon">volume_up</span></button>
+      <input data-vol type="range" min="0" max="100" step="5" aria-label="Lautstärke">
+      <b data-f="volVal"></b>
+    </div>
+    <div class="sp-chips" data-f="chips"></div>
+    <div class="btn-row" data-f="talk">
+      <button class="es-btn primary" data-act="start"><span class="ms">mic</span>Mit Stella sprechen</button>
+      <button class="es-btn" data-act="stop"><span class="ms">stop_circle</span>Beenden</button>
+    </div>
+    <div data-f="said" class="sp-said"></div>
+    <details class="sp-more"><summary><span class="ms">edit</span>Raum bearbeiten</summary>
       <div class="fld-row">
         <label class="fld"><span>Name</span><input data-in="name" autocomplete="off"></label>
-        <label class="fld"><span>Gerätename bei IDA (VOICE_DEVICES)</span><input data-in="device_name" autocomplete="off"></label>
-        <label class="fld"><span>Eigener Schlüssel (optional)</span><input data-in="device_key" type="password" placeholder="wie allgemein" autocomplete="new-password" data-lpignore="true"></label>
+        <label class="fld"><span>Gerätename bei IDA</span><input data-in="device_name" autocomplete="off"></label>
       </div>
-      <label class="fld"><span>Anweisungen an Stella nur für diesen Raum</span><textarea data-in="prompt" rows="3"></textarea></label>
-      <div class="sgrp" style="margin-top:0">Standort (damit IDA sich hier von sich aus melden kann)</div>
+      <label class="fld"><span>Anweisungen an Stella nur für diesen Raum</span><textarea data-in="prompt" rows="3" placeholder="z. B. Ich bin im Wohnzimmer, das Licht heißt Stehlampe."></textarea></label>
+      <div class="sgrp" style="margin:6px 0 6px">Standort, damit IDA sich hier von sich aus melden kann</div>
       <div class="fld-row">
         <label class="fld"><span>Breitengrad</span><input data-in="lat" inputmode="decimal" autocomplete="off" placeholder="48.838600"></label>
         <label class="fld"><span>Längengrad</span><input data-in="lon" inputmode="decimal" autocomplete="off" placeholder="9.859000"></label>
         <label class="fld"><span>Umkreis (m)</span><input data-in="radius_m" type="number" min="20" max="5000" step="10"></label>
       </div>
-      <div class="btn-row"><button class="es-btn" data-act="here"><span class="ms">my_location</span>Standort des Handys übernehmen</button></div>
-      <p class="sub-intro" style="margin:0" data-f="geoHint"></p>
+      <p class="sub-intro" style="margin:0 0 8px" data-f="geoHint"></p>
+      <label class="fld"><span>Eigener Schlüssel (nur wenn dieser Raum einen anderen braucht)</span><input data-in="device_key" type="password" placeholder="wie alle Räume" autocomplete="new-password" data-lpignore="true"></label>
       <div class="btn-row">
         <button class="es-btn primary" data-act="save"><span class="ms">save</span>Speichern</button>
+        <button class="es-btn" data-act="here"><span class="ms">my_location</span>Standort vom Handy</button>
         <button class="es-btn danger" data-act="del"><span class="ms">delete</span>Raum löschen</button>
       </div>
+    </details>
+    <details class="sp-more"><summary><span class="ms">monitoring</span>Technik & Protokoll</summary>
+      <div class="kv"><span>Firmware</span><b data-f="fw"></b></div>
+      <div class="kv"><span>Letztes Gespräch</span><b data-f="last"></b></div>
+      <div class="kv" data-f="levelsRow"><span>Mikrofon-Pegel</span><b class="mono" data-f="levels"></b></div>
+      <pre class="mono sp-log" data-f="log"></pre>
     </details>
   </div>`;
 }
@@ -63,34 +71,52 @@ function fillRoomInputs(card, r) {
   card.querySelector('[data-in="radius_m"]').value = r.radius_m ?? 150;
   card.querySelector('[data-f="geoHint"]').textContent = has
     ? "IDA meldet sich hier nur, wenn dein Handy im Umkreis ist. Mehrere Räume am selben Ort: der zuletzt benutzte gewinnt."
-    : "Ohne Standort meldet sich IDA hier nie von sich aus. Stell dich an den Lautsprecher und tippe auf „Standort des Handys übernehmen“.";
+    : "Ohne Standort meldet sich IDA hier nie von sich aus. Stell dich an den Lautsprecher und tippe auf „Standort vom Handy“.";
 }
+
+// Zustand als kurzes Wort mit Farbe (wie der Ring am Board)
+const STATE_UI = {
+  idle: ["bereit", "#81c995"], muted: ["stumm", "#f28b82"], connecting: ["verbindet", "#fdd663"],
+  listening: ["hört zu", "#7fd3ff"], talking: ["spricht", "#81c995"],
+};
 
 function updateRoom(card, r) {
   const f = (k) => card.querySelector(`[data-f="${k}"]`);
-  f("title").textContent = r.name + (r.ringing ? " · klingelt" : "");
-  f("conn").innerHTML = `<span class="sdot inline" style="background:${r.connected ? "var(--mint-accent, #81c995)" : "#f28b82"}"></span>${r.connected ? "verbunden" : "offline"}`;
+  f("title").textContent = r.name;
+  f("icon").textContent = r.screen ? "tv_displays" : "speaker";
   const old = r.firmware && latestFw && flashPage.cmpVersion(r.firmware, latestFw) < 0;
-  f("fw").innerHTML = `${esc(r.firmware || "unbekannt")}${old ? ` · <a href="/einstellungen/lautsprecher/flash">Update auf ${esc(latestFw)} per USB</a>` : ""}`;
-  f("state").textContent = STATE[r.state] || r.state;
+  f("conn").innerHTML = (r.connected ? "verbunden" : "offline") + (r.screen ? " · mit Display" : "")
+    + (old ? ` · <a href="/einstellungen/lautsprecher/flash">Update ${esc(latestFw)}</a>` : "");
+  const [word, color] = !r.connected ? ["offline", "#8e9099"] : r.ringing ? ["klingelt", "#7fd3ff"] : (STATE_UI[r.state] || [STATE[r.state] || r.state, "#8e9099"]);
+  const st = f("state");
+  st.textContent = word;
+  st.style.setProperty("--c", color);
   // Lautstärke: nicht überschreiben, solange jemand den Regler bewegt (oder gerade losgelassen hat)
   const vol = card.querySelector("[data-vol]");
-  if (!vol.dataset.busy) { vol.value = r.volume; f("volVal").textContent = r.volume; }
-  f("last").textContent = r.last_result || "Noch kein Gespräch";
+  if (!vol.dataset.busy) { vol.value = r.volume; f("volVal").textContent = `${r.volume} %`; }
+  vol.style.setProperty("--p", `${vol.value}%`);
+  f("muteIcon").textContent = r.muted ? "volume_off" : r.volume < 40 ? "volume_down" : "volume_up";
+  card.querySelector('[data-act="mute"]').classList.toggle("on", !!r.muted);
+  card.querySelector('[data-act="mute"]').setAttribute("aria-label", r.muted ? "Nicht mehr stumm" : "Stumm");
+  // Was gerade los ist, als kleine Chips: Musik, Timer, Handy
   const sp = r.spotify || {};
-  f("spotify").textContent = sp.error || (!sp.running ? "noch nicht verbunden"
-    : sp.playing ? `${sp.track}${sp.artist ? ` – ${sp.artist}` : ""}` : `bereit als „${sp.name}“`);
+  const chip = (icon, text, title = "") => `<span class="chip-s" title="${esc(title)}"><span class="ms">${icon}</span>${esc(text)}</span>`;
+  const chips = [];
+  if (sp.error) chips.push(chip("music_off", "Spotify: Fehler", sp.error));
+  else if (sp.running && sp.playing) chips.push(chip("music_note", `${sp.track}${sp.artist ? ` – ${sp.artist}` : ""}`));
+  else if (sp.running) chips.push(chip("music_note", "Spotify bereit", `als „${sp.name}“`));
+  for (const t of r.timers || []) chips.push(chip("timer", `${t.label} · ${time(t.due).slice(0, 5)}`));
   const ph = r.phone || {};
-  f("phoneRow").hidden = !r.screen;
-  f("phone").textContent = ph.present == null ? "kein Handy gekoppelt (am Display: Einstellungen → Handy in der Nähe)"
-    : `${ph.name ? `${ph.name}: ` : ""}${ph.present ? "da" : "weg"}`;
-  f("timersRow").hidden = !r.timers.length;
-  f("timers").textContent = r.timers.map((t) => `${t.label} (${time(t.due)})`).join(", ");
-  const st = r.stats || {};
-  f("levelsRow").hidden = !Array.isArray(st.rms);
-  if (Array.isArray(st.rms)) f("levels").textContent = `RMS ${st.rms.join(" / ")} · Spitze ${(st.peak || []).join(" / ")}${st.wakes != null ? ` · Wake ${st.wakes}` : ""}`;
-  f("muteLabel").textContent = r.muted ? "Nicht mehr stumm" : "Stumm";
+  if (r.screen) chips.push(ph.present == null ? chip("smartphone", "kein Handy gekoppelt", "am Display: Einstellungen → Handy")
+    : chip(ph.present ? "smartphone" : "phonelink_off", `${ph.name || "Handy"} ${ph.present ? "da" : "weg"}`));
+  f("chips").innerHTML = chips.join("");
+  f("talk").hidden = !r.connected;
   f("said").innerHTML = r.texts.map((t) => `<div><b>${esc(t.who)}:</b> ${esc(t.text)}</div>`).join("");
+  f("fw").innerHTML = `${esc(r.firmware || "unbekannt")}${old ? ` · <a href="/einstellungen/lautsprecher/flash">Update auf ${esc(latestFw)} per USB</a>` : ""}`;
+  f("last").textContent = r.last_result || "noch keins";
+  const lv = r.stats || {};
+  f("levelsRow").hidden = !Array.isArray(lv.rms);
+  if (Array.isArray(lv.rms)) f("levels").textContent = `RMS ${lv.rms.join(" / ")} · Spitze ${(lv.peak || []).join(" / ")}${lv.wakes != null ? ` · Wake ${lv.wakes}` : ""}`;
   f("log").textContent = r.logs.join("\n");
   card._room = r;
 }
@@ -138,35 +164,63 @@ async function spotifyCard(box) {
   const timer = setInterval(() => { if (box.isConnected) load(); else clearInterval(timer); }, 10000);
 }
 
+// Allgemeine Einstellungen: oben die Schalter (wirken sofort), darunter Feinheiten, ganz unten Verbindung/Schlüssel
+const sw = (key, on, title, sub, icon, col) => {
+  const P = PALETTE[col];
+  return `<div class="srow"><span class="sic" style="background:${P["--container"]};color:${P["--accent"]}"><span class="ms">${icon}</span></span>
+    <span class="smain"><b>${title}</b><small>${sub}</small></span>
+    <button class="sw ${on ? "on" : ""}" data-sw="${key}" role="switch" aria-checked="${!!on}" aria-label="${esc(title)}"></button></div>`;
+};
+
 function settingsHtml(s) {
-  return `<div class="pcard">
-    <div class="sgrp" style="margin-top:0">Alle Räume</div>
-    <div class="fld-row">
-      <label class="fld"><span>Adresse des Voice-Dienstes</span><input id="spUrl" value="${esc(s.ida_url)}" autocomplete="off"></label>
-      <label class="fld"><span>Schlüssel für alle Räume ${s.device_key_set ? "(gesetzt)" : "(fehlt)"}</span><input id="spKey" type="password" placeholder="unverändert" autocomplete="new-password" data-lpignore="true"></label>
-      <label class="fld"><span>Access Client-ID (optional)</span><input id="spAid" value="${esc(s.access_client_id)}" autocomplete="off"></label>
-      <label class="fld"><span>Access Client-Secret ${s.access_secret_set ? "(gesetzt)" : ""}</span><input id="spAsec" type="password" placeholder="unverändert" autocomplete="new-password" data-lpignore="true"></label>
+  const wake = s.wake_level ?? 0;
+  return `<div class="sgrp">Verhalten</div>
+    <div class="slist">
+      ${sw("smart_home", s.smart_home, "Smart Home ohne Nachfrage", "„Licht aus“ schaltet sofort", "lightbulb", "gelb")}
+      ${sw("tones", s.tones, "Signaltöne", "Ton beim Zuhören, Ende und bei Fehlern", "notifications", "blau")}
+      ${sw("night_led", s.night_led, "Nachtmodus", `Ring nachts gedimmt (${s.night_from ?? 22}–${s.night_to ?? 7} Uhr)`, "bedtime", "lila")}
     </div>
-    <label class="fld"><span>Anweisungen an Stella (alle Räume)</span><textarea id="spPrompt" rows="3">${esc(s.prompt)}</textarea></label>
-    <div class="fld-row">
-      <label class="fld"><span>Auflegen nach Stille (s)</span><input id="spSilence" type="number" min="3" max="120" value="${s.silence_end_s}"></label>
-      <label class="fld"><span>Längstes Gespräch (min)</span><input id="spMax" type="number" min="1" max="120" value="${s.max_minutes}"></label>
-      <label class="fld"><span>Sprach-Pegel (RMS)</span><input id="spRms" type="number" min="50" max="20000" value="${s.speech_rms}"></label>
+    <div class="pcard sp-tune">
+      <label class="fld"><span>Empfindlichkeit für „Computer“: <b id="spWakeVal">${wake ? wake : "Standard"}</b></span>
+        <input id="spWake" type="range" min="0" max="10" step="1" value="${wake}"></label>
+      <p class="sub-intro" style="margin:0 0 10px">Höher = hört dich auch von weiter weg, springt aber leichter aus Versehen an.</p>
+      <div class="fld-row" id="spNightRow" ${s.night_led ? "" : "hidden"}>
+        <label class="fld"><span>Nacht ab (Uhr)</span><input id="spNightFrom" type="number" min="0" max="23" value="${s.night_from ?? 22}"></label>
+        <label class="fld"><span>Nacht bis (Uhr)</span><input id="spNightTo" type="number" min="0" max="23" value="${s.night_to ?? 7}"></label>
+        <label class="fld"><span>Helligkeit nachts (%)</span><input id="spNightLevel" type="number" min="1" max="100" value="${s.night_level ?? 10}"></label>
+      </div>
+      <label class="fld"><span>Anweisungen an Stella (alle Räume)</span><textarea id="spPrompt" rows="3" placeholder="z. B. Antworte am Lautsprecher kurz.">${esc(s.prompt)}</textarea></label>
+      <div class="btn-row" style="margin-bottom:0"><button class="es-btn primary" id="spSave"><span class="ms">save</span>Speichern</button></div>
     </div>
-    <label class="fld"><span>Empfindlichkeit für „Computer“: <b id="spWakeVal">${s.wake_level ? s.wake_level : "Standard"}</b></span>
-      <input id="spWake" type="range" min="0" max="10" step="1" value="${s.wake_level ?? 0}"
-        oninput="document.getElementById('spWakeVal').textContent = this.value === '0' ? 'Standard' : this.value"></label>
-    <p class="sub-intro" style="margin:0">Höher = hört dich auch von weiter weg, springt aber leichter aus Versehen an. Wirkt sofort nach dem Speichern (ab Firmware 0.4.0).</p>
-    <label class="srow"><span class="smain"><b>Nachtmodus</b><small>LED-Ring nachts dunkler (ab Firmware mit Nachtmodus)</small></span><input type="checkbox" id="spNight" ${s.night_led ? "checked" : ""}></label>
-    <div class="fld-row">
-      <label class="fld"><span>Nacht ab (Uhr)</span><input id="spNightFrom" type="number" min="0" max="23" value="${s.night_from ?? 22}"></label>
-      <label class="fld"><span>Nacht bis (Uhr)</span><input id="spNightTo" type="number" min="0" max="23" value="${s.night_to ?? 7}"></label>
-      <label class="fld"><span>Helligkeit nachts (%)</span><input id="spNightLevel" type="number" min="1" max="100" value="${s.night_level ?? 10}"></label>
-    </div>
-    <label class="srow"><span class="smain"><b>Smart Home ohne Nachfrage</b><small>Licht & Co. direkt schalten</small></span><input type="checkbox" id="spHome" ${s.smart_home ? "checked" : ""}></label>
-    <label class="srow"><span class="smain"><b>Signaltöne</b><small>Zuhören, Ende, Fehler</small></span><input type="checkbox" id="spTones" ${s.tones ? "checked" : ""}></label>
-    <div class="btn-row"><button class="es-btn primary" id="spSave"><span class="ms">save</span>Speichern</button></div>
-    <p class="sub-intro" style="margin:0">Der Sprach-Pegel entscheidet, was als Sprechen zählt. Leuchtet der Ring blau, obwohl niemand spricht, den Wert erhöhen.</p>
+    <details class="pcard sp-more"><summary><span class="ms">tune</span>Für Fortgeschrittene</summary>
+      <div class="fld-row">
+        <label class="fld"><span>Auflegen nach Stille (s)</span><input id="spSilence" type="number" min="3" max="120" value="${s.silence_end_s}"></label>
+        <label class="fld"><span>Längstes Gespräch (min)</span><input id="spMax" type="number" min="1" max="120" value="${s.max_minutes}"></label>
+        <label class="fld"><span>Sprach-Pegel (RMS)</span><input id="spRms" type="number" min="50" max="20000" value="${s.speech_rms}"></label>
+      </div>
+      <p class="sub-intro" style="margin:0 0 10px">Der Sprach-Pegel entscheidet, was als Sprechen zählt. Leuchtet der Ring blau, obwohl niemand spricht: höher stellen.</p>
+      <div class="fld-row">
+        <label class="fld"><span>Adresse des Voice-Dienstes</span><input id="spUrl" value="${esc(s.ida_url)}" autocomplete="off"></label>
+        <label class="fld"><span>Schlüssel für alle Räume ${s.device_key_set ? "(gesetzt)" : "(fehlt)"}</span><input id="spKey" type="password" placeholder="unverändert" autocomplete="new-password" data-lpignore="true"></label>
+        <label class="fld"><span>Access Client-ID</span><input id="spAid" value="${esc(s.access_client_id)}" autocomplete="off"></label>
+        <label class="fld"><span>Access Client-Secret ${s.access_secret_set ? "(gesetzt)" : ""}</span><input id="spAsec" type="password" placeholder="unverändert" autocomplete="new-password" data-lpignore="true"></label>
+      </div>
+      <div class="btn-row" style="margin-bottom:0"><button class="es-btn primary" id="spSaveAdv"><span class="ms">save</span>Speichern</button></div>
+    </details>`;
+}
+
+// Unterseiten als Liste mit farbigen Icons (wie die Einstellungen selbst)
+function moreHtml() {
+  const row = (href, icon, col, title, sub) => {
+    const P = PALETTE[col];
+    return `<a class="srow" href="/einstellungen/lautsprecher/${href}"><span class="sic" style="background:${P["--container"]};color:${P["--accent"]}"><span class="ms">${icon}</span></span>
+      <span class="smain"><b>${title}</b><small>${sub}</small></span><span class="ms schev">chevron_right</span></a>`;
+  };
+  return `<div class="slist">
+    ${row("routinen", "bolt", "gelb", "Routinen", "Wenn dein Handy kommt oder geht: Geräte, Musik, Display, Stella")}
+    ${row("fotos", "photo_library", "pink", "Fotorahmen", "Bilder für das Display der Station")}
+    ${row("flash", "usb", "mint", "Board einrichten", "Firmware per USB, WLAN und Raum")}
+    ${row("sd", "sd_card", "orange", "SD-Karte für die Station", "Raspberry Pi mit Display beschreiben")}
   </div>`;
 }
 
@@ -177,29 +231,23 @@ export async function render(el, id) {
   if (id === "routinen") return routinesPage.render(el);
   flashPage.latestFirmware().then((v) => { latestFw = v; });
   el.innerHTML = subHead("Lautsprecher & Spotify", "/einstellungen") + `
-    <div class="pcard" id="spMusic"><div class="sub-intro">Lade …</div></div>
     <div class="sgrp">Räume</div>
-    <p class="sub-intro">Jedes Board ist ein Raum. Es verbindet sich über IDA mit dem Lautsprecher-Server und spricht über ihn mit Stella.</p>
-    <a class="srow" href="/einstellungen/lautsprecher/flash"><span class="sic"><span class="ms">usb</span></span>
-      <span class="smain"><b>Board per USB</b><small>Firmware installieren, WLAN und Raum einrichten</small></span><span class="ms schev">chevron_right</span></a>
-    <a class="srow" href="/einstellungen/lautsprecher/sd"><span class="sic"><span class="ms">sd_card</span></span>
-      <span class="smain"><b>SD-Karte für die Station</b><small>Raspberry Pi mit Display: Karte beschreiben (über deinen PC)</small></span><span class="ms schev">chevron_right</span></a>
-    <a class="srow" href="/einstellungen/lautsprecher/fotos"><span class="sic"><span class="ms">photo_library</span></span>
-      <span class="smain"><b>Fotorahmen</b><small>Bilder für das Display der Station hochladen</small></span><span class="ms schev">chevron_right</span></a>
-    <a class="srow" href="/einstellungen/lautsprecher/routinen"><span class="sic"><span class="ms">bolt</span></span>
-      <span class="smain"><b>Routinen</b><small>Wenn dein Handy kommt oder geht: Geräte, Musik, Display</small></span><span class="ms schev">chevron_right</span></a>
     <div id="spRooms"><div class="sub-intro">Lade …</div></div>
-    <details class="pcard"><summary class="sub-intro" style="cursor:pointer;margin:0"><span class="ms" style="vertical-align:-5px">emergency_home</span> Was das Licht am Board bedeutet</summary>
-      ${[["aus", "wartet auf „Computer“"], ["blau", "hört dich gerade sprechen"], ["grün pulsierend", "Stella spricht"], ["rot, dauerhaft", "stumm"], ["türkis, schnell blinkend", "Wecker oder Timer klingelt, „Computer“ macht ihn aus (ab 0.4.3)"],
+    <div class="sgrp">Musik</div>
+    <div class="pcard" id="spMusic"><div class="sub-intro">Lade …</div></div>
+    <div class="sgrp">Mehr</div>
+    ${moreHtml()}
+    <div id="spSettings"></div>
+    <details class="pcard sp-more"><summary><span class="ms">emergency_home</span>Was das Licht am Board bedeutet</summary>
+      ${[["aus", "wartet auf „Computer“"], ["blau", "hört dich gerade sprechen"], ["grün pulsierend", "Stella spricht"], ["rot, dauerhaft", "stumm"], ["türkis, schnell blinkend", "Wecker oder Timer klingelt, „Computer“ macht ihn aus"],
          ["lila", "Setup-Hotspot IDA-Board-…"], ["weiße Balken", "Lautstärke"],
          ["rot, langsam blinkend", "WLAN nicht gefunden (Name falsch, zu weit weg, Router aus)"], ["rot, schnell blinkend", "WLAN-Passwort falsch"],
          ["orange, langsam blinkend", "WLAN verbindet gerade oder ist weg"], ["gelb, langsam blinkend", "verbindet sich mit dem Server"],
          ["gelb, schnell blinkend", "Server oder Internet nicht erreichbar"], ["gelb, zweimal kurz", "Server lässt das Board nicht rein (Adresse oder Schlüssel falsch)"],
          ["weiß, langsam blinkend", "Board-Speicher voll, Verbindung startet nicht"]]
         .map(([k, v]) => `<div class="kv"><span>${k}</span><b>${v}</b></div>`).join("")}
-      <p class="sub-intro" style="margin:0">Blink-Fehler gibt es ab Firmware 0.3.9, vorher blinkt jeder Fehler orange.</p>
-    </details>
-    <div id="spSettings"></div>`;
+      <p class="sub-intro" style="margin:8px 0 0">An der IDA Station lässt sich das Licht am Board ausschalten (Display → Einstellungen → Board-Licht), dann zeigt der Rand des Displays den Zustand.</p>
+    </details>`;
   spotifyCard($("spMusic"));
   const box = $("spRooms");
   const cards = new Map();
@@ -255,7 +303,7 @@ export async function render(el, id) {
         };
         // Lautstärke-Regler: wirkt sofort am Board (Stimme und Musik), gespeichert beim Loslassen
         const vol = card.querySelector("[data-vol]");
-        vol.oninput = () => { vol.dataset.busy = "1"; card.querySelector('[data-f="volVal"]').textContent = vol.value; };
+        vol.oninput = () => { vol.dataset.busy = "1"; card.querySelector('[data-f="volVal"]').textContent = `${vol.value} %`; vol.style.setProperty("--p", `${vol.value}%`); };
         vol.onchange = async () => {
           try { await api.put(`/speaker/rooms/${encodeURIComponent(card._room.id)}`, { volume: Number(vol.value) }); }
           catch (err) { toast(`Lautstärke nicht gesetzt: ${err.message}`); }
@@ -269,22 +317,39 @@ export async function render(el, id) {
     if (!cards.size) box.innerHTML = `<div class="soon-box"><span class="ms">speaker</span>Noch kein Board verbunden.</div>`;
     if (!settingsDrawn) {
       settingsDrawn = true;
-      $("spSettings").innerHTML = settingsHtml(s.settings);
-      $("spSave").onclick = async () => {
-        try {
-          await api.put("/speaker/settings", {
-            ida_url: $("spUrl").value, device_key: typed($("spKey")), access_client_id: $("spAid").value, access_client_secret: typed($("spAsec")),
-            prompt: $("spPrompt").value, smart_home: $("spHome").checked, tones: $("spTones").checked,
-            silence_end_s: Number($("spSilence").value), max_minutes: Number($("spMax").value), speech_rms: Number($("spRms").value), wake_level: Number($("spWake").value),
-            night_led: $("spNight").checked, night_from: Number($("spNightFrom").value), night_to: Number($("spNightTo").value), night_level: Number($("spNightLevel").value),
-          });
-          toast("Gespeichert");
-          settingsDrawn = false;
-        } catch (err) { toast(`Nicht gespeichert: ${err.message}`); }
-      };
+      drawSettings(s.settings);
     }
     return true;
   };
+
+  // Allgemein: Schalter speichern sofort, der Rest mit „Speichern“ (nur die Felder des jeweiligen Blocks)
+  const put = async (body, msg = "Gespeichert") => {
+    try { await api.put("/speaker/settings", body); toast(msg); return true; } catch (err) { toast(`Nicht gespeichert: ${err.message}`); return false; }
+  };
+  function drawSettings(st) {
+    const box = $("spSettings");
+    box.innerHTML = settingsHtml(st);
+    box.querySelectorAll("[data-sw]").forEach((b) => {
+      b.onclick = async () => {
+        const on = !b.classList.contains("on");
+        b.classList.toggle("on", on);
+        b.setAttribute("aria-checked", on);
+        if (b.dataset.sw === "night_led") $("spNightRow").hidden = !on;
+        if (!(await put({ [b.dataset.sw]: on }, on ? "An" : "Aus"))) { b.classList.toggle("on", !on); b.setAttribute("aria-checked", !on); }
+      };
+    });
+    $("spWake").oninput = () => { $("spWakeVal").textContent = $("spWake").value === "0" ? "Standard" : $("spWake").value; };
+    $("spWake").onchange = () => put({ wake_level: Number($("spWake").value) });
+    $("spSave").onclick = () => put({
+      prompt: $("spPrompt").value, night_from: Number($("spNightFrom").value), night_to: Number($("spNightTo").value), night_level: Number($("spNightLevel").value),
+    });
+    $("spSaveAdv").onclick = async () => {
+      if (await put({ ida_url: $("spUrl").value, device_key: typed($("spKey")), access_client_id: $("spAid").value, access_client_secret: typed($("spAsec")),
+        silence_end_s: Number($("spSilence").value), max_minutes: Number($("spMax").value), speech_rms: Number($("spRms").value) })) {
+        settingsDrawn = false; // neu zeichnen (gesetzt/fehlt)
+      }
+    };
+  }
 
   await refresh();
   const timer = setInterval(async () => { if (!(await refresh())) clearInterval(timer); }, 2000);

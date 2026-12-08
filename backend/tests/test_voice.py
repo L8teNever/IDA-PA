@@ -633,6 +633,19 @@ def test_speaker_block_and_smart_home_without_yes():
     assert vb._needs_yes(plain, "homeassistant_ausschalten")  # normales Gespräch: wie bisher
 
 
+def test_speaker_tasks_without_yes_and_page():
+    from app.services import voice_bridge as vb
+    sess = vb.Session(call_id="w3", agent_id="stella", owner=True, direction="web", number="", purpose="",
+                      speaker={"device": "x", "prompt": "", "smart_home": False})
+    assert not vb._needs_yes(sess, "tasks_create") and not vb._needs_yes(sess, "tasks_done")
+    assert vb._needs_yes(sess, "tasks_delete")  # Löschen fragt weiter
+    plain = vb.Session(call_id="w4", agent_id="stella", owner=True, direction="web", number="", purpose="")
+    assert vb._needs_yes(plain, "tasks_create") == vb.needs_yes("tasks_create")
+    assert "tasks_create" in vb._speaker_block({"device": "x", "prompt": ""})
+    assert vb.speaker_display({"seite": "tasks"})[vb.SPEAKER_KEY] == {"type": "display", "page": "tasks"}
+    assert "clockweather" not in vb.DISPLAY_PAGES
+
+
 def live_session(run_tool):
     from types import SimpleNamespace
     from app.voice.live import LiveSession
