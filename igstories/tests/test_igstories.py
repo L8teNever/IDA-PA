@@ -335,6 +335,30 @@ def test_vpn_down_sends_nothing(monkeypatch, tmp_path):
     assert vpnmod.vpn.proxy().startswith("socks5h://127.0.0.1:")
 
 
+def test_vpn_restarts_tunnel_when_check_fails(monkeypatch, tmp_path):
+    """FRITZ!Box hat nachts eine neue Adresse: der laufende Tunnel kommt nicht mehr durch – neu starten (Endpunkt neu auflösen), dann geht es."""
+    from app import vpn as vpnmod
+    v = vpnmod.Vpn()
+    monkeypatch.setattr(vpnmod.Vpn, "data", property(lambda self: tmp_path))
+    (tmp_path / "wg.conf").write_text("x")
+    monkeypatch.setattr(vpnmod, "parse", lambda t: ("wg", {}))
+
+    class Alive:
+        def poll(self):
+            return None
+    starts, checks = [], iter([vpnmod.VpnError("alte Adresse"), "1.2.3.4"])
+    v.proc = Alive()
+    monkeypatch.setattr(vpnmod.Vpn, "_start", lambda self, wg: starts.append(wg))
+
+    def check(self, endpoint=""):
+        r = next(checks)
+        if isinstance(r, Exception):
+            raise r
+        return r
+    monkeypatch.setattr(vpnmod.Vpn, "_check", check)
+    assert v.ensure() == "1.2.3.4" and starts == ["wg"] and v.ok
+
+
 FRITZ = """[Interface]
 PrivateKey = aGVsbG8=
 Address = 192.168.178.201/24,fd00::201/64

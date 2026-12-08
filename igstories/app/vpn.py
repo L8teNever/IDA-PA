@@ -253,7 +253,13 @@ class Vpn:
                     self.ok = False
                     self._start(parse(self.conf.read_text())[0])
                 if not self.ok or time.time() - self.checked > max_age:
-                    self.exit_ip = self._check()
+                    try:
+                        self.exit_ip = self._check()
+                    except VpnError:
+                        # wireproxy löst den Endpunkt nur beim Start auf. Trennt die FRITZ!Box nachts neu, ändert sich ihre Adresse
+                        # (neue IP bzw. neues IPv6-Präfix) – der alte Tunnel zeigt dann ins Leere. Also neu starten und noch einmal prüfen.
+                        self._start(parse(self.conf.read_text())[0])
+                        self.exit_ip = self._check()
                     self.ok, self.error, self.checked = True, "", time.time()
             except (VpnError, OSError) as e:
                 self.ok, self.error, self.checked = False, str(e)[:300], time.time()
