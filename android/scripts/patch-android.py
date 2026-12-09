@@ -141,6 +141,7 @@ if "IDAChatsNative" not in a:
 
   override fun onWebViewCreate(webView: android.webkit.WebView) {
     super.onWebViewCreate(webView)
+    webView.settings.mediaPlaybackRequiresUserGesture = false   // GIFs im Chat laufen stumm von selbst (wie in WhatsApp)
     Push.pending = intent?.getStringExtra("chat")?.takeIf { it.isNotEmpty() }
     Share.take(intent)   // per „Teilen“ gestartet: die Seite fragt beim Start nach (shareInfo)
     bridge = Bridge(this, webView).also { webView.addJavascriptInterface(it, "IDAChatsNative") }

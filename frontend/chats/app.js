@@ -1836,6 +1836,32 @@ function lastLine(c) {   // "Du: …" / in Gruppen "Name: …" / sonst nur der T
 // früh nachladen (gut eine Bildschirmhöhe vor dem Ende), damit beim Scrollen nichts ruckt oder wartet
 const moreObs = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) { moreObs.disconnect(); loadChats({ more: true }); } }, { root: $("#list"), rootMargin: "0px 0px 1200px 0px" });
 let SHOWN = new Set();   // Zeilen der Liste beim letzten Zeichnen (für das Einblenden neu nachgeladener)
+// Liste neu zeichnen, ohne dass sie springt: drawList läuft oft (online/offline, „schreibt …“, neue Nachricht, Storys). Gleiches wird nicht
+// angefasst; bleibt die Reihenfolge, werden nur die geänderten Zeilen ersetzt. Sonst (Chat rückt nach oben, Karte oben kommt/geht, nächste Seite)
+// bleibt die Stelle, die man gerade sieht, stehen – gemessen an mehreren Zeilen, gewählt wird die Verschiebung, die die meisten teilen.
+function listHtml(L, html) {
+  if (L._html === html && L.firstChild === L._first) return;
+  const t = document.createElement("template"); t.innerHTML = html;
+  const nu = [...t.content.children], old = [...L.children];
+  const key = (el) => el.dataset.id ? `r${el.dataset.id}` : el.id ? `#${el.id}` : el.className;
+  if (L._html !== undefined && L.firstChild === L._first && old.length === nu.length && old.every((o, i) => key(o) === key(nu[i]))) {
+    old.forEach((o, i) => { const src = nu[i].outerHTML; if (o._src !== src) { nu[i]._src = src; o.replaceWith(nu[i]); } });
+  } else {
+    // gemessen mit offsetTop: unabhängig von Animationen und vom Eindrücken (transform) einer Zeile
+    const y = (el) => el.offsetTop - (el.offsetParent === L ? 0 : L.offsetTop);
+    const st = L.scrollTop, at = st > 0 ? [...L.children].filter((el) => el.dataset.id && y(el) + el.offsetHeight > st).slice(0, 6).map((el) => [el.dataset.id, y(el)]) : [];
+    for (const el of nu) el._src = el.outerHTML;
+    L.replaceChildren(...nu);
+    L.scrollTop = st;   // beim Austauschen ist die Liste kurz leer – der Browser setzt die Position dabei zurück
+    if (at.length) {   // nur verschieben, wenn sich mehr als die Hälfte der gemessenen Zeilen einig ist
+      const n = new Map(), by = new Map([...L.children].filter((el) => el.dataset.id).map((el) => [el.dataset.id, el]));
+      for (const [id, y0] of at) { const el = by.get(id); if (el) { const d = y(el) - y0; n.set(d, (n.get(d) || 0) + 1); } }
+      const best = [...n].sort((a, b) => b[1] - a[1])[0];
+      if (best && best[0] && best[1] * 2 > at.length) L.scrollTop += best[0];
+    }
+  }
+  L._html = html; L._first = L.firstChild;
+}
 function drawList() {
   autoTimer();
   if (S.f === "igst" && !S.q) return drawIgList();
@@ -1888,9 +1914,9 @@ function drawList() {
       <span class="pav">${igRing(c, pickAv(c))}${left(c) ? `<span class="cnt">${c.unread}</span>` : ""}${bdayDays(bdayOf(c), 0).length ? '<span class="bdcake" title="Hat heute Geburtstag"><span class="ms">cake</span></span>' : ""}</span>
       <span class="pname"><span>${esc(clean(c.title))}</span>${isMuted(c.id) ? '<span class="ms">notifications_off</span>' : ""}</span></button>`;
   const tiles = showPins ? [...pinned, ...bdayTiles(pinned)] : pinned;   // heute Geburtstag: zusätzlich oben, bleibt aber auch in der Liste
-  $("#list").innerHTML = (tiles.length ? `<div class="pins">${tiles.map(tile).join("")}</div>` : "") + (showPins ? codeCard() : "") + rest.map((c, i) => (qr && i && qr(c) === 4 && qr(rest[i - 1]) < 4 ? '<div class="qsep">Weitere Treffer</div>' : "") + row(c, false)).join("")
+  listHtml($("#list"), (tiles.length ? `<div class="pins">${tiles.map(tile).join("")}</div>` : "") + (showPins ? codeCard() : "") + rest.map((c, i) => (qr && i && qr(c) === 4 && qr(rest[i - 1]) < 4 ? '<div class="qsep">Weitere Treffer</div>' : "") + row(c, false)).join("")
     + (S.q && S.busyQ ? '<div class="more" id="qbusy"><span class="ms">refresh</span></div>' : "")
-    + (S.next ? '<button class="more" id="more" aria-label="Mehr laden"><span class="ms">refresh</span></button>' : "");
+    + (S.next ? '<button class="more" id="more" aria-label="Mehr laden"><span class="ms">refresh</span></button>' : ""));
   SHOWN = new Set(rest.map((c) => c.id));
   moreObs.disconnect(); if ($("#more")) moreObs.observe($("#more"));   // kommt das Ende in Sicht, lädt die nächste Seite von selbst
   pvReapply();
@@ -2483,7 +2509,9 @@ function fileHtml(f, clips = null) {
   const src = esc(f.src || "");
   if (f.kind === "image") {
     const url = mediaUrl(f), d = f.w && f.h ? [f.w, f.h] : DIMS.get(url), r = d ? ` style="aspect-ratio:${d[0]}/${d[1]}"` : "";
-    const img = `<img class="pic ${f.sticker ? "stk" : ""}" loading="lazy" data-a="zoom" data-src="${src}" alt="${esc(f.name || "Bild")}"${r} src="${url}">`;
+    // Sticker: Größe gleich fest (höchstens 160 × 160), sonst ist er vor dem Laden 0 hoch und schiebt den Verlauf
+    const sz = f.sticker && d ? (() => { const k = 160 / Math.max(d[0], d[1]); return ` style="width:${Math.round(d[0] * k)}px;height:${Math.round(d[1] * k)}px"`; })() : r;
+    const img = `<img class="pic ${f.sticker ? "stk" : ""}" loading="lazy" data-a="zoom" data-src="${src}" alt="${esc(f.name || "Bild")}"${sz} src="${url}">`;
     return f.sticker || LOADED.has(url) ? img : `<span class="pl ld">${img}${loadOv(f)}</span>`;
   }
   if (f.kind === "audio") {
@@ -2493,6 +2521,13 @@ function fileHtml(f, clips = null) {
       <div class="wave" role="slider" aria-label="Position in der Sprachnachricht" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(vs.p * 100)}">${bs.map((h, i) => `<i${barOn(i, bs.length, vs.p) ? ' class="on"' : ""} style="height:${h.toFixed(0)}%"></i>`).join("")}<b class="knob" style="left:${(vs.p * 100).toFixed(2)}%"></b></div>
       <span class="dur">${vs.time}</span><button class="spd" data-a="speed" aria-label="Tempo">${speedTxt()}</button>
       <button class="vtbtn ${t ? "has" : ""} ${busy ? "busy" : ""}" data-a="vtext" data-src="${src}" aria-label="Als Text" title="Als Text anzeigen – gedrückt halten: neu umwandeln"${busy ? " disabled" : ""}><span class="ms">${busy ? "progress_activity" : "notes"}</span></button></div>${open && t ? `<div class="vtext" data-src="${src}">${vtextHtml(f, t)}</div>` : busy ? `<div class="vtext vwait"><span class="ms" aria-hidden="true">progress_activity</span>${!PREFS.stt_cf && PREFS.stt_local ? "Wird lokal umgewandelt – kann etwa eine Minute dauern …" : "Wird umgewandelt …"}</div>` : ""}`;
+  }
+  if (f.kind === "video" && f.gif && (f.src || f.local) && !clips) {
+    // GIF (kommt als kurzes Video oder als image/gif): läuft gleich stumm in Schleife, wie in WhatsApp; Tippen öffnet es groß
+    const url = mediaUrl(f), d = f.w && f.h ? [f.w, f.h] : DIMS.get(url), r = d ? ` style="aspect-ratio:${d[0]}/${d[1]}"` : "", pic = (f.mime || "").startsWith("image/");
+    const inner = pic ? `<img class="poster gifp" loading="lazy" alt="" src="${esc(url)}">`
+      : `<video class="poster gifp" muted loop playsinline autoplay preload="auto" tabindex="-1" aria-hidden="true" src="${esc(url)}"></video>`;
+    return `<div class="vid gif ${LOADED.has(url) ? "" : "ld"}"${r}${pic ? "" : ` data-a="video" data-src="${src}" data-mime="${esc(f.mime)}"`}>${LOADED.has(url) ? "" : loadOv(f)}${inner}${pic ? "" : '<span class="ms gifplay">play_arrow</span>'}<i class="giftag">GIF</i></div>`;
   }
   if (f.kind === "video") {
     const r = f.w && f.h ? ` style="aspect-ratio:${f.w}/${f.h}"` : "";
@@ -2633,8 +2668,15 @@ const ALBUMS = new Map();   // ID der ersten Nachricht → alle Dateien des Albu
 const LOADED = new Set();
 // Bildmaße, die Beeper nicht mitliefert: beim ersten Laden gemerkt. Beim Neuzeichnen steht das Bild so gleich in der richtigen Höhe da,
 // statt erst als 180-px-Platzhalter zu kommen und dann zu wachsen (das schob den Verlauf beim Hochscrollen weg).
-const DIMS = new Map();
-document.addEventListener("load", (e) => { const t = e.target; if (t.tagName === "IMG" && t.classList.contains("pic") && t.naturalWidth && t.naturalHeight) DIMS.set(t.getAttribute("src"), [t.naturalWidth, t.naturalHeight]); }, true);
+const DIMS_KEY = "chats-dims", DIMS = (() => { try { return new Map(JSON.parse(localStorage.getItem(DIMS_KEY) || "[]")); } catch { return new Map(); } })();
+let dimsT = 0;
+function dimsSet(url, w, h) {
+  if (!url || url.startsWith("blob:") || DIMS.get(url)?.[0] === w) return;
+  DIMS.delete(url); DIMS.set(url, [w, h]);
+  // höchstens 200 (die Adressen sind lang) – localStorage teilt sich den Platz mit dem Nachrichten-Speicher
+  clearTimeout(dimsT); dimsT = setTimeout(() => { try { localStorage.setItem(DIMS_KEY, JSON.stringify([...DIMS].slice(-200))); } catch { /* voll */ } }, 1500);
+}
+document.addEventListener("load", (e) => { const t = e.target; if (t.tagName === "IMG" && t.classList.contains("pic") && t.naturalWidth && t.naturalHeight) dimsSet(t.getAttribute("src"), t.naturalWidth, t.naturalHeight); }, true);
 const isSnapFile = (f) => /^SNAP-/i.test(f.name || "");
 const loadOv = (f) => `<span class="plov" aria-hidden="true"><span class="ms">${isSnapFile(f) ? "photo_camera" : f.kind === "video" ? "videocam" : "image"}</span><span class="plt">${isSnapFile(f) ? "Snap" : f.kind === "video" ? "Video" : "Bild"} lädt …</span></span>`;
 const vidPosterKey = (f) => f.poster ? mediaUrl({ src: f.poster }) : f.src || f.local ? `${mediaUrl(f)}#t=0.1` : "";
@@ -2644,7 +2686,10 @@ function loadedMedia(el, ok = true) {
   box.classList.remove("ld"); if (!ok) box.classList.add("lderr");
 }
 document.addEventListener("load", (e) => { const t = e.target; if (t.matches?.(".pl > img, .vid > img.poster")) loadedMedia(t); }, true);
-document.addEventListener("loadeddata", (e) => { const t = e.target; if (t.matches?.(".vid > video.poster")) loadedMedia(t); }, true);
+document.addEventListener("loadeddata", (e) => { const t = e.target; if (t.matches?.(".vid > video.poster")) loadedMedia(t); if (t.matches?.("video.gifp")) GIF_OBS.observe(t); }, true);
+// Darf die Seite nicht von selbst abspielen (ältere App: WebView verlangt ein Tippen), steht wieder der Play-Knopf da – Tippen öffnet das GIF
+const gifNo = (v) => v.closest(".vid.gif")?.classList.add("nogo");
+const GIF_OBS = new IntersectionObserver((es) => { for (const x of es) { if (!x.target.isConnected) GIF_OBS.unobserve(x.target); else if (x.isIntersecting) x.target.play().catch(() => gifNo(x.target)); else x.target.pause(); } });
 document.addEventListener("error", (e) => { const t = e.target; if (t.matches?.(".pl > img, .vid > .poster")) loadedMedia(t, false); }, true);
 const vidPoster = (f) => f.poster ? `<img class="poster" loading="lazy" alt="" src="${mediaUrl({ src: f.poster })}">`
   : f.src || f.local ? `<video class="poster" muted playsinline preload="metadata" tabindex="-1" aria-hidden="true" src="${esc(mediaUrl(f))}#t=0.1"></video>` : "";
@@ -2969,7 +3014,11 @@ function setAnchor() {
   let lo = 0, hi = els.length - 1, hit = -1;   // binär suchen: lange Verläufe haben Hunderte Nachrichten, das läuft bei jedem Scrollen
   while (lo <= hi) { const mid = (lo + hi) >> 1; if (els[mid].getBoundingClientRect().bottom > top + 1) { hit = mid; hi = mid - 1; } else lo = mid + 1; }
   // Mehrere Kandidaten: Wird die oberste beim Neuzeichnen Teil eines Stapels (Album, „3×“), hält die nächste die Stelle
-  if (hit >= 0) anchor = [...Array(Math.min(4, els.length - hit)).keys()].map((k) => ({ id: els[hit + k].id, off: els[hit + k].getBoundingClientRect().top - top }));
+  // Lädt beim Hochscrollen ein Bild in der oben angeschnittenen Nachricht, wächst die nach unten – gehalten wird daher zuerst die erste,
+  // die ganz im Bild anfängt; die angeschnittene bleibt als Ersatz dahinter
+  if (hit >= 0 && hit + 1 < els.length && els[hit].getBoundingClientRect().top < top - 1 && els[hit + 1].getBoundingClientRect().top < top + b.clientHeight) hit = [hit + 1, hit];
+  else if (hit >= 0) hit = [hit];
+  if (hit !== -1) { const [h0, alt] = hit; anchor = [...Array(Math.min(4, els.length - h0)).keys()].map((k) => els[h0 + k]).concat(alt !== undefined ? [els[alt]] : []).map((el) => ({ id: el.id, off: el.getBoundingClientRect().top - top })); }
 }
 function holdAnchor() {   // true: Stelle gehalten
   const b = $("#msgs"); if (!b || !anchor) return false;

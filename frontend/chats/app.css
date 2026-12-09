@@ -405,8 +405,8 @@ body.kb .composer, body.kb .recbar { padding-bottom: 8px; }
 @keyframes pagein { from { opacity: 0; transform: translateX(28px); } }
 @keyframes pageback { from { opacity: .4; transform: translateX(-16px); } }
 
-/* Sparsam zeichnen: Chat-Zeilen außerhalb des Bildschirms rechnet der Browser nicht durch */
-.row { content-visibility: auto; contain-intrinsic-size: auto 68px; }
+/* Kein content-visibility auf den Chat-Zeilen: der Browser rechnete Zeilen außerhalb des Bildschirms mit geschätzten 68 px (echt ~64), und nach
+   jedem Neuzeichnen der Liste (online, „schreibt …“, neue Nachricht) wieder neu – die Liste sprang dabei und beim Scrollen um ein paar Pixel je Zeile */
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
@@ -2192,3 +2192,12 @@ body.minitop.lsrch .list { padding-top: calc(var(--minih, 52px) + 12px); }
   .info.hasbg.bgsoft::before { left: calc(-1 * var(--sidew) - var(--infoblur, 40px) * 1.5); }
   body.light .side { background: color-mix(in srgb, #ffffff 86%, transparent); box-shadow: 0 3px 14px rgba(0,0,0,.14), inset 0 0 0 1px rgba(0,0,0,.06); }
 }
+
+/* GIFs laufen gleich (stumm, Schleife); kleines Schild statt Play-Knopf */
+.vid.gif { background: #111; }
+.vid.gif .giftag { position: absolute; left: 8px; bottom: 8px; padding: 1px 7px; border-radius: 8px; background: rgba(0,0,0,.5); color: #fff; font: 600 11px/1.5 inherit; letter-spacing: .04em; pointer-events: none; }
+.vid.gif > img.poster { object-fit: cover; }
+.vid.gif .gifplay { display: none; }
+.vid.gif.nogo .gifplay { display: grid; }   /* Abspielen ging nicht von selbst: Play-Knopf wie bei Videos */
+/* Gesicherte Bilder gelöschter Nachrichten (Snaps): feste Breite, damit die Höhe schon vor dem Laden stimmt (sonst springt der Verlauf) */
+.b .was .pl, .b .was .vid { width: min(280px, 72vw); }
