@@ -2508,9 +2508,9 @@ function bars(key) {   // Wellenform: aus der Adresse abgeleitet, damit sie pro 
 function fileHtml(f, clips = null) {
   const src = esc(f.src || "");
   if (f.kind === "image") {
-    const url = mediaUrl(f), d = f.w && f.h ? [f.w, f.h] : DIMS.get(url), r = d ? ` style="aspect-ratio:${d[0]}/${d[1]}"` : "";
-    // Sticker: Größe gleich fest (höchstens 160 × 160), sonst ist er vor dem Laden 0 hoch und schiebt den Verlauf
-    const sz = f.sticker && d ? (() => { const k = 160 / Math.max(d[0], d[1]); return ` style="width:${Math.round(d[0] * k)}px;height:${Math.round(d[1] * k)}px"`; })() : r;
+    // Größe steht vor dem Laden fest (sonst wächst das Bild beim Laden und schiebt den Verlauf); Sticker höchstens 160 × 160
+    const url = mediaUrl(f), a = mediaAr(f.local ? "" : url, f.w, f.h, f.sticker ? [1, 1] : [4, 5]), r = arStyle(a);
+    const sz = f.sticker ? (() => { const k = 160 / Math.max(a.w, a.h); return ` style="width:${Math.round(a.w * k)}px;height:${Math.round(a.h * k)}px;object-fit:contain"`; })() : r;
     const img = `<img class="pic ${f.sticker ? "stk" : ""}" loading="lazy" data-a="zoom" data-src="${src}" alt="${esc(f.name || "Bild")}"${sz} src="${url}">`;
     return f.sticker || LOADED.has(url) ? img : `<span class="pl ld">${img}${loadOv(f)}</span>`;
   }
@@ -2524,7 +2524,7 @@ function fileHtml(f, clips = null) {
   }
   if (f.kind === "video" && f.gif && (f.src || f.local) && !clips) {
     // GIF (kommt als kurzes Video oder als image/gif): läuft gleich stumm in Schleife, wie in WhatsApp; Tippen öffnet es groß
-    const url = mediaUrl(f), d = f.w && f.h ? [f.w, f.h] : DIMS.get(url), r = d ? ` style="aspect-ratio:${d[0]}/${d[1]}"` : "", pic = (f.mime || "").startsWith("image/");
+    const url = mediaUrl(f), a = mediaAr(url, f.w, f.h, [1, 1]), r = ` style="aspect-ratio:${a.w}/${a.h}"`, pic = (f.mime || "").startsWith("image/");
     const inner = pic ? `<img class="poster gifp" loading="lazy" alt="" src="${esc(url)}">`
       : `<video class="poster gifp" muted loop playsinline autoplay preload="auto" tabindex="-1" aria-hidden="true" src="${esc(url)}"></video>`;
     return `<div class="vid gif ${LOADED.has(url) ? "" : "ld"}"${r}${pic ? "" : ` data-a="video" data-src="${src}" data-mime="${esc(f.mime)}"`}>${LOADED.has(url) ? "" : loadOv(f)}${inner}${pic ? "" : '<span class="ms gifplay">play_arrow</span>'}<i class="giftag">GIF</i></div>`;
@@ -2670,13 +2670,25 @@ const LOADED = new Set();
 // statt erst als 180-px-Platzhalter zu kommen und dann zu wachsen (das schob den Verlauf beim Hochscrollen weg).
 const DIMS_KEY = "chats-dims", DIMS = (() => { try { return new Map(JSON.parse(localStorage.getItem(DIMS_KEY) || "[]")); } catch { return new Map(); } })();
 let dimsT = 0;
+// Seitenverhältnis fürs Zeichnen: aus der Nachricht, sonst gemerkt (frühere Sitzung), sonst geschätzt (def). Geschätzt heißt: das Bild füllt
+// den Rahmen (object-fit: cover) und der Rahmen bleibt so, bis die App neu startet – ein später erkanntes echtes Maß würde sonst beim
+// nächsten Neuzeichnen den Verlauf verschieben.
+const GUESS = new Set();
+function mediaAr(url, w, h, def) {
+  if (w && h) return { w, h, guess: false };
+  const d = url && !GUESS.has(url) ? DIMS.get(url) : null;
+  if (d) return { w: d[0], h: d[1], guess: false };
+  if (url) GUESS.add(url);
+  return { w: def[0], h: def[1], guess: true };
+}
+const arStyle = (a) => ` style="aspect-ratio:${a.w}/${a.h}${a.guess ? ";object-fit:cover" : ""}"`;
 function dimsSet(url, w, h) {
   if (!url || url.startsWith("blob:") || DIMS.get(url)?.[0] === w) return;
   DIMS.delete(url); DIMS.set(url, [w, h]);
   // höchstens 200 (die Adressen sind lang) – localStorage teilt sich den Platz mit dem Nachrichten-Speicher
   clearTimeout(dimsT); dimsT = setTimeout(() => { try { localStorage.setItem(DIMS_KEY, JSON.stringify([...DIMS].slice(-200))); } catch { /* voll */ } }, 1500);
 }
-document.addEventListener("load", (e) => { const t = e.target; if (t.tagName === "IMG" && t.classList.contains("pic") && t.naturalWidth && t.naturalHeight) dimsSet(t.getAttribute("src"), t.naturalWidth, t.naturalHeight); }, true);
+document.addEventListener("load", (e) => { const t = e.target; if (t.tagName === "IMG" && (t.classList.contains("pic") || t.parentElement?.classList.contains("lp-pic")) && t.naturalWidth && t.naturalHeight) dimsSet(t.getAttribute("src"), t.naturalWidth, t.naturalHeight); }, true);
 const isSnapFile = (f) => /^SNAP-/i.test(f.name || "");
 const loadOv = (f) => `<span class="plov" aria-hidden="true"><span class="ms">${isSnapFile(f) ? "photo_camera" : f.kind === "video" ? "videocam" : "image"}</span><span class="plt">${isSnapFile(f) ? "Snap" : f.kind === "video" ? "Video" : "Bild"} lädt …</span></span>`;
 const vidPosterKey = (f) => f.poster ? mediaUrl({ src: f.poster }) : f.src || f.local ? `${mediaUrl(f)}#t=0.1` : "";
@@ -2809,7 +2821,7 @@ const IGOPEN = new Set();   // Beschreibungen, die aufgeklappt sind (Nachrichten
 function igHtml(m, ig, pic) {   // eine Karte: Bild in echtem Seitenverhältnis, darunter Name und Beschreibung (nicht das zugeschnittene Vorschaubild der Seite und nicht die Link-Zeilen)
   const e = embedOf(ig.url), l = !pic && (m.links || []).find((x) => lk(x.url) === lk(ig.url) && (x.img || x.title));
   const img = pic ? mediaUrl(pic) : l?.img ? (l.ext || mediaUrl({ src: l.img })) : "";
-  const w = pic ? pic.w : l?.w, h = pic ? pic.h : l?.h, r = w && h ? ` style="aspect-ratio:${w}/${h}"` : "";
+  const w = pic ? pic.w : l?.w, h = pic ? pic.h : l?.h, r = img ? arStyle(mediaAr(img, w, h, [4, 5])) : "";
   const shot = !img ? "" : pic ? (e?.videoUrl
     ? `<button type="button" class="lp-pic" data-a="igvideo" data-url="${esc(ig.url)}"><img loading="lazy" alt=""${r} src="${img}"><span class="ms">play_arrow</span></button>`
     : `<button type="button" class="lp-pic" data-a="zoom" data-src="${esc(pic.src)}"><img loading="lazy" alt=""${r} src="${img}"></button>`)
@@ -2819,7 +2831,7 @@ function igHtml(m, ig, pic) {   // eine Karte: Bild in echtem Seitenverhältnis,
 }
 function lpHtml(l, pic = null) {   // pic: Vorschaubild aus dem Anhang (schärfer als das der Webseite)
   const e = embedOf(l.url), img = pic ? mediaUrl(pic) : l.img ? (l.ext || mediaUrl({ src: l.img })) : "";
-  const w = pic ? pic.w : l.w, h = pic ? pic.h : l.h, r = w && h ? ` style="aspect-ratio:${w}/${h}"` : "";
+  const w = pic ? pic.w : l.w, h = pic ? pic.h : l.h, r = img ? arStyle(mediaAr(img, w, h, [191, 100])) : "";   // ohne Maß: übliches Vorschaubild 1,91 : 1
   const shot = img ? (e ? `<button type="button" class="lp-pic" data-a="${e.videoUrl ? "igvideo" : "embed"}" data-url="${esc(l.url)}"><img loading="lazy" alt=""${r} src="${img}"><span class="ms">${e.play ? "play_arrow" : "open_in_full"}</span></button>`
     : pic ? `<button type="button" class="lp-pic" data-a="zoom" data-src="${esc(pic.src)}"><img loading="lazy" alt=""${r} src="${img}"></button>`
     : `<a class="lp-pic" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer"><img loading="lazy" alt=""${r} src="${img}"></a>`) : "";
@@ -3031,7 +3043,23 @@ function holdAnchor() {   // true: Stelle gehalten
   return true;
 }
 const keepPlace = () => { if (atBottom) pinEnd(); else holdAnchor(); };
-const growth = new ResizeObserver(keepPlace);
+// Messpunkt „verschoben“: wächst oder schrumpft eine sichtbare Nachricht, während man liest (nicht ganz unten, nicht gleich nach dem Zeichnen),
+// meldet die App, was darin steckt – damit sich findet, was den Verlauf noch verschiebt. Höchstens 8 Meldungen pro Sitzung.
+const GH = new WeakMap();
+let ghN = 0, drawnAt = 0;
+function growthSeen(es) {
+  const b = $("#msgs"); if (!b || ghN >= 8) return;
+  const top = b.getBoundingClientRect().top, bot = top + b.clientHeight;
+  for (const x of es) {
+    const el = x.target, h = Math.round(x.contentRect.height), was = GH.get(el); GH.set(el, h);
+    if (was === undefined || Math.abs(h - was) < 24 || atBottom || performance.now() - drawnAt < 1500 || !el.id?.startsWith("m-")) continue;
+    const r = el.getBoundingClientRect(); if (r.bottom < top || r.top > bot) continue;
+    const inner = el.querySelector(".pl, .pic, .vid, .lp, .stack, .voice, .vtext, .poll, .rq, .was, .igcard");
+    diag("verschoben", { dh: h - was, h, net: el.dataset.net || "", what: inner ? inner.className.slice(0, 60) : (el.querySelector(".b")?.className || "").replace(/\s+/g, " ").slice(0, 60), img: !!el.querySelector("img:not([style*=aspect-ratio])") });
+    if (++ghN >= 8) return;
+  }
+}
+const growth = new ResizeObserver((es) => { growthSeen(es); keepPlace(); });
 document.fonts?.ready.then(keepPlace);
 let drawn = { id: null, ids: new Set() };
 let olderObs = null, olderBusy = false;
@@ -3111,6 +3139,7 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
   else if (!(prevAnchor && (anchor = prevAnchor) && holdAnchor())) { if (prevAnchor) diag("anker-weg", { older: false, merged: !!cur()?.merged }); box.scrollTop = prevTop; }   // an derselben Nachricht bleiben, nicht nur an denselben Pixeln
   setAnchor();
   growth.disconnect(); growth.observe(box); for (const c of box.children) growth.observe(c);
+  drawnAt = performance.now();
   olderObs?.disconnect(); olderObs = null;
   if ($("#older")) { olderObs = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting) && !keepBusy()) loadMsgs({ older: true }); }, { root: box, rootMargin: "400px 0px 0px 0px" }); olderObs.observe($("#older")); }
   if (!box.dataset.pin) { box.dataset.pin = 1; for (const ev of ["load", "loadedmetadata", "error"]) box.addEventListener(ev, keepPlace, true); }
