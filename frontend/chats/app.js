@@ -374,6 +374,9 @@ const SEEN_KEY = "chats-seen";
 const seen = (() => { try { const o = JSON.parse(localStorage.getItem(SEEN_KEY) || "{}"); for (const k in o) o[k] = String(o[k]).replace(/^\d+\|/, ""); return o; } catch { return {}; } })();
 const saveSeen = () => { try { localStorage.setItem(SEEN_KEY, JSON.stringify(seen)); } catch {} };
 const left = (c) => (c && c.unread && !(c.id in seen && (c.at || "") <= seen[c.id]) ? c.unread : 0);   // ungelesen, bis markiert (oder Neues kommt)
+let SUM_OK = null;   // „Zusammenfassen“: bietet der Server das an? (null = noch nicht gefragt, sumCheck)
+const SUM_BTN = '<button class="chip sumb" data-a="sum"><span class="ms">auto_awesome</span>Zusammenfassen</button>';
+const sumWant = (c) => SUM_OK === true && !!c && !ownChat(c.id) && left(c) > 3;
 function markSeen(c) { if (c) seen[c.id] = c.at || ""; }
 function unSeen(c) { for (const x of [c, ...(c.merged || [])]) delete seen[x.id]; saveSeen(); }
 async function markRead(c, snaps = false) {   // snaps: Knopf „Als gesehen markieren“ – öffnet Snaps auch bei „Nur per Knopf“
@@ -2392,14 +2395,24 @@ function setFilterKeep(on) {
   else if (S.id && S.only) FILT[S.id] = S.only;
   saveFilt(); redrawSett();
 }
+// Erste neue Nachricht in L (älteste zuerst) bei nu ungelesenen: vom Ende zurück, höchstens bis zur letzten eigenen. -1 = keine
+function newFrom(L, nu) {
+  let x = L.length;
+  for (let k = 0; k < nu && x > 0 && !L[x - 1].mine; k++) x--;
+  return x < L.length ? x : -1;
+}
 function readBar(c) {
-  return left(c) ? `<div class="readbar" id="readbar"><button class="chip" data-a="seen">Als gelesen markieren</button></div>` : "";
+  return left(c) ? `<div class="readbar" id="readbar"><button class="chip" data-a="seen">Als gelesen markieren</button>${sumWant(c) ? SUM_BTN : ""}</div>` : "";
 }
 function refreshReadBar() {   // nur bei echtem Wechsel anfassen – sonst flackert die Leiste bei jedem Neuzeichnen der Liste
   const c = cur(), old = $("#readbar:not(.out)"), want = !!left(c);
   if (old && !want) { old.classList.add("out"); setTimeout(() => old.remove(), 200); }
   if (!want) { const u = $("#unsep:not(.out)"); if (u) { u.classList.add("out"); setTimeout(() => u.remove(), 260); } }
   const d = $("#dock"); if (d && want && !old) d.insertAdjacentHTML("afterbegin", readBar(c));
+  if (old && want) {   // die Leiste steht schon: nur den Knopf „Zusammenfassen“ nachziehen, wenn mehr (oder weniger) neu ist
+    const b = old.querySelector("[data-a=sum]");
+    if (sumWant(c) && !b) old.insertAdjacentHTML("beforeend", SUM_BTN); else if (!sumWant(c) && b) b.remove();
+  }
   const ub = $("#unseenBtn"); if (ub) ub.hidden = want;
 }
 async function openChat() {
@@ -2417,6 +2430,7 @@ async function openChat() {
       <span class="recdot"></span><span class="rectime" id="rectime">0:00</span><div class="recwave" id="recwave"></div>
       <button class="icon-btn" type="button" data-rec="pause" aria-label="Pause"><span class="ms">pause</span></button>
       <button class="send" type="button" data-rec="send" aria-label="Sprachnachricht senden"><span class="ms">send</span></button></div></div>`;
+  sumCheck();
   if (waChat(cur())) waLoad(S.id).catch(() => {});   // Online-Punkt am Profilbild und „zuletzt online“ unter dem Namen
   pvScope();   // Privat-Modus: gilt ab jetzt für diesen Chat (oder nicht)
   bgApply();   // Hintergrund dieses Chats (liegt im Gerät, sofort da)
@@ -2797,12 +2811,13 @@ const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } 
 // Instagram-Story (Erwähnung, Antwort, Reaktion): Beeper liefert Bild/Video + „https://instagram.com/stories/<name>/<id>?… Mentioned you in their story“.
 // Daraus wird eine Karte wie bei geteilten Beiträgen: Story-Bild hochkant, darunter wer was gemacht hat – ohne den rohen Link.
 const IG_STORY = /(https?:\/\/(?:www\.)?instagram\.com\/stories\/([a-z0-9._]{1,30})\/(\d+)[^\s)]*)/i;
+const IG_STORY_ALL = /\(\s*https?:\/\/(?:www\.)?instagram\.com\/stories\/[^\s)]*\s*\)|https?:\/\/(?:www\.)?instagram\.com\/stories\/[^\s)]*/gi;
 function igStory(m) {
   if (m?.story) return { feed: true, url: `https://www.instagram.com/stories/${m.story.user}/${m.story.pk}/`, user: m.story.user, what: "feed", note: m.story.caption || "",
     name: m.story.name || m.story.user, close: !!m.story.close, state: m.story.state || "live", expires: m.story.expires || "", liked: !!m.story.liked, pk: m.story.pk, saved: !!m.story.saved };
   if (!m || m.deleted || m.pending || !m.text) return null;
   const x = IG_STORY.exec(m.text); if (!x) return null;
-  let rest = m.text.replace(x[1], "").trim(), what = "story";
+  let rest = m.text.replace(IG_STORY_ALL, " ").trim(), what = "story";   // der Link kommt oft doppelt: „Link (Link?reel_id=…)“
   const phr = [[/mentioned you in (?:their|his|her) story/i, "mention"], [/replied to (?:your|their) story/i, "reply"], [/reacted (?:with \S+ )?to (?:your|their) story/i, "react"]];
   for (const [re, k] of phr) if (re.test(rest)) { what = k; rest = rest.replace(re, "").trim(); break; }
   return { url: x[1], user: x[2], what, note: rest.replace(/^[:\s–-]+/, "").trim() };
@@ -3120,14 +3135,14 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
   if (!L.length) html += `<div class="empty">${only ? `Keine Nachrichten über ${esc(netName((cur().merged.find((x) => x.id === only) || {}).network))} – oben rechts den Filter ändern.` : "Noch keine Nachrichten."}</div>`;
   const lastMine = [...L].reverse().find((m) => m.mine && !m.deleted && !m.pending && !isSys(m))?.id;
   // Trennlinie über der ersten ungelesenen Nachricht (wie in Beeper), solange der Chat nicht als gelesen markiert ist
-  let unFrom = -1;
-  { const cc = cur(), nu = only ? 0 : left(cc); if (nu) { let k = 0; for (let x = L.length - 1; x >= 0; x--) { if (L[x].mine) { unFrom = x + 1; break; } unFrom = x; if (++k === nu) break; } if (unFrom >= L.length) unFrom = -1; } }
+  let unFrom = only ? -1 : newFrom(L, left(cur()));
   const dedupe = dedupeOn(); DUPS.clear();
+  let gap = false;   // zwischen dieser Blase und der davor steht etwas (Tag, „ungelesen“, „Gesehen“): die zitierte ist dann nicht „direkt darüber“
   for (let i = 0; i < L.length; i++) {
     const m = L[i];
-    if (unFrom >= 0 && i >= unFrom) { html += `<div class="unsep" id="unsep"><span>${left(cur())} ungelesen</span></div>`; unFrom = -1; }
+    if (unFrom >= 0 && i >= unFrom) { html += `<div class="unsep" id="unsep"><span>${left(cur())} ungelesen</span></div>`; unFrom = -1; gap = true; }
     const k = m.at ? dayKey(m.at) : last;
-    if (k !== last) { last = k; html += `<div class="day" data-at="${esc(m.at)}">${esc(fmtDay.format(new Date(m.at)))}</div>`; }
+    if (k !== last) { last = k; gap = true; html += `<div class="day" data-at="${esc(m.at)}">${esc(fmtDay.format(new Date(m.at)))}</div>`; }
     let j = i, files = null;   // Bilder-/Video-Folge vom selben Absender innerhalb von 3 Minuten → ein Stapel
     CLIPS.delete(m.id); ALBUMS.delete(m.id);
     // Gleiche Nachricht mehrmals hintereinander: nur die neueste zeigen, mit „n×“ (vor dem Album, sonst würden gleiche Bilder ein Stapel)
@@ -3147,10 +3162,12 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
     const p = L[i - 1];   // Name nur an der ersten Nachricht einer Folge vom selben Absender
     const lm = L.slice(i, j + 1).some((x) => x.id === lastMine);
     // Antworten: mehrere hintereinander auf dieselbe Nachricht zeigen das Zitat nur einmal; steht die zitierte direkt darüber, gar nicht
-    const rmode = !m.reply_to || m.deleted || !p || isSys(p) ? "" : p.reply_to === m.reply_to && !p.deleted && p.mine === m.mine && p.sender_id === m.sender_id ? "cont" : p.id === m.reply_to ? (p.mine === m.mine ? "adj" : "adjx") : "";   // adjx: Zitierte steht direkt darüber, aber auf der anderen Seite – nur ein kurzer Haken zur Mitte (kein Strich quer über den Chat)
-    html += agentRow(show);
+    const who = agentRow(show); if (who) gap = true;
+    const rmode = gap || !m.reply_to || m.deleted || !p || isSys(p) ? "" : p.reply_to === m.reply_to && !p.deleted && p.mine === m.mine && p.sender_id === m.sender_id ? "cont" : p.id === m.reply_to ? (p.mine === m.mine ? "adj" : "adjx") : "";   // adjx: Zitierte steht direkt darüber, aber auf der anderen Seite – nur ein kurzer Haken zur Mitte (kein Strich quer über den Chat)
+    html += who;
     html += bubble(show, !n || isSys(n) || n.mine || n.sender_id !== m.sender_id || (n.at && dayKey(n.at) !== k), files, !p || isSys(p) || p.mine || p.sender_id !== m.sender_id || (p.at && dayKey(p.at) !== k), rmode);
     if (lm) html += seenRow(seenOf(L, lastMine));
+    gap = lm;
     i = j;
   }
   html += schedHtml();   // Später senden: Geplantes steht als gestrichelte Blase ganz unten
@@ -3230,6 +3247,7 @@ $("#conv").addEventListener("click", (e) => {
   }
   if (a.dataset.a === "igslike") { const m = S.msgs.find((x) => x.id === a.dataset.id); return m && storyLike(m); }
   if (a.dataset.a === "seen") return markRead(cur());
+  if (a.dataset.a === "sum") return sumSheet();
   if (a.dataset.a === "unseen") return markUnread(cur());
   if (a.dataset.a === "rx") { const m = S.msgs.find((x) => x.id === a.dataset.id); return m && toggleReaction(m, a.dataset.k); }
   if (a.dataset.a === "cancel") return S.edit ? setEdit(null) : setReply(null);
@@ -5553,25 +5571,26 @@ function aiSheet(tab) {
 const AI_CTX_KEY = "chats-ai-ctx", AI_CTX = [[1, "Nur letzte"], [10, "10"], [30, "30"], [100, "100"]];
 const aiCtxN = () => { try { const n = +localStorage.getItem(AI_CTX_KEY); return AI_CTX.some(([k]) => k === n) ? n : 30; } catch { return 30; } };
 const ctxOk = (m) => !m.deleted && !m.pending && !m.sys;
-async function ctxMsgs(n) {
+async function ctxMsgs(n, ok = ctxOk) {
   const id = S.id;
-  let list = (S.msgs || []).filter(ctxOk), cursor = S.oldest, more = S.more;
+  let list = (S.msgs || []).filter(ok), cursor = S.oldest, more = S.more;
   for (let i = 0; list.length < n && more && cursor && i < 8; i++) {
     try {
       const d = await api(`/chats/${encodeURIComponent(id)}/messages?cursor=${encodeURIComponent(cursor)}&direction=before`);
       const have = new Set(list.map((m) => m.id));
-      list = [...(d.items || []).filter((m) => ctxOk(m) && !have.has(m.id)), ...list];
+      list = [...(d.items || []).filter((m) => ok(m) && !have.has(m.id)), ...list];
       cursor = d.oldest; more = d.more;
     } catch { break; }
   }
   return list;
 }
-const replyCtx = (n = 30, src = S.msgs || []) => src.filter(ctxOk).slice(-n).map((m) => {
+const ctxLine = (m) => {   // eine Nachricht für die KI: wer und was (Sprachnachrichten als Text, Bilder als Hinweis)
   const f = m.files?.[0], tr = f?.kind === "audio" ? (S.voice[f.src] || f.transcript || "") : "";
   const media = !f ? "" : f.kind === "audio" ? `[Sprachnachricht${tr ? `: ${tr}` : ""}]` : f.sticker ? "[Sticker]" : f.kind === "image" ? "[Foto]" : f.kind === "video" ? "[Video]" : "[Datei]";
   const text = [media, m.text || ""].filter(Boolean).join(" ").trim();
   return { who: m.mine ? "Ich" : clean(m.sender || "") || clean(cur()?.title || "") || "Andere", text: text.slice(0, 1000) };
-}).filter((x) => x.text);
+};
+const replyCtx = (n = 30, src = S.msgs || []) => src.filter(ctxOk).slice(-n).map(ctxLine).filter((x) => x.text);
 function aiReply() {
   const ta = $("#txt"); if (!ta) return;
   closeMenu(); hideFix();
@@ -5637,6 +5656,99 @@ function aiReply() {
   document.body.append(d);
   if (ctxN > context.length && S.more) { ctxBusy = true; draw(); ctxMsgs(ctxN).then((list) => { ctxBusy = false; context = replyCtx(ctxN, list); if (d.isConnected) ask(); }); }
   else ask();
+}
+
+// ---------------- Neue Nachrichten zusammenfassen ----------------
+// Bei mehr als 3 neuen Nachrichten (sumWant) steht neben „Als gelesen markieren“ der Knopf „Zusammenfassen“: das neueste Haiku (über IDA) nennt das Wichtigste und offene
+// Fragen. Die KI gibt nur Nummern an, Absender und Zeit kommen aus den echten Nachrichten; Antippen springt hin. Als gelesen gilt dadurch nichts.
+const SUM_MAX = 200, SUMS = new Map();   // SUMS: Chat → { key, res } – erneutes Öffnen fragt nicht noch einmal
+const fmtSum = new Intl.DateTimeFormat("de-DE", { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+async function sumCheck() {   // kann der Server das? (der alte Python-Server nicht) – offline beim Start: beim nächsten Chat noch einmal
+  if (SUM_OK !== null) return;
+  try { SUM_OK = (await api("/korrektur/zusammenfassung")).zusammenfassung === true; } catch (e) { if (e.status === 404) SUM_OK = false; }
+  if (SUM_OK && S.id && $(".chead")) refreshReadBar();
+}
+async function sumMsgs(nu) {   // die neuen Nachrichten und ein paar davor; was nicht geladen ist, wird geholt (ohne den Chat zu ändern)
+  const ok = (m) => !m.pending && !m.typing && !memberNoise(m), want = Math.min(nu, SUM_MAX);
+  let L = (S.msgs || []).filter(ok);
+  if (L.length < want && !L.some((m) => m.mine)) L = await ctxMsgs(want, ok);
+  const from = newFrom(L, want); if (from < 0) return { neu: [], davor: [] };
+  const use = (m) => ctxOk(m) && ctxLine(m).text;
+  return { neu: L.slice(from).filter(use), davor: L.slice(0, from).filter(use).slice(-8) };
+}
+// „morgen“ in einer Nachricht von gestern ist heute: das rechnet die App aus, die KI verrechnet sich dabei
+const SUM_DAYS = [["vorgestern", -2], ["gestern", -1], ["heute", 0], ["morgen", 1], ["übermorgen", 2]], fmtSumDay = new Intl.DateTimeFormat("de-DE", { weekday: "long", day: "2-digit", month: "2-digit" });
+function sumDays(m) {
+  const at = m.at ? new Date(m.at) : null, now = new Date(); if (!at || dayKey(at) === dayKey(now)) return "";
+  const words = new Set(ctxLine(m).text.toLowerCase().match(/\p{L}+/gu) || []), plus = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, 12);
+  const out = SUM_DAYS.filter(([w]) => words.has(w)).map(([w, n]) => {
+    const t = plus(at, n), rel = SUM_DAYS.find(([, k]) => dayKey(plus(now, k)) === dayKey(t))?.[0];
+    return `„${w}“ = ${fmtSumDay.format(t)}${rel ? `, von jetzt aus ${rel}` : ""}`;
+  });
+  return out.length ? ` {${out.join("; ")}}` : "";
+}
+const sumText = (m) => {   // wie ctxLine, Umfragen mit ihren Antworten
+  const l = ctxLine(m), p = m.poll && typeof m.poll === "object" ? m.poll : null;
+  const hint = sumDays(m);
+  return { who: l.who.slice(0, 80), text: (p ? `[Umfrage] ${p.q || m.text || ""} – ${(p.opts || []).map((o) => `${o.t} (${o.n})`).join(", ")}` : m.poll ? `[Umfrage] ${l.text}` : l.text).slice(0, 1000 - hint.length) + hint };
+};
+function sumGo(m) {   // zur Nachricht springen; steckt sie in einem Stapel, zu dessen Blase
+  if (activeOnly() && m.chat !== activeOnly()) setOnly("");
+  const i = S.msgs.findIndex((x) => x.id === m.id), at = (k) => S.msgs[k] && document.getElementById(`m-${S.msgs[k].id}`);
+  if (i < 0) return gotoMsg(S.id, m.id);
+  let el = at(i); for (let k = 1; !el && k < 12; k++) el = at(i - k) || at(i + k);
+  if (el) { el.scrollIntoView({ block: "center", behavior: "smooth" }); el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1600); }
+}
+function sumSheet() {
+  const c = cur(), id = S.id, nu = left(c); if (!nu) return;
+  closeMenu(); hideFix();
+  const name = clean(c.title || "");
+  let neu = [], res = null, err = "", seq = 0;
+  const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
+  d.innerHTML = `<div class="ctx-back"></div><div class="sheet fwd aish kai sum">
+    <div class="kai-top"><span class="kai-logo" aria-hidden="true"><span class="ms">auto_awesome</span></span><div class="kai-tt"><b>Zusammenfassung</b><small></small></div>
+      <button class="icon-btn" data-x="close" aria-label="Schließen"><span class="ms">close</span></button></div>
+    <div class="kai-body" aria-live="polite"></div>
+    <div class="kai-foot"><button type="button" class="kai-btn ghost" data-x="again" disabled><span class="ms">refresh</span>Neu</button><button type="button" class="kai-btn" data-x="seen"><span class="ms">done_all</span>Als gelesen markieren</button></div></div>`;
+  const body = d.querySelector(".kai-body"), sub = d.querySelector(".kai-tt small");
+  const meta = (nr) => {   // wer und wann, aus den echten Nachrichten
+    const ms = nr.map((n) => neu[n - 1]).filter(Boolean); if (!ms.length) return "";
+    const who = [...new Set(ms.map((m) => ctxLine(m).who))], at = ms[0].at ? new Date(ms[0].at) : null;
+    const t = !at ? "" : dayKey(at) === dayKey(new Date()) ? fmtTime.format(at) : fmtSum.format(at);
+    return [who.slice(0, 3).join(", ") + (who.length > 3 ? ` +${who.length - 3}` : ""), t].filter(Boolean).join(" · ");
+  };
+  const row = (p) => { const m = meta(p.nr || []);
+    return `<button type="button" class="sum-row" ${m ? `data-n="${p.nr[0]}"` : "disabled"}><span class="sum-t">${esc(p.text)}</span>${m ? `<small>${esc(m)}</small>` : ""}</button>`; };
+  const part = (icon, title, list) => (list.length ? `<div class="sum-h"><span class="ms">${icon}</span>${title}</div>${list.map(row).join("")}` : "");
+  const draw = () => {
+    sub.textContent = [name, neu.length ? `${neu.length} neue ${neu.length === 1 ? "Nachricht" : "Nachrichten"}${nu > SUM_MAX ? ` von ${nu}` : ""}` : "", res?.model].filter(Boolean).join(" · ");
+    d.querySelector("[data-x=again]").disabled = !res && !err;
+    body.innerHTML = err ? `<div class="kai-err"><span class="ms">error</span>${esc(err)}</div>` : !res ? kaiTyping
+      : `${res.kurz ? `<p class="sum-k">${esc(res.kurz)}</p>` : ""}${part("help", "Offen für dich", res.fragen)}${part("star", "Das Wichtigste", res.punkte)}`;
+  };
+  const ask = async (again) => {
+    const my = ++seq; res = null; err = ""; draw();
+    try {
+      const l = await sumMsgs(nu); if (my !== seq || !d.isConnected) return;
+      neu = l.neu; if (!neu.length) throw new Error("Keine neuen Nachrichten mit Text gefunden");
+      draw();
+      const items = neu.map((m) => ({ ...sumText(m), at: m.at ? fmtSum.format(new Date(m.at)) : "" })), key = JSON.stringify(items), old = SUMS.get(id);
+      const r = !again && old?.key === key ? old.res : await api("/korrektur/zusammenfassung", { method: "POST", body: JSON.stringify({ name: name.slice(0, 120), me: [...new Set(["Simon", ...myNames()])].join(", ").slice(0, 80), jetzt: fmtSum.format(new Date()),
+        context: l.davor.map(sumText), neu: items }) });
+      SUMS.set(id, { key, res: r });
+      if (my === seq) res = r;
+    } catch (e) { if (my === seq) err = navigator.onLine === false ? "Kein Internet" : e.message || "Ging nicht"; }
+    if (my === seq && d.isConnected) draw();
+  };
+  d.addEventListener("click", (e) => {
+    const n = e.target.closest("[data-n]")?.dataset.n, x = e.target.closest("[data-x]")?.dataset.x;
+    if (n) { const m = neu[n - 1]; closeMenu(); return void setTimeout(() => { if (S.id === id) sumGo(m); }, 60); }
+    if (x === "again") return ask(true);
+    if (x === "seen") { closeMenu(); return markRead(c); }
+    if (x === "close" || e.target.classList.contains("ctx-back")) closeMenu();
+  });
+  document.body.append(d);
+  ask();
 }
 
 // ---------------- Später senden ----------------

@@ -211,6 +211,49 @@ async fn ohne_oberflaeche_gibt_es_nur_die_api() {
     assert_eq!(r.status(), 200);
 }
 
+/// Neu in Rust: „Zusammenfassen“ – Grenzen, ohne IDA, Weitergabe an IDA und „kein Modell frei“
+#[tokio::test]
+async fn neue_nachrichten_zusammenfassen() {
+    use serde_json::{json, Value};
+    const PATH: &str = "/api/v1/korrektur/zusammenfassung";
+    async fn post(st: &Shared, body: Value) -> (u16, Value) {
+        let rq = Request::post(PATH).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap();
+        let r = app::router(st.clone()).oneshot(rq).await.unwrap();
+        (r.status().as_u16(), serde_json::from_slice(&to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap())
+    }
+    // Ersatz für IDA: gibt zurück, was ankam; bei „voll“ ist kein Modell frei
+    let ida = axum::Router::new().route(
+        PATH,
+        axum::routing::post(|body: String| async move {
+            let b: Value = serde_json::from_str(&body).unwrap();
+            let ok = b["name"] != "voll";
+            json!({"ok": ok, "kurz": b["neu"][0]["at"], "punkte": [{"text": b["neu"][0]["who"], "nr": [1]}], "fragen": [{"text": b["me"], "nr": []}], "model": "Haiku"}).to_string()
+        }),
+    );
+    let lis = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", lis.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(lis, ida).await.unwrap() });
+
+    let (tmp, data, data2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    make_frontend(tmp.path());
+    let st = state(tmp.path(), data.path(), &[("ida_url", &url)]);
+    let ohne = state(tmp.path(), data2.path(), &[("ida_url", "")]);
+    let m = json!({"who": "Ferit", "at": "Do., 09:41", "text": "Treffen um 18 Uhr"});
+
+    let (_, b) = req(&st, Method::GET, PATH, &[]).await;
+    assert_eq!(serde_json::from_slice::<Value>(&b).unwrap(), json!({"zusammenfassung": true}));
+    let (_, b) = req(&ohne, Method::GET, PATH, &[]).await;
+    assert_eq!(serde_json::from_slice::<Value>(&b).unwrap(), json!({"zusammenfassung": false}));
+
+    let (s, d) = post(&st, json!({"name": "Gruppe", "me": "Simon", "neu": [m]})).await;
+    assert_eq!((s, d), (200, json!({"kurz": "Do., 09:41", "punkte": [{"text": "Ferit", "nr": [1]}], "fragen": [{"text": "Simon", "nr": []}], "model": "Haiku"})));
+    assert_eq!(post(&st, json!({"name": "voll", "neu": [m]})).await.0, 503);
+    assert_eq!(post(&ohne, json!({"neu": [m]})).await.0, 409);
+    assert_eq!(post(&st, json!({"neu": []})).await.0, 400);
+    assert_eq!(post(&st, json!({"neu": vec![m.clone(); 201]})).await.0, 422);
+    assert_eq!(post(&st, json!({"neu": [{"text": "x".repeat(1001)}]})).await.0, 422);
+}
+
 #[tokio::test]
 async fn aenderungen_machen_die_liste_ungueltig() {
     let (tmp, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

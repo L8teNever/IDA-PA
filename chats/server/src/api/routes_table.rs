@@ -166,3 +166,9 @@ pub const ROUTES: &[(&str, &str, &str, &str)] = &[
     ("export", "GET", "/api/v1/export/{jid}", "status"),
     ("export", "GET", "/api/v1/export/{jid}/file", "file"),
 ];
+
+/// Neu in Rust (docs/CHATS-RUST-ROUTEN.md): Routen, die es in Python nicht gibt. Werden nach `ROUTES` durchsucht.
+pub const NEW_ROUTES: &[(&str, &str, &str, &str)] = &[
+    ("neu", "GET", "/api/v1/korrektur/zusammenfassung", "zusammenfassung_da"),
+    ("neu", "POST", "/api/v1/korrektur/zusammenfassung", "zusammenfassung"),
+];

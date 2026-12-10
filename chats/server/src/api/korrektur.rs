@@ -98,6 +98,29 @@ struct AntwortReq {
     runden: Vec<RundeReq>,
 }
 
+#[derive(Deserialize)]
+struct NeuReq {
+    #[serde(default)]
+    who: String,
+    #[serde(default)]
+    at: String,
+    #[serde(default)]
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct SummaryReq {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    me: String,
+    #[serde(default)]
+    jetzt: String,
+    #[serde(default)]
+    context: Vec<FixCtx>,
+    neu: Vec<NeuReq>,
+}
+
 // ---------------- Text zerlegen wie Pythons `re` (Unicode-\w, -\s, -\d) ----------------
 /// `[^\W\d_]`: Buchstabe (auch Zahlzeichen wie „²“, die keine Dezimalziffern sind)
 fn is_letter(c: char) -> bool {
@@ -663,6 +686,44 @@ pub async fn korrektur_antwort(st: Shared, r: Req) -> ApiResult<Response> {
         return Err(ApiError::new(503, "Gerade kein KI-Modell frei"));
     }
     Ok(json_resp(&json!({"vorschlaege": v})))
+}
+
+/// Neu in Rust: Daran erkennt die Oberfläche, dass es „Zusammenfassen“ gibt (der Python-Server kennt die Route nicht).
+pub async fn zusammenfassung_da(st: Shared, _r: Req) -> ApiResult<Response> {
+    Ok(json_resp(&json!({"zusammenfassung": !ida_base(&st).is_empty()})))
+}
+
+/// Neu in Rust: „Zusammenfassen“ neben „Als gelesen markieren“. Die neuen Nachrichten kommen von der Oberfläche, IDA fragt das neueste Haiku.
+/// `nr` in der Antwort zählt ab 1 in `neu`. Ändert nichts am Chat, auch nicht „gelesen“.
+pub async fn zusammenfassung(st: Shared, r: Req) -> ApiResult<Response> {
+    let b: SummaryReq = r.json()?;
+    let raw = r.raw();
+    let l = |k: &str| [json!("body"), json!(k)];
+    max_len(&l("name"), &b.name, 120)?;
+    max_len(&l("me"), &b.me, 80)?;
+    max_len(&l("jetzt"), &b.jetzt, 40)?;
+    check_ctx(&b.context, 20, &raw)?;
+    max_items(&l("neu"), b.neu.len(), 200, &raw["neu"])?;
+    for (i, m) in b.neu.iter().enumerate() {
+        let at = |k: &str| [json!("body"), json!("neu"), json!(i), json!(k)];
+        max_len(&at("who"), &m.who, 80)?;
+        max_len(&at("at"), &m.at, 40)?;
+        max_len(&at("text"), &m.text, 1000)?;
+    }
+    if b.neu.is_empty() {
+        return Err(ApiError::new(400, "Keine neuen Nachrichten"));
+    }
+    if ida_base(&st).is_empty() {
+        return Err(ApiError::new(409, "IDA ist nicht verbunden"));
+    }
+    let neu: Vec<Value> = b.neu.iter().map(|m| json!({"who": m.who, "at": m.at, "text": m.text})).collect();
+    let dump = json!({"name": b.name, "me": b.me, "jetzt": b.jetzt, "context": b.context.iter().map(FixCtx::dump).collect::<Vec<_>>(), "neu": neu});
+    let d = ida_post(&st, "/api/v1/korrektur/zusammenfassung", &dump).await?;
+    if !d.get("ok").is_some_and(truthy) {
+        return Err(ApiError::new(503, "Gerade kein KI-Modell frei"));
+    }
+    let list = |k: &str| d.get(k).filter(|v| v.is_array()).cloned().unwrap_or_else(|| json!([]));
+    Ok(json_resp(&json!({"kurz": str_of(d.get("kurz"))?, "punkte": list("punkte"), "fragen": list("fragen"), "model": str_of(d.get("model"))?})))
 }
 
 #[cfg(test)]

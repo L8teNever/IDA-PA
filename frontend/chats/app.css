@@ -598,9 +598,13 @@ body.kb .composer, body.kb .recbar { padding-bottom: 8px; }
 .chead .cinfo .t { flex: 0 1 auto; min-width: 0; }
 .chead .cinfo .t b { line-height: 1.2; }
 .chead .cinfo .t small { display: block; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.readbar { display: flex; justify-content: center; padding: 2px 10px 0; background: none; border: 0; animation: slideup .22s var(--ease-out, ease); }
+.readbar { display: flex; justify-content: center; gap: 8px; padding: 2px 10px 0; background: none; border: 0; animation: slideup .22s var(--ease-out, ease); }
 .readbar .chip { border: 1px solid var(--line); background: color-mix(in srgb, var(--surface) 70%, transparent); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
   color: var(--accent); border-radius: 999px; padding: 10px 26px; font-size: 14px; font-weight: 500; box-shadow: none; }
+.readbar .sumb { display: inline-flex; align-items: center; gap: 6px; animation: pop .18s ease-out; }
+.readbar .sumb .ms { font-size: 18px; }
+.readbar:has(.sumb) .chip { padding: 10px 16px; white-space: nowrap; }
+@media (max-width: 380px) { .readbar:has(.sumb) .chip { padding: 9px 11px; font-size: 13px; } .readbar:has(.sumb) { gap: 6px; padding-inline: 6px; } }
 .unsep { display: flex; align-items: center; gap: 10px; margin: 12px -4px 6px; font-size: 12px; color: var(--muted); }
 .unsep::before, .unsep::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .msgs { padding-top: calc(env(safe-area-inset-top) + 72px); padding-bottom: calc(var(--dockh, 76px) + 8px); }
@@ -772,7 +776,8 @@ body.kb .dock .recbar { margin-bottom: 8px; }
 .rqrow.me.l .rqline { width: 30px; }
 .bw.isrep { margin-top: 0; }
 /* Zitierte Nachricht direkt darüber: nur ein kurzer Bogen unter ihr, der zur Antwort hin abbiegt (kein doppeltes Zitat) */
-.rqrow.adj { height: 16px; margin-top: 0; padding: 0; }
+.rqrow.adj { flex: none; height: 16px;   /* ohne flex: none drückt der volle Verlauf die leere Zeile auf 0, vom Bogen bleibt ein Strich */
+  margin-top: 0; padding: 0; }
 .rqrow.adj .rqline { top: -2px; bottom: 2px; width: 16px; }
 .rqrow.adj.l .rqline { left: 14px; right: auto; border: 0; border-left: 2px solid; border-bottom: 2px solid; border-color: inherit; border-radius: 0 0 0 10px; }
 .rqrow.adj.l.grp .rqline { left: 48px; }
@@ -898,10 +903,15 @@ html, body { max-width: 100%; }
 .sheet.picksheet button.on > .ms:first-child { color: var(--accent); }
 .sheet.picksheet .pk-ok { flex: none; font-size: 22px; color: var(--accent); }
 /* Erwähnungen: @Name farbig, an dich gerichtet zusätzlich hinterlegt; Blase mit Erwähnung von dir bekommt einen Rand */
-.ment { font-weight: 600; color: var(--accent); }
+.ment { font-weight: 600; color: var(--acc, var(--accent)); }
 .b.me .ment { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
-.ment.me { background: color-mix(in srgb, var(--accent) 22%, transparent); border-radius: 6px; padding: 0 3px; }
-.b.atme { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 70%, transparent); }
+.ment.me { background: color-mix(in srgb, var(--acc, var(--accent)) 22%, transparent); border-radius: 6px; padding: 0 3px; }
+/* Rand in der Farbe der App (Instagram, Messenger: ihr Verlauf) statt im Akzent */
+.b.atme { position: relative; }
+.b.atme::after { content: ""; position: absolute; inset: 0; padding: 2px; border-radius: inherit; background: var(--ring, var(--acc, var(--accent))); pointer-events: none;
+  -webkit-mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+[data-net]:not([data-net=""]) { --ring: var(--acc); }
+[data-net=instagram][data-net], [data-net=messenger][data-net] { --ring: var(--nb); }
 .mentbox { display: flex; flex-direction: column; margin: 0 10px 6px; padding: 4px; border-radius: 20px; max-height: 260px; overflow-y: auto; animation: slideup .2s var(--ease-out); }
 .mentbox[hidden] { display: none; }
 .mentbox button { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border: 0; background: none; color: inherit; font: inherit; text-align: left; border-radius: 14px; cursor: pointer; }
@@ -1860,7 +1870,7 @@ body.light .ig-btn.danger { color: #b91c1c; background: color-mix(in srgb, #ef44
 .sv-reply .sv-like .ms { font-size: 26px; }
 /* Antwort auf die Nachricht direkt darüber von der anderen Seite: kurzer Haken von der Antwort hoch Richtung Mitte (kein Zitat, kein langer Strich) */
 .rqrow.adj.x { --rqc: color-mix(in srgb, var(--on-surface) 28%, transparent); }
-.rqrow.adj.x .rqline { top: -2px; bottom: 2px; width: 22px; border: 0; }
+.rqrow.adj.x .rqline { top: 2px; bottom: -4px; width: 22px; border: 0; }   /* reicht bis an die Blase der Antwort */
 .rqrow.adj.x.them .rqline { left: 14px; right: auto; border-left: 2px solid var(--rqc); border-top: 2px solid var(--rqc); border-radius: 10px 0 0 0; }
 .rqrow.adj.x.them.grp .rqline { left: 48px; }
 .rqrow.adj.x.me .rqline { right: 14px; left: auto; border-right: 2px solid var(--rqc); border-top: 2px solid var(--rqc); border-radius: 0 10px 0 0; }
@@ -2001,7 +2011,17 @@ body.light ::-webkit-scrollbar-thumb:hover { background-color: rgba(0,0,0,.35); 
 .kai-wait { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 92px; color: var(--muted); font-size: 14px; padding: 0 14px; }
 .kai-wait[hidden] { display: none; }
 .kai-wait .kai-typing { background: none; }
-@media (prefers-reduced-motion: reduce) { .kai-typing i, .kai-card, .kai-me { animation: none; } }
+/* Neue Nachrichten zusammenfassen */
+.sum-k { margin: 2px 4px 4px; font-size: 15.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.sum-h { display: flex; align-items: center; gap: 6px; margin: 6px 4px 0; font-size: 13px; font-weight: 600; color: var(--accent); }
+.sheet.kai .sum-h .ms { font-size: 17px; }
+.sheet.kai .sum-row { flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; padding: 11px 14px; border-radius: 16px; text-align: left;
+  background: var(--surface-high); color: var(--on-surface); font-size: 15px; line-height: 1.4; animation: slideup .22s var(--ease-out, ease) both; }
+.sheet.kai .sum-row:not(:disabled):hover { background: color-mix(in srgb, var(--on-surface) 6%, var(--surface-high)); }
+.sum-t { white-space: pre-wrap; overflow-wrap: anywhere; }
+.sum-row small { color: var(--muted); font-size: 12.5px; }
+.sheet.sum .kai-btn:not(.ghost) { flex: 2; }
+@media (prefers-reduced-motion: reduce) { .kai-typing i, .kai-card, .kai-me, .sum-row, .sumb { animation: none; } }
 
 /* ---------- Tastenkürzel (Einstellungen → Tastenkürzel) ---------- */
 .kbd { display: inline-flex; gap: 3px; flex: none; margin-left: auto; }

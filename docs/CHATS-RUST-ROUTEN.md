@@ -424,3 +424,12 @@ Gebaut: `src/snapdb.rs`, `src/igstories.rs`, `src/whatsapp.rs`, `src/birthdays.r
 - **birthdays:** `casefold()` ist für die abweichenden Fälle (ß, ẞ, ς, ſ, Ligaturen, İ) von Hand nachgebaut, sonst `to_lowercase`.
 - **whatsapp:** Online-Zeiten (`online`, `untracked`) kommen immer als Gleitkommazahlen (Python mischt `int` und `float`); JSON-Werte sind gleich groß.
 - **Fehlertexte mit Python-Klassennamen** (`Instagram-Dienst nicht erreichbar: ConnectError`): Rust nennt `ConnectError`, `ReadTimeout` oder `RemoteProtocolError`, je nach reqwest-Fehler.
+
+## Neu in Rust
+
+Funktionen ohne Gegenstück in Python (Plan, Phase 6). Sie stehen in `NEW_ROUTES` (`routes_table.rs`), haben eigene Rust-Tests und fehlen im Vergleichslauf.
+
+| Route | Funktion | Test |
+|---|---|---|
+| `GET /api/v1/korrektur/zusammenfassung` | `korrektur::zusammenfassung_da`: `{zusammenfassung: true}`, wenn IDA verbunden ist | `tests/http.rs::neue_nachrichten_zusammenfassen` |
+| `POST /api/v1/korrektur/zusammenfassung` | `korrektur::zusammenfassung`: neue Nachrichten → Überblick, Punkte, offene Fragen | ebenda |

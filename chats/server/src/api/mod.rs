@@ -476,6 +476,8 @@ fn handler(module: &str, name: &str) -> Option<Handler> {
         ("api", "korrektur") => h!(korrektur::korrektur),
         ("api", "korrektur_stil") => h!(korrektur::korrektur_stil),
         ("api", "korrektur_antwort") => h!(korrektur::korrektur_antwort),
+        ("neu", "zusammenfassung_da") => h!(korrektur::zusammenfassung_da),
+        ("neu", "zusammenfassung") => h!(korrektur::zusammenfassung),
         ("org", "get_org") => h!(crate::org::get_org),
         ("org", "get_names") => h!(crate::org::get_names),
         ("org", "put_chat_name") => h!(crate::org::put_chat_name),
@@ -514,7 +516,7 @@ pub enum Routed {
 /// Starlette: der erste volle Treffer gewinnt; gibt es nur Teiltreffer, zählt der erste (405 mit dessen Methode).
 pub fn route(method: &Method, path: &str) -> Routed {
     let mut partial: Option<&'static str> = None;
-    for (module, m, pattern, name) in routes_table::ROUTES {
+    for (module, m, pattern, name) in routes_table::ROUTES.iter().chain(routes_table::NEW_ROUTES) {
         if let Some(params) = match_pattern(pattern, path) {
             if m == &method.as_str() {
                 return Routed::Hit(module, name, params);
