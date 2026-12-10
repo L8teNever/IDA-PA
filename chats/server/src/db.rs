@@ -73,6 +73,7 @@ pub fn init_schema(c: &Connection) -> Result<(), rusqlite::Error> {
     keep_schema(c)?;
     ig_schema(c)?;
     c.execute_batch("CREATE TABLE IF NOT EXISTS wa_seen (id TEXT PRIMARY KEY, ts REAL NOT NULL)")?;
+    c.execute_batch("CREATE TABLE IF NOT EXISTS wa_typed (id TEXT PRIMARY KEY, at REAL NOT NULL)")?;
     schedule_schema(c)?;
     stats_schema(c)?;
     Ok(())
@@ -288,7 +289,7 @@ mod tests {
         init_schema(&c).unwrap();
         init_schema(&c).unwrap();
         let n: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'", [], |r| r.get(0)).unwrap();
-        assert_eq!(n, 44); // + snap_keep (snapkeep.rs), chat_flags (flags.rs)
+        assert_eq!(n, 45); // + snap_keep (snapkeep.rs), chat_flags (flags.rs), wa_typed (whatsapp.rs)
         let v: String = c.query_row("SELECT v FROM chat_stats_meta WHERE k='schema_v'", [], |r| r.get(0)).unwrap();
         assert_eq!(v, "3");
     }

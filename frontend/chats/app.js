@@ -22,7 +22,7 @@ if (PV.start) PV.on = true;   // „Beim Öffnen der App an“
 const PEEK = new Map();   // Schlüssel → Timer (0 = solange die Maus drauf ist)
 const TRAY = [];   // Ablage im Eingabefeld: { file, key, url } (siehe trayAdd)
 let KEEP_META = false;   // Knopf über dem Senden-Knopf: Fotos dieses Mal MIT Standort/Kamera-Daten senden (sonst entfernt der Server sie); nach dem Senden wieder aus
-const S = { chats: [], next: null, q: "", f: "all", id: null, only: "", pins: [], pinI: 0, pinNote: "", msgs: [], more: false, oldest: null, seq: 0, sending: false, reply: null, edit: null, voice: {}, vwords: {}, vopen: {}, vbusy: {} };
+const S = { chats: [], primary: [], next: null, q: "", f: "all", id: null, only: "", pins: [], pinI: 0, pinNote: "", msgs: [], more: false, oldest: null, seq: 0, sending: false, reply: null, edit: null, voice: {}, vwords: {}, vopen: {}, vbusy: {} };
 
 const fmtDay = new Intl.DateTimeFormat("de-DE", { weekday: "long", day: "2-digit", month: "long" });
 const fmtDayY = new Intl.DateTimeFormat("de-DE", { weekday: "short", day: "2-digit", month: "long", year: "numeric" });
@@ -156,7 +156,7 @@ window.addEventListener("popstate", () => {
 // Zurück schließt sie, ein Neuladen oder ein geteilter Link öffnet sie wieder.
 let OV = null;   // Schließen-Funktion des offenen Vollbilds (ohne Verlauf anzufassen)
 const ovBase = () => urlFor(readUrl());
-const readOv = () => /^chat\/[^/]+\/(foto|video|bild|album|loeschen|story)(?:\/|$)/.test(location.pathname.slice(BASE.length)) || /^(bild|story)$/.test(location.pathname.slice(BASE.length));
+const readOv = () => /^chat\/[^/]+\/(foto|video|bild|album|loeschen|story)(?:\/|$)/.test(location.pathname.slice(BASE.length)) || /^(?:filter\/[^/]+\/)?(bild|story)$/.test(location.pathname.slice(BASE.length));
 function ovPath(sub) { const b = ovBase(); return `${b}${b.endsWith("/") ? "" : "/"}${sub}`; }
 function ovOpen(sub, close) {
   const path = ovPath(sub), was = OV;
@@ -357,6 +357,7 @@ async function loadChats({ more = false, quiet = false, keep = quiet, merge = fa
     else if (more) { S.chats = S.chats.concat(d.items.filter((c) => !had.has(c.id))); S.next = d.next; S.edge = d.edge || null; S.paged = true; }
     else if (keep && S.paged) S.chats = d.items.concat(S.chats.filter((c) => !got.has(c.id)));   // ältere Seiten bleiben, S.next auch
     else { S.chats = d.items; S.next = d.next; S.edge = d.edge || null; S.paged = false; S.full = !(S.f === "unread" && !S.q) && S.f !== "archive" && !S.q; }
+    if (S.full && !S.q && S.f !== "archive") S.primary = S.chats;
     const before = SHOWN;
     drawList(); cacheList();
     if (!more && !S.q) { loadIda(); loadUntis(); prefetchFresh(d.items); }
@@ -485,10 +486,12 @@ async function loadPins() {
 // Am Tag selbst steht die Person oben bei den angepinnten Chats (mit Kuchen), eine Woche vorher zeigt der Chat-Kopf einen Kuchen-Knopf,
 // die Kontaktinfo nennt Geburtstag und besondere Tage. Der Dienst ordnet die Kontakte den Chats zu (Nummer, E-Mail, eindeutiger Name).
 let BDAY = (() => { try { return JSON.parse(localStorage.getItem("chats-bday") || "[]"); } catch { return []; } })(), bdayT = 0;
+let BDAY_ALL = (() => { try { const a = JSON.parse(localStorage.getItem("chats-bday-all") || "null"); return Array.isArray(a) ? a : BDAY; } catch { return BDAY; } })();
+let bdayOn = true, bdayLoaded = false;
 async function loadBdays() {
   try {
-    const d = await api("/birthdays"); BDAY = d.items || []; bdayT = Date.now();
-    try { localStorage.setItem("chats-bday", JSON.stringify(BDAY)); } catch {}
+    const d = await api("/birthdays"); BDAY = d.items || []; BDAY_ALL = d.all || d.items || []; bdayOn = d.on !== false; bdayLoaded = true; bdayT = Date.now();
+    try { localStorage.setItem("chats-bday", JSON.stringify(BDAY)); localStorage.setItem("chats-bday-all", JSON.stringify(BDAY_ALL)); } catch {}
     drawList(); if (S.id && $(".chead")) { $(".chead").outerHTML = head(); toChip(); }
     if ($("#info")) redrawInfo();
   } catch { /* dann bleibt der letzte Stand */ }
@@ -507,6 +510,7 @@ function bdayOf(c) {   // Eintrag für einen Chat (auch zusammengeführt: ein Tr
 function bdayDays(b, max = 400) { return (b?.days || []).map((d) => ({ ...d, ...bdayIn(d) })).filter((d) => d.n <= max).sort((x, y) => x.n - y.n); }
 const bdayWhen = (n) => n === 0 ? "heute" : n === 1 ? "morgen" : n === 2 ? "übermorgen" : `in ${n} Tagen`;
 const fmtBday = new Intl.DateTimeFormat("de-DE", { weekday: "short", day: "numeric", month: "long" });
+const BDAY_MONTHS = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
 function bdayLine(d, name) {   // [Titel, Hinweis]
   const bd = d.art === "Geburtstag";
   return [bd ? `${d.n === 0 ? "Hat heute" : `Hat ${bdayWhen(d.n)}`} Geburtstag` : `${d.art} ${bdayWhen(d.n)}`,
@@ -521,6 +525,80 @@ function bdayTiles(pinned) {   // heute: Personen mit Geburtstag/besonderem Tag 
     out.push({ ...c, title: c.title && !/^(Chat|Unbekannt)$/.test(c.title) ? c.title : b.name, bday: true });
   }
   return out;
+}
+function bdayChatOf(b) {   // passender Chat für Profilbild und Klick (zusammengeführte Gruppe zuerst)
+  const ids = b?.chats || []; if (!ids.length) return null;
+  for (const id of ids) { const g = grpOf(id); if (g) { const c = rowChat(g.id); return { id: g.id, avId: c?.av || g.id, chat: c }; } }
+  for (const id of ids) { const c = known(id); if (c) return { id: c.id, avId: c.av || c.id, chat: c }; }
+  return { id: ids[0], avId: ids[0], chat: null };
+}
+function bdayEntries() {   // alle Personen mit eingetragenem Geburtstag (für die Unterseite „Geburtstage“ & Zähler)
+  const out = [];
+  for (const b of BDAY_ALL) {
+    const raw = (b.days || []).find((x) => x.art === "Geburtstag"); if (!raw) continue;
+    const chat = bdayChatOf(b), name = clean(b.name || chat?.chat?.title || "Unbekannt");
+    out.push({ name, day: { ...raw, ...bdayIn(raw) }, chat });
+  }
+  return out;
+}
+const bdayTodayCount = () => bdayEntries().filter((e) => e.day.n === 0).length;
+const bdaySoonCount = () => bdayEntries().filter((e) => e.day.n <= 7).length;
+function drawBdayList() {
+  const L = $("#list");
+  fbtnState();
+  if (bdayLoaded && !bdayOn) {
+    listHtml(L, '<div class="empty"><span class="ms">cake</span>Google-Kontakte sind nicht verbunden.</div>');
+    return;
+  }
+  const all = bdayEntries(), q = S.q.trim(), nq = norm(q);
+  if (!all.length) {
+    listHtml(L, `<div class="empty"><span class="ms">cake</span>${bdayLoaded ? "Keine Geburtstage in deinen Google-Kontakten eingetragen." : "Lädt …"}</div>`);
+    return;
+  }
+  const hit = (e) => {
+    const mName = BDAY_MONTHS[e.day.month - 1] || "", dd = String(e.day.day).padStart(2, "0"), mm = String(e.day.month).padStart(2, "0");
+    const extra = e.chat?.chat ? `${e.chat.chat.title || ""} ${nameOf(e.chat.id)}` : "";
+    return norm(`${e.name} ${extra} ${mName} ${e.day.day}.${e.day.month}.${e.day.year || ""} ${dd}.${mm}.${e.day.year || ""}`).includes(nq);
+  };
+  const items = nq ? all.filter(hit) : all;
+  if (nq && !items.length) {
+    listHtml(L, `<div class="empty"><span class="ms">search_off</span>Kein Geburtstag zu „${esc(q)}“ gefunden.</div>`);
+    return;
+  }
+  const avOf = (e) => `<span class="bdav">${avatar(e.name, e.chat ? e.chat.avId : "")}${e.day.n === 0 ? '<span class="bdcake" title="Hat heute Geburtstag"><span class="ms">cake</span></span>' : ""}</span>`;
+  const pill = (d, always = false) => d.n === 0 ? '<span class="bdpill now">Heute</span>' : d.n === 1 ? '<span class="bdpill soon">Morgen</span>' : d.n === 2 ? '<span class="bdpill soon">Übermorgen</span>' : d.n <= 14 ? `<span class="bdpill soon">In ${d.n} T.</span>` : always ? `<span class="bdpill">In ${d.n} T.</span>` : "";
+  let html = "";
+  if (!nq) {
+    html += `<div class="bdhead"><span class="bdhic"><span class="ms">cake</span></span><div class="bdht"><b>Geburtstage</b><small>${all.length} ${all.length === 1 ? "Person" : "Personen"}</small></div></div>`;
+    const byNext = [...all].sort((a, b) => a.day.n - b.day.n || a.name.localeCompare(b.name, "de"));
+    const upcoming = [];
+    for (const e of byNext) {
+      if (e.day.n === 0 || upcoming.length < 3 || (upcoming.length < 6 && e.day.n === upcoming[upcoming.length - 1].day.n)) upcoming.push(e);
+      else break;
+    }
+    if (upcoming.length) {
+      const card = (e) => {
+        const d = e.day, sub = [fmtBday.format(d.at), d.years ? `wird ${d.years}` : ""].filter(Boolean).join(" · ");
+        return `<div class="bdcard${d.n === 0 ? " today" : ""}${e.chat ? " tap" : ""}"${e.chat ? ` data-bchat="${esc(e.chat.id)}" role="button" tabindex="0"` : ""}>${avOf(e)}<div class="bdinfo"><div class="rtitle">${esc(e.name)}</div><div class="bdsub">${esc(sub)}</div></div><div class="bdend">${pill(d, true)}${e.chat ? '<span class="ms bdgo" aria-hidden="true">chat</span>' : ""}</div></div>`;
+      };
+      html += `<div class="bdsec"><div class="bdst">Als Nächstes</div><div class="bdnext">${upcoming.map(card).join("")}</div></div>`;
+    }
+  }
+  const curMonth = bdayToday().getMonth() + 1;
+  const byMonth = new Map();
+  for (const e of items) { const list = byMonth.get(e.day.month) || []; list.push(e); byMonth.set(e.day.month, list); }
+  const row = (e) => {
+    const d = e.day, born = `${d.day}. ${BDAY_MONTHS[d.month - 1]}${d.year ? ` ${d.year}` : ""}`, sub = [born, d.years ? `wird ${d.years}` : ""].filter(Boolean).join(" · ");
+    const right = pill(d, false) || `<span class="bdday">${d.day}.</span>`;
+    return `<div class="bdp${d.n === 0 ? " today" : ""}${e.chat ? " tap" : ""}"${e.chat ? ` data-bchat="${esc(e.chat.id)}" role="button" tabindex="0"` : ""}>${avOf(e)}<div class="bdinfo"><div class="rtitle">${esc(e.name)}</div><div class="bdsub">${esc(sub)}</div></div><div class="bdend">${right}${e.chat ? '<span class="ms bdgo" aria-hidden="true">chat</span>' : ""}</div></div>`;
+  };
+  for (let m = 1; m <= 12; m++) {
+    const list = byMonth.get(m); if (!list?.length) continue;
+    list.sort((a, b) => a.day.day - b.day.day || a.name.localeCompare(b.name, "de"));
+    html += `<div class="bdm"><div class="bdmh${!nq && m === curMonth ? " cur" : ""}"><span>${BDAY_MONTHS[m - 1]}</span>${!nq && m === curMonth ? '<span class="bdcur">aktuell</span>' : ""}<span class="bdmc">${list.length}</span></div><div class="bdmlist">${list.map(row).join("")}</div></div>`;
+  }
+  listHtml(L, `<div class="bdpage">${html}</div>`);
+  pvReapply();
 }
 function bdayBtn() {
   const d = bdayDays(bdayOf(cur()), 7)[0]; if (!d) return "";
@@ -2020,6 +2098,7 @@ function drawList() {
   if (SWP?.on) { SWP.redraw = true; return; }   // eine Zeile wird gerade gewischt: nicht unter dem Finger austauschen
   autoTimer();
   if (S.f === "igst" && !S.q) return drawIgList();
+  if (S.f === "bday") return drawBdayList();
   const pinIds = new Set(PINS.map((p) => p.id)), showPins = S.f === "all" && !S.q;
   const pinned = showPins ? collapse(PINS.map((p) => { const c = known(p.id); return c ? { ...c, pinned: true } : p; })) : [];
   const pinGrp = new Set(pinned.map((c) => c.id));
@@ -2060,6 +2139,7 @@ function drawList() {
   document.title = n ? `(${n}) Chats` : "Chats";
   const ib = $("#idabtn"); if (ib) ib.classList.toggle("unread", !!(IDA && left(IDA)));
   if (navigator.setAppBadge) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
+  fbtnState();
   if (!rest.length && !pinned.length && !S.next) {
     const [ic, t] = S.q ? ["search_off", S.busyQ ? "Suche …" : "Nichts gefunden."] : lb ? ["label", `Noch niemand in „${esc(lb.name)}“. Chat lange drücken → Listen.`]
       : S.f === "hidden" ? ["visibility", "Nichts ausgeblendet."] : S.f === "unread" ? ["done_all", "Alles gelesen."] : S.f === "open" ? ["mark_chat_read", "Alles beantwortet."] : S.f === "later" ? ["bookmark", "Nichts für später. Chat auf der Startseite nach rechts wischen."] : S.f === "wait" ? ["hourglass_top", "Du wartest auf nichts. Chat auf der Startseite nach links wischen."] : S.f === "snap" ? ["photo_camera", "Keine Snapchat-Chats."] : S.f === "wast" ? ["motion_photos_on", WA.state && WA.state !== "verbunden" ? "WhatsApp ist nicht verbunden (Einstellungen → Konten & Dienste)." : "Gerade hat niemand einen Status."] : ["forum", "Keine Chats."];
@@ -2083,6 +2163,8 @@ function drawList() {
 }
 $("#list").addEventListener("click", (e) => {
   if (e.target.closest("#more")) return loadChats({ more: true });
+  const bdav = e.target.closest(".bdav .av"); if (bdav && avatarBig(bdav)) return;
+  const bdc = e.target.closest("[data-bchat]"); if (bdc) return go(bdc.dataset.bchat);
   const igc = e.target.closest("[data-igchat]"); if (igc) return go(igc.dataset.igchat);
   const igt = e.target.closest("[data-igt]"); if (igt) return igtView(igt.dataset.igt, igt);
   const lc = e.target.closest(".lcode");
@@ -2106,38 +2188,95 @@ $("#list").addEventListener("click", (e) => {
   if (isComm(r.dataset.id)) return commSheet(r.dataset.id);
   go(r.dataset.id);
 });
+$("#list").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  const bdc = e.target.closest("[data-bchat]");
+  if (bdc) { e.preventDefault(); go(bdc.dataset.bchat); }
+});
 // Filter (Alle / Ungelesen / Unbeantwortet / Ausgeblendet / Archiv / eigene Listen) hinter dem Filter-Knopf links in der Leiste unten; das Menü klappt nach oben auf
-const FILTERS = [["all", "forum", "Alle"], ["unread", "mark_chat_unread", "Ungelesen"], ["open", "reply", "Unbeantwortet"], ["later", "bookmark", "Später antworten"], ["wait", "hourglass_top", "Warte auf Antwort"], ["snap", "photo_camera", "Snapchat"], ["wast", "motion_photos_on", "Status"], ["igst", "auto_stories", "Instagram"], ["hidden", "visibility_off", "Ausgeblendet"], ["archive", "archive", "Archiv"]];
+const FILTERS = [["all", "forum", "Alle"], ["unread", "mark_chat_unread", "Ungelesen"], ["open", "reply", "Unbeantwortet"], ["later", "bookmark", "Später antworten"], ["wait", "hourglass_top", "Warte auf Antwort"], ["snap", "photo_camera", "Snapchat"], ["wast", "motion_photos_on", "Status"], ["igst", "auto_stories", "Instagram"], ["bday", "cake", "Geburtstage"], ["hidden", "visibility_off", "Ausgeblendet"], ["archive", "archive", "Archiv"]];
 const filters = () => [...FILTERS, ...ORG.labels.map((l) => [`l:${l.id}`, "label", l.name])];
-// Punkt am Filter-Knopf und im Menü: jemand hat eine Story (Instagram) oder einen Status (WhatsApp), den du noch nicht gesehen hast
-const storyNew = (f) => f === "wait" ? collapse([...S.chats, ...PINS]).some(answered) : f === "igst" ? !!IG_TRAY.enabled && (IG_TRAY.items || []).some((it) => igtLive(it) && !igtSeen(it)) : f === "wast" && [...WA_CHATS.values()].some((x) => !x.seen);
+// Ausgangsliste für Zähler im Filter-Menü: auch im Archiv oder in der Suche gilt die normale Hauptliste (S.primary)
+function filterBase() {
+  const main = !S.q && S.f !== "archive" && (S.full || S.f !== "unread") ? S.chats : (S.primary || []);
+  const src = !S.q && S.f === "unread" && !S.full ? [...S.chats, ...main.filter((c) => !S.chats.some((x) => x.id === c.id))] : main;
+  const ids = new Set(src.map((c) => c.id));
+  const pins = PINS.map((p) => known(p.id) || p).filter((c) => c && !ids.has(c.id));
+  for (const c of pins) ids.add(c.id);
+  const extra = extraRows().filter((c) => !ids.has(c.id));
+  return commCollapse(collapse([...src, ...pins, ...extra]));
+}
+const waUnseenCount = () => [...WA_CHATS.values()].filter((x) => { const it = WA_INFO.get(x.id)?.items; return it ? !it.every((s) => s.seen) : !x.seen; }).length;
+const igUnseenCount = () => IG_TRAY.enabled ? (IG_TRAY.items || []).filter((it) => igtLive(it) && !igtSeen(it)).length : 0;
+function filterCounts() {
+  const base = filterBase(), byId = new Map();
+  for (const c of base) { byId.set(c.id, c); for (const m of c.merged || []) byId.set(m.id, c); }
+  const out = new Map(), put = (k, n, cls = "") => { if (n > 0) out.set(k, { n, cls }); };
+  put("unread", base.filter(left).length);
+  put("open", base.filter(unanswered).length);
+  const flagCount = (kind) => {
+    const seenIds = new Set();
+    for (const f of FLAGS) {
+      if (f.kind !== kind) continue;
+      const c = byId.get(f.id);
+      if (kind === "later" && c && flagAfter(c, f)?.mine) continue;
+      seenIds.add(c?.id || grpOf(f.id)?.id || f.id);
+    }
+    return seenIds.size;
+  };
+  put("later", flagCount("later"));
+  const waitN = flagCount("wait"), waitAns = base.filter(answered).length;
+  put("wait", waitN, waitAns > 0 ? "" : "muted");
+  put("snap", base.filter((c) => isSnapChat(c) && snapNew(c)).length, "snap");
+  put("wast", waUnseenCount(), "wast");
+  put("igst", igUnseenCount(), "igst");
+  const bdToday = bdayTodayCount(), bdSoon = bdaySoonCount();
+  if (bdToday > 0) put("bday", bdToday, "bday now");
+  else if (bdSoon > 0) put("bday", bdSoon, "bday");
+  for (const l of ORG.labels) put(`l:${l.id}`, base.filter((c) => inLabel(l, c) && left(c)).length);
+  return out;
+}
+// Punkt am Filter-Knopf: jemand hat eine Story (Instagram), einen Status (WhatsApp), Geburtstag heute oder auf „Warte auf Antwort“ geantwortet
+const storyNew = (f) => f === "wait" ? filterBase().some(answered) : f === "igst" ? igUnseenCount() > 0 : f === "wast" ? waUnseenCount() > 0 : f === "bday" && bdayTodayCount() > 0;
+function fmenuHtml() {
+  const fs = filters(), counts = filterCounts();
+  const badge = (f) => { const b = counts.get(f); return b ? `<span class="fcnt${b.cls ? ` ${b.cls}` : ""}" aria-label="${b.n}">${b.n > 99 ? "99+" : b.n}</span>` : ""; };
+  const btn = ([f, ic, t]) => `<button data-f="${esc(f)}" class="${S.f === f ? "on" : ""}"><span class="ms">${ic}</span><span class="fl">${esc(t)}</span>${badge(f)}${S.f === f ? '<span class="ms tick">check</span>' : ""}</button>`;
+  return `${fs.slice(0, FILTERS.length).map(btn).join("")}${fs.length > FILTERS.length ? `<div class="fsep"></div>${fs.slice(FILTERS.length).map(btn).join("")}` : ""}<div class="fsep"></div><button data-f="+"><span class="ms">new_label</span>Neue Liste …</button>`;
+}
 function fbtnState() {
-  const b = $("#fbtn"), f = filters().find((x) => x[0] === S.f), neu = storyNew("igst") || storyNew("wast") || storyNew("wait");
+  const b = $("#fbtn"); if (!b) return;
+  const f = filters().find((x) => x[0] === S.f), neu = storyNew("igst") || storyNew("wast") || storyNew("wait") || storyNew("bday");
   b.classList.toggle("on", S.f !== "all"); b.classList.toggle("neu", neu);
   b.setAttribute("aria-label", `Filter: ${f ? f[2] : "Alle"}${neu ? " (Neues)" : ""}`);
+  const fm = $("#ctx .fmenu"); if (fm) { const h = fmenuHtml(); if (fm.innerHTML !== h) fm.innerHTML = h; }
 }
 function setFilter(f, push = true) {
   if (f === S.f) return;
-  if (push && onListUrl()) pushView({ ...(history.state || {}), filt: true }, "", f === "all" ? BASE : `${BASE}filter/${encodeURIComponent(f)}`);
+  const wasLsrch = document.body.classList.contains("lsrch");
+  if (wasLsrch) {
+    clearTimeout(qT); $("#tools").hidden = true; document.body.classList.remove("lsrch"); $("#sbtn").classList.remove("on");
+    $("#q").blur(); $("#q").value = ""; S.q = ""; S.busyQ = false;
+    if (S.f !== "bday" && S.primary.length) S.chats = S.primary;
+  }
+  if (push && (onListUrl() || wasLsrch)) pushView({ ...(history.state || {}), filt: true }, "", f === "all" ? BASE : `${BASE}filter/${encodeURIComponent(f)}`);
   // Listen und „Ausgeblendet“ brauchen dieselbe Liste wie „Alle“ – dann nicht neu laden, nur anders filtern
   // „Ungelesen“ ebenso: die Zahlen stehen schon in der geladenen Liste, also sofort filtern; im Hintergrund holt der Dienst ungelesene Chats
   // dazu, die weiter unten (nicht geladen) liegen, und mischt sie ein – die volle Liste bleibt dabei erhalten (S.full)
-  const same = (x) => x === "all" || x === "open" || x === "later" || x === "wait" || x === "hidden" || x === "snap" || x === "wast" || x === "igst" || x.startsWith("l:") || (x === "unread" && S.full);
-  const reuse = same(f) && same(S.f) && S.chats.length;
+  const same = (x) => x === "all" || x === "open" || x === "later" || x === "wait" || x === "hidden" || x === "snap" || x === "wast" || x === "igst" || x === "bday" || x.startsWith("l:") || (x === "unread" && S.full);
+  const reuse = (same(f) && same(S.f) && S.chats.length) || f === "bday";
   S.f = f; fbtnState();
   if (f === "wast") waChats();
   if (f === "igst" || f === "all") igTrayLoad();
+  if (f === "bday" && (!bdayLoaded || Date.now() - bdayT > 300e3)) loadBdays();
   if (reuse) { drawList(); listIn(); $("#list").scrollTop = 0; if (f === "unread") loadChats({ quiet: true, merge: true }); }
   else { S.chats = []; loadChats().then(() => { if (S.f === f && !S.q) listIn(); }); }
 }
 $("#fbtn").onclick = (e) => {
   e.preventDefault(); closeMenu();
-  const r = e.currentTarget.getBoundingClientRect(), d = document.createElement("div"), fs = filters();
+  const r = e.currentTarget.getBoundingClientRect(), d = document.createElement("div");
   d.className = "ctx"; d.id = "ctx";
-  const btn = ([f, ic, t]) => `<button data-f="${esc(f)}" class="${S.f === f ? "on" : ""}"><span class="ms">${ic}</span><span class="fl">${esc(t)}</span>${storyNew(f) ? `<span class="fneu ${f}" role="img" aria-label="Neu"></span>` : ""}${S.f === f ? '<span class="ms tick">check</span>' : ""}</button>`;
-  d.innerHTML = `<div class="ctx-back clear"></div><div class="ctx-box fmenu" style="bottom:${innerHeight - r.top + 8}px;left:${Math.max(8, r.left)}px">${fs.slice(0, FILTERS.length).map(btn).join("")}
-    ${fs.length > FILTERS.length ? `<div class="fsep"></div>${fs.slice(FILTERS.length).map(btn).join("")}` : ""}
-    <div class="fsep"></div><button data-f="+"><span class="ms">new_label</span>Neue Liste …</button></div>`;
+  d.innerHTML = `<div class="ctx-back clear"></div><div class="ctx-box fmenu" style="bottom:${innerHeight - r.top + 8}px;left:${Math.max(8, r.left)}px">${fmenuHtml()}</div>`;
   d.addEventListener("click", (ev) => {
     const f = ev.target.closest("[data-f]")?.dataset.f; closeMenu();
     if (f === "+") return labelNew();
@@ -2149,22 +2288,28 @@ let qT;
 $("#q").addEventListener("input", () => {
   clearTimeout(qT);
   const q = $("#q").value.trim();
+  if (S.f === "bday") { S.q = q; drawBdayList(); $("#list").scrollTop = 0; return; }
   if (!q) { qT = setTimeout(restoreList, 120); return; }
   // Sofort: was das Gerät schon kennt (und frühere Antworten dieser Sitzung); Beeper sucht kurz danach im Hintergrund weiter
   S.q = q; S.next = null; S.busyQ = true; S.chats = SQ.get(`${S.f}|${q}`)?.items || localFind(q); drawList(); $("#list").scrollTop = 0;
   qT = setTimeout(() => loadChats({ quiet: true, keep: false }), 220);
 });
-// Chat-Suche: hinter dem Such-Knopf rechts unten, mit eigener Adresse (…/suche), damit die Zurück-Taste sie wieder schließt
-const readLsrch = () => location.pathname.slice(BASE.length) === "suche";
+// Chat-Suche: hinter dem Such-Knopf rechts unten, mit eigener Adresse (…/suche bzw. …/filter/bday/suche), damit die Zurück-Taste sie wieder schließt
+const readLsrch = () => /^(?:filter\/[^/]+\/)?suche$/.test(location.pathname.slice(BASE.length));
 function showLsrch(on) {
   const L = $("#list"), top = () => L.getBoundingClientRect().top + parseFloat(getComputedStyle(L).paddingTop), y = top();
+  $("#q").placeholder = S.f === "bday" ? "Geburtstage suchen" : "Chats suchen";
   $("#tools").hidden = !on; document.body.classList.toggle("lsrch", on); $("#sbtn").classList.toggle("on", on);
   const dy = y - top(); if (dy && L.offsetHeight) ani(L, [{ transform: `translateY(${dy}px)` }, { transform: "none" }]);   // die Liste gleitet mit
   if (on) { $("#q").focus(); return; }
   clearTimeout(qT); $("#q").blur();
-  if ($("#q").value || S.q) { $("#q").value = ""; restoreList(); }
+  if ($("#q").value || S.q) {
+    $("#q").value = "";
+    if (S.f === "bday") { S.q = ""; drawBdayList(); }
+    else restoreList();
+  }
 }
-$("#sbtn").onclick = () => { if (document.body.classList.contains("lsrch")) return $("#qback").click(); if (!readLsrch()) pushView({ lsrch: true }, "", `${BASE}suche`); showLsrch(true); };
+$("#sbtn").onclick = () => { if (document.body.classList.contains("lsrch")) return $("#qback").click(); if (!readLsrch()) pushView({ lsrch: true }, "", S.f === "bday" ? `${BASE}filter/bday/suche` : `${BASE}suche`); showLsrch(true); };
 $("#qback").onclick = () => { if (history.state?.lsrch) history.back(); else { history.replaceState(null, "", urlFor(null)); showLsrch(false); } };
 $("#q").addEventListener("keydown", (e) => { if (e.key === "Escape") $("#qback").click(); });
 $("#setbtn").onclick = () => openSett();
@@ -2172,11 +2317,12 @@ if ($("#idabtn")) $("#idabtn").onclick = () => go("ida");
 
 // ---------------- Nach unten ziehen lädt die Chats neu; danach tauchen die Zeilen schnell nacheinander auf ----------------
 function listIn() {   // Auftritt der Liste: Zeile für Zeile, leicht versetzt
-  const els = [...document.querySelectorAll("#list .ptile, #list .row")].slice(0, 16);
+  const els = [...document.querySelectorAll("#list .ptile, #list .row, #list .bdcard, #list .bdp")].slice(0, 16);
   els.forEach((el, i) => { el.style.animationDelay = `${i * 28}ms`; el.classList.add("rin"); });
   setTimeout(() => els.forEach((el) => { el.classList.remove("rin"); el.style.animationDelay = ""; }), 16 * 28 + 400);
 }
 async function pullReload() {
+  if (S.f === "bday") { await loadBdays(); drawList(); listIn(); return; }
   await Promise.all([loadChats({ quiet: true, keep: false }), loadPins()]);
   if (S.id) loadMsgs({ quiet: true });
   drawList(); listIn();
@@ -2665,7 +2811,7 @@ async function loadMsgs({ first = false, quiet = false, older = false } = {}) {
     const keep = new Map(S.msgs.map((m) => [m.id, m]));
     for (const m of d.items) keep.set(m.id, m);
     for (const m of OUTBOX) if (m.chatId === S.id && !m.cancelled) keep.set(m.id, m);   // nach Chatwechsel wieder da
-    const sig = (l) => l.map((m) => `${m.id}|${m.text}|${m.edited ? 1 : 0}${m.edit_failed ? 1 : 0}${(m.prev || []).length}|${(m.read_by || []).length}|${(m.reactions || []).map((r) => r.key + r.n).join()}|${m.deleted}${m.was ? 1 : 0}|${m.pending ? 1 : 0}|${(m.options || []).join(",")}|${(m.refs || []).length}`).join(";");
+    const sig = (l) => l.map((m) => `${m.id}|${m.text}|${m.edited ? 1 : 0}${m.edit_failed ? 1 : 0}${(m.prev || []).length}|${(m.read_by || []).map((r) => `${r.at || ""}:${r.via || ""}`).join(",")}|${(m.reactions || []).map((r) => r.key + r.n).join()}|${m.deleted}${m.was ? 1 : 0}|${m.pending ? 1 : 0}|${(m.options || []).join(",")}|${(m.refs || []).length}`).join(";");
     const before = refit || roNew ? "" : sig(S.msgs);   // Speicher passte nicht / Kanal erst jetzt erkannt: auf jeden Fall neu zeichnen
     const here = older ? new Set() : landedIn(d.items), landed = (m) => here.has(m);
     const stale = staleTest(d.items, older);
@@ -2735,8 +2881,21 @@ function fileHtml(f, clips = null) {
 const ticks = (m) => m.mine && !m.deleted && m.pending && !m.sentAt ? `<span class="ms tick">${failed(m) ? "error" : "schedule"}</span>` : "";
 // Gelesen gilt rückwirkend: WhatsApp & Co. hängen die Bestätigung nur an die neueste Nachricht. Ist die gelöscht (oder sonst
 // nicht die letzte sichtbare), stünde sonst „Gesendet“ unter einer längst gelesenen Nachricht. Daher: eigene Bestätigung, sonst die
-// einer späteren eigenen Nachricht aus demselben Chat (auch gelöscht); sonst gilt sie als gesehen, wenn die Person darauf reagiert
-// oder danach im selben Chat geschrieben hat.
+// einer späteren eigenen Nachricht aus demselben Chat (auch gelöscht); sonst gilt sie als gesehen, wenn die Person darauf reagiert,
+// danach im selben Chat geschrieben oder (WhatsApp, auch bei abgeschalteter Lesebestätigung) zu tippen begonnen hat.
+const WA_TYPED = new Map();   // Chat-ID → Unix-Sekunden: zuletzt „schreibt …“ / „nimmt Audio auf …“
+function waTypedSeen(m) {
+  if (!m?.mine || m.deleted || m.pending || !m.at) return null;
+  const t = Date.parse(m.at);
+  if (!t) return null;
+  const c = cur();
+  if (c?.type === "group" && !m.chat) return null;
+  const sub = m.chat && c?.merged?.find((x) => x.id === m.chat);
+  if (sub && !/whatsapp/i.test(sub.network || "")) return null;
+  const at = WA_TYPED.get(m.chat || S.id) || (sub ? WA_TYPED.get(S.id) || 0 : 0);
+  if (!at || Math.floor(t / 1000) > at) return null;
+  return { name: c?.type === "group" ? "" : clean(c?.title || ""), at: new Date(at * 1000).toISOString(), via: "typing" };
+}
 function seenOf(L, id) {
   const i = L.findIndex((x) => x.id === id), m = L[i];
   if (!m || m.read_by?.length) return m;
@@ -2744,6 +2903,8 @@ function seenOf(L, id) {
   const by = later.find((x) => x.mine && x.read_by?.length)?.read_by;
   if (by) return { ...m, read_by: by };
   if ((m.reactions || []).some((r) => !r.mine) || later.some((x) => !x.mine)) return { ...m, read_by: [{ name: "" }] };
+  const ty = waTypedSeen(m);
+  if (ty) return { ...m, read_by: [ty] };
   return m;
 }
 // Status jeder eigenen Nachricht neben der Uhrzeit (Wischen nach links), wie im Beeper-Bild: gestrichelter Kreis = gesendet, aber noch
@@ -2764,7 +2925,7 @@ function rcRead() {   // je Chat: bis wann meine Nachrichten als gelesen gelten 
 function rcState(m) {
   if (!m.mine || m.deleted || m.pending || !m.at) return "";
   const t = Date.parse(m.at) || 0;
-  if (m.read_by?.length || (m.reactions || []).some((r) => !r.mine) || t <= (rcRead().get(m.chat || "") || 0)) return "read";
+  if (m.read_by?.length || (m.reactions || []).some((r) => !r.mine) || t <= (rcRead().get(m.chat || "") || 0) || waTypedSeen(m)) return "read";
   const d = WA_DLV.get(m.chat || S.id) || (m.chat ? null : cur()?.merged?.map((x) => WA_DLV.get(x.id)).find(Boolean));
   if (!d) return "ok";
   if (d.at && t / 1e3 <= d.at + 2) return "dlv";
@@ -2787,6 +2948,14 @@ function rcRefresh() {
     if (html) st.insertAdjacentHTML("afterbegin", html);
   }
 }
+function seenRefresh() {
+  const el = document.querySelector("#msgs .seenrow[data-id]");
+  if (!el) return;
+  const only = activeOnly(), L = S.msgs.filter((m) => (!only || !m.chat || m.chat === only) && !memberNoise(m));
+  const m = seenOf(L, el.dataset.id); if (!m) return;
+  const html = seenRow(m);
+  if (el.outerHTML !== html) el.outerHTML = html;
+}
 function waDlvSet(items) {
   let hit = false;
   for (const [id, v] of Object.entries(items || {})) {
@@ -2795,11 +2964,23 @@ function waDlvSet(items) {
   }
   if (hit) rcRefresh();
 }
+function waTypedSet(items) {
+  let hit = false;
+  for (const [id, v] of Object.entries(items || {})) {
+    const at = Number(v) || 0;
+    if (at > (WA_TYPED.get(id) || 0)) {
+      WA_TYPED.set(id, at);
+      if (id === S.id || cur()?.merged?.some((x) => x.id === id)) hit = true;
+    }
+  }
+  if (hit) { rcRefresh(); seenRefresh(); }
+}
 function seenRow(m) {
   const r = (m.read_by || []).map((x) => clean(x.name)).filter(Boolean);
   const grp = cur()?.type === "group";
   const t = !m.read_by?.length ? "Gesendet" : grp && r.length ? `Gesehen von ${esc(r.length > 4 ? `${r.slice(0, 4).join(", ")} +${r.length - 4}` : r.join(", "))}` : "Gesehen";
-  return `<div class="seenrow ${m.read_by?.length ? "read" : ""}"><span class="ms">${m.read_by?.length ? "done_all" : "check"}</span>${t}</div>`;
+  const via = m.read_by?.length && m.read_by.every((x) => x.via === "typing") ? ' title="Über „schreibt …“ erkannt"' : "";
+  return `<div class="seenrow ${m.read_by?.length ? "read" : ""}" data-id="${esc(m.id || "")}"${via}><span class="ms">${m.read_by?.length ? "done_all" : "check"}</span>${t}</div>`;
 }
 // Antworten wie in Beeper: über der Blase wer wem geantwortet hat, darunter die zitierte Nachricht gedimmt als kleine Blase,
 // an der Seite eine dünne Linie, die beides verbindet. Antippen springt zur Nachricht.
@@ -3033,7 +3214,7 @@ function lpHtml(l, pic = null) {   // pic: Vorschaubild aus dem Anhang (schärfe
   return `<div class="lp${pic ? " share" : ""}">${shot}<a class="lp-txt" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer"><b>${esc(title)}</b>${l.summary ? `<i>${esc(l.summary)}</i>` : ""}<small>${esc(host(l.url))}</small></a></div>`;
 }
 // Systemhinweis („X left the chat“, „You and Y started a Snapstreak“ – der Dienst setzt m.sys): keine Blase, nur eine kleine graue Zeile in der Mitte
-const isSys = (m) => !!m && (m.sys || m.type === "NOTICE") && !m.deleted && !!m.text && !m.pending && !ownChat(S.id) && !callOf(m) && !onceOf(m);
+const isSys = (m) => !!m && (m.sys || m.type === "NOTICE") && !m.deleted && !!m.text && !m.pending && !ownChat(S.id) && !callOf(m) && !onceOf(m) && !otpOf(m) && !inviteOf(m);
 // Anruf: Die Brücken liefern ihn nur als englischen Hinweis („Incoming call. Use the WhatsApp app to answer.“, „Incoming video call …“,
 // „Missed call“). Daraus wird eine eigene Karte im Chat (Antippen öffnet den Chat in der App) und deutscher Text in Vorschau und Zitat.
 const CALL_RE = /^(incoming|missed)\s+(group\s+)?(video\s+|voice\s+|audio\s+)?call\b\.?(\s+use the [\w ]{1,20} app to (answer|join)\.?)?$/i;
@@ -3042,28 +3223,89 @@ function callOf(m) {
   const x = CALL_RE.exec(String(t || "").trim());
   return x ? { missed: /^missed/i.test(x[1]), group: !!x[2], video: /video/i.test(x[3] || "") } : null;
 }
-// Einmalansicht (WhatsApp): Beeper liefert nur „You received a view once message. For added privacy, you can only open it on the WhatsApp app.“
-// bzw. „You sent a view once message from another device.“ – daraus wird eine richtige Blase (Karte wie beim Anruf), Antippen öffnet den Chat in WhatsApp
-const ONCE_RE = /^you (received|sent) a view once (message|photo|video|voice message)\b[^]{0,160}$/i;
+// Einmalansicht (WhatsApp & Instagram): „You received a view once …“ bzw. „This photo can only be viewed once. Use the Instagram app to view.“
+// – daraus wird eine richtige Blase (Karte wie beim Anruf), Antippen öffnet den Chat direkt in WhatsApp bzw. Instagram
+const ONCE_WA = /^you (received|sent) a view once (message|photo|video|voice message)\b[^]{0,160}$/i;
+const ONCE_IG = /^this (photo|video|voice message|audio|media|message) can only be (?:viewed|replayed) once\b[^]{0,200}$/i;
 function onceOf(m) {
   const t = typeof m === "string" ? m : m && !m.deleted && !m.files?.length ? m.text : "";
-  const x = ONCE_RE.exec(String(t || "").trim());
-  return x ? { once: true, sent: /^sent/i.test(x[1]), kind: x[2].toLowerCase() } : null;
+  const s = String(t || "").trim();
+  let x = ONCE_WA.exec(s);
+  if (x) return { once: true, sent: /^sent/i.test(x[1]), kind: x[2].toLowerCase() };
+  x = ONCE_IG.exec(s);
+  if (x) return { once: true, sent: typeof m === "object" && !!m?.mine, kind: x[1].toLowerCase() };
+  return null;
 }
-const onceName = (k) => k.kind === "photo" ? "Foto zur einmaligen Ansicht" : k.kind === "video" ? "Video zur einmaligen Ansicht" : k.kind === "voice message" ? "Sprachnachricht zur einmaligen Ansicht" : "Einmalansicht";
+// Einmalcode (WhatsApp): „You received a one-time passcode. For added security, you can only see it on your primary device for WhatsApp. Learn more (…)“
+const OTP_RE = /^you received a one-time (?:pass)?code\b[^]{0,300}$/i;
+function otpOf(m) {
+  const t = typeof m === "string" ? m : m && !m.deleted && !m.files?.length ? m.text : "";
+  return OTP_RE.test(String(t || "").trim()) ? { otp: true } : null;
+}
+// Gruppeneinladung (WhatsApp): „Einladung zu meiner WhatsApp-Gruppe<hr>This invitation to join "Name" expires at … Reply to this message with !wa accept…“
+const INVITE_RE = /^(?:([\s\S]*?)(?:<hr\s*\/?>|\n+|\s+))?This invitation to join "([^"\n]+)"(?:\s+expires at (\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\s*[+-]\d{4}\s*UTC|\s*UTC|Z)?))?\.?(?:\s+Reply to this message[\s\S]{0,80})?\s*$/i;
+function inviteOf(m) {
+  const t = typeof m === "string" ? m : m && !m.deleted && !m.files?.length ? m.text : "";
+  const s = String(t || "").trim();
+  const x = INVITE_RE.exec(s);
+  if (!x || (!x[3] && !/reply to this message with\s+!\S+\s+accept/i.test(s))) return null;
+  let exp = null;
+  if (x[3]) {
+    const iso = x[3].trim().replace(/\s+\+0000\s*UTC$/i, "Z").replace(/\s+UTC$/i, "Z").replace(/^(\d{4}-\d{2}-\d{2})\s+/, "$1T").replace(/\s+([+-]\d{2})(\d{2})$/, "$1:$2");
+    const d = new Date(iso);
+    if (!Number.isNaN(d.getTime())) exp = d;
+  }
+  return { group: x[2].trim(), caption: (x[1] || "").trim(), exp, expired: exp ? exp.getTime() < Date.now() : false };
+}
+// Weitergeleitet (Telegram u. a.): „Forwarded message from @Name\n…“ → kleine Kopfzeile „Weitergeleitet von …“ statt englischer Textzeile
+const FWD_NL = /^Forwarded(?: message)? from ([^\n]{1,120})\n([\s\S]*)$/;
+const FWD_AT = /^Forwarded(?: message)? from (@\S+)\s+([\s\S]+)$/;
+const FWD_ONLY = /^Forwarded(?: message)? from ([^\n]{1,120})$/;
+const FWD_ANON = /^Forwarded(?: message)?:?\n([\s\S]+)$/;
+function fwdOf(text) {
+  const s = String(text || "");
+  let x = FWD_NL.exec(s); if (x) return { from: x[1].trim(), rest: x[2] };
+  x = FWD_AT.exec(s); if (x) return { from: x[1].trim(), rest: x[2] };
+  x = FWD_ONLY.exec(s); if (x) return { from: x[1].trim(), rest: "" };
+  x = FWD_ANON.exec(s); if (x) return { from: "", rest: x[1] };
+  return null;
+}
+const fwdHead = (f) => `<span class="fwd-h"><span class="ms" aria-hidden="true">forward</span>Weitergeleitet${f.from ? ` von ${esc(f.from)}` : ""}</span>`;
+const onceName = (k) => k.kind === "photo" ? "Foto zur einmaligen Ansicht" : k.kind === "video" ? "Video zur einmaligen Ansicht" : k.kind === "voice message" || k.kind === "audio" ? "Sprachnachricht zur einmaligen Ansicht" : "Einmalansicht";
 const callName = (k) => `${k.missed ? "Verpasster " : ""}${k.group ? "Gruppenanruf" : k.video ? "Videoanruf" : k.missed ? "Anruf" : "Sprachanruf"}`;
-const callText = (t) => { const k = callOf(t); if (k) return `${k.video ? "📹" : "📞"} ${callName(k)}`; const o = onceOf(t); return o ? `① ${onceName(o)}` : t; };   // für Vorschau, Zitat, Suche
+function callText(t) {   // für Vorschau, Zitat, Suche
+  const k = callOf(t); if (k) return `${k.video ? "📹" : "📞"} ${callName(k)}`;
+  const o = onceOf(t); if (o) return `① ${onceName(o)}`;
+  const p = otpOf(t); if (p) return "🔑 Einmalcode";
+  const inv = inviteOf(t); if (inv) return `👥 Gruppeneinladung: „${inv.group}“`;
+  const fwd = fwdOf(t); if (fwd) {
+    const r = fwd.rest.replace(/\s+/g, " ").trim(), h = fwd.from ? `↪ Weitergeleitet von ${fwd.from}` : "↪ Weitergeleitet";
+    return r ? `${h}: ${r}` : h;
+  }
+  return sysText(t);
+}
 function callHtml(m, k) {
   const net = msgNet(m), appN = NET_NAME[net] || "der App", mc = cur()?.merged;
-  // im gemeinsamen Verlauf: der Teil-Chat dieser Nachricht (sonst der WhatsApp-Teil), damit genau dieser Chat in der App aufgeht
+  // im gemeinsamen Verlauf: der Teil-Chat dieser Nachricht (sonst der WhatsApp-/Instagram-Teil), damit genau dieser Chat in der App aufgeht
   const chat = m.chat || (mc ? (mc.find((x) => netKey(x.network) === net) || {}).id || "" : "");
   const tm = m.at ? fmtTime.format(new Date(m.at)) : "";   // die Uhrzeit ist beim Anruf das Wichtigste: gleich auf der Karte
-  const name = k.once ? onceName(k) : callName(k);
-  const sub = [tm, k.once ? (k.sent ? "Von einem anderen Gerät gesendet" : `Nur in ${appN} zu öffnen`) : canOpenApp(net) ? `In ${appN} öffnen` : ""].filter(Boolean).join(" · ");
-  const ic = k.once ? "counter_1" : k.video ? "videocam" : k.missed ? "phone_missed" : "call";
+  const name = k.otp ? "Einmalcode" : k.once ? onceName(k) : callName(k);
+  const sub = [tm, canOpenApp(net) ? `In ${appN} öffnen` : k.otp ? `Nur in ${appN} sichtbar` : k.once ? (k.sent ? "Von einem anderen Gerät gesendet" : `Nur in ${appN} zu öffnen`) : ""].filter(Boolean).join(" · ");
+  const ic = k.otp ? "key" : k.once ? "counter_1" : k.video ? "videocam" : k.missed ? "phone_missed" : "call";
   const inner = `<span class="cc-ic${k.missed ? " miss" : ""}${k.once ? " once" : ""}"><span class="ms">${ic}</span></span><span class="cc-t"><b>${esc(name)}</b><small>${esc(sub)}</small></span>`;
   return canOpenApp(net) ? `<button type="button" class="callcard" data-a="openapp" data-chat="${esc(chat)}" aria-label="${esc(`${name} – in ${appN} öffnen`)}">${inner}<span class="ms cc-go" aria-hidden="true">chevron_right</span></button>`
     : `<span class="callcard">${inner}</span>`;
+}
+const fmtInvExp = new Intl.DateTimeFormat("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+function inviteHtml(m, inv, delMk = "") {
+  const net = msgNet(m), appN = NET_NAME[net] || "der App", mc = cur()?.merged;
+  const chat = m.chat || (mc ? (mc.find((x) => netKey(x.network) === net) || {}).id || "" : "");
+  const expTxt = inv.exp ? `${fmtInvExp.format(inv.exp)} Uhr` : "";
+  const st = inv.expired ? '<span class="inv-st exp">Einladung abgelaufen</span>'
+    : !delMk && canOpenApp(net) ? `<button type="button" class="inv-st act" data-a="openapp" data-chat="${esc(chat)}" aria-label="${esc(`Gruppeneinladung „${inv.group}“ in ${appN} öffnen`)}"><span>In ${esc(appN)} öffnen${expTxt ? ` · bis ${esc(expTxt)}` : ""}</span><span class="ms" aria-hidden="true">chevron_right</span></button>`
+    : `<span class="inv-st">${expTxt ? `Gültig bis ${esc(expTxt)}` : "Einladung aktiv"}</span>`;
+  const cap = inv.caption ? `<span class="inv-cap">${autolink(esc(inv.caption))}${delMk}</span>` : delMk ? `<span class="inv-cap">${delMk}</span>` : "";
+  return `<div class="invcard"><div class="inv-h"><span class="cc-ic inv"><span class="ms">groups</span></span><span class="cc-t"><b>${esc(inv.group)}</b><small>${esc(`${appN}-Gruppeneinladung`)}</small></span></div>${st}${cap}</div>`;
 }
 // Umfrage mit Ergebnissen (WhatsApp/Signal): Antworten, Stimmen und Namen kommen aus Beepers Datenbank (snapdb.polls, BEEPER_SSH).
 // Balken wie in WhatsApp: Anteil an allen, die abgestimmt haben. Eigene Wahl mit gefülltem Haken. Abstimmen geht nur in der App.
@@ -3080,11 +3322,56 @@ function pollHtml(m, p, appN, openBtn) {
   return `<div class="poll rich"><span class="poll-h"><span class="ms">ballot</span>${head}</span><span class="poll-q">${mentionHtml(autolink(esc(p.q || m.text)))}</span>`
     + `<div class="po-list">${opts}</div><span class="poll-n">${tot === 1 ? "1 Stimme" : `${tot} Stimmen`} · Abstimmen in ${esc(appN)}</span>${openBtn}</div>`;
 }
+function fmtDurEn(raw) {
+  return String(raw || "").trim()
+    .replace(/\b(\d+)\s*seconds?\b/gi, (_, n) => `${n} ${n === "1" ? "Sekunde" : "Sekunden"}`)
+    .replace(/\b(\d+)\s*minutes?\b/gi, (_, n) => `${n} ${n === "1" ? "Minute" : "Minuten"}`)
+    .replace(/\b(\d+)\s*hours?\b/gi, (_, n) => `${n} ${n === "1" ? "Stunde" : "Stunden"}`)
+    .replace(/\b(\d+)\s*days?\b/gi, (_, n) => `${n} ${n === "1" ? "Tag" : "Tage"}`)
+    .replace(/\b(\d+)\s*weeks?\b/gi, (_, n) => `${n} ${n === "1" ? "Woche" : "Wochen"}`);
+}
+// Englische Systemhinweise der Brücken (WhatsApp, Instagram, Signal, Snapchat) sauber auf Deutsch anzeigen
+function sysText(t) {
+  const s = String(t || "").trim();
+  if (!s) return s;
+  let x;
+  if ((x = /^Automatically enabled disappearing message timer \(([^)]+)\)(?: because .*)?\.?$/i.exec(s))) return `Nachrichtendauer automatisch aktiviert (${fmtDurEn(x[1])})`;
+  if (/^Automatically disabled disappearing message timer(?: because .*)?\.?$/i.test(s)) return "Nachrichtendauer automatisch deaktiviert";
+  if ((x = /^(.+?) (?:set|updated|changed) (?:the )?disappearing messages? timer to ([^.]+)\.?$/i.exec(s))) return `${x[1]} hat die Nachrichtendauer auf ${fmtDurEn(x[2])} eingestellt`;
+  if ((x = /^(.+?) (?:turned off|disabled) disappearing messages?\.?$/i.exec(s))) return `${x[1]} hat verschwindende Nachrichten deaktiviert`;
+  if ((x = /^(.+?) (?:turned on|enabled) disappearing messages?(?: \(([^)]+)\))?\.?$/i.exec(s))) return `${x[1]} hat verschwindende Nachrichten aktiviert${x[2] ? ` (${fmtDurEn(x[2])})` : ""}`;
+  if (/^Disappearing messages? (?:were |was )?(?:turned off|disabled)\.?$/i.test(s)) return "Verschwindende Nachrichten wurden deaktiviert";
+  if ((x = /^Disappearing messages? (?:were |was )?(?:turned on|enabled)(?: \(([^)]+)\))?\.?$/i.exec(s))) return `Verschwindende Nachrichten wurden aktiviert${x[1] ? ` (${fmtDurEn(x[1])})` : ""}`;
+  if (/^Pinned a message\.?$/i.test(s)) return "Hat eine Nachricht angepinnt";
+  if ((x = /^(.+?) pinned a message\.?$/i.exec(s))) return `${x[1]} hat eine Nachricht angepinnt`;
+  if ((x = /^(.+?) unpinned a message\.?$/i.exec(s))) return `${x[1]} hat eine Nachricht losgelöst`;
+  if ((x = /^(.+?) joined the (?:chat|group)\.?$/i.exec(s))) return `${x[1]} ist dem Chat beigetreten`;
+  if ((x = /^(.+?) left the (?:chat|group)\.?$/i.exec(s))) return `${x[1]} hat den Chat verlassen`;
+  if ((x = /^(.+?) was invited to the (?:chat|group)\.?$/i.exec(s))) return `${x[1]} wurde in den Chat eingeladen`;
+  if ((x = /^(.+?) invited (.+?) to the (?:chat|group)\.?$/i.exec(s))) return `${x[1]} hat ${x[2]} eingeladen`;
+  if ((x = /^(.+?) added (.+?) to the (?:chat|group)\.?$/i.exec(s))) return `${x[1]} hat ${x[2]} hinzugefügt`;
+  if ((x = /^(.+?) removed (.+?) from the (?:chat|group)\.?$/i.exec(s))) return `${x[1]} hat ${x[2]} entfernt`;
+  if ((x = /^(.+?) was removed from the (?:chat|group)\.?$/i.exec(s))) return `${x[1]} wurde aus dem Chat entfernt`;
+  if ((x = /^(.+?) changed the (?:chat|group) name to (.+?)\.?$/i.exec(s))) return `${x[1]} hat den Gruppennamen geändert: ${x[2]}`;
+  if ((x = /^(.+?) changed the (?:chat|group) (?:photo|picture|icon|avatar)\.?$/i.exec(s))) return `${x[1]} hat das Gruppenbild geändert`;
+  if ((x = /^(.+?) removed the (?:chat|group) (?:photo|picture|icon|avatar)\.?$/i.exec(s))) return `${x[1]} hat das Gruppenbild entfernt`;
+  if ((x = /^(.+?) changed the (?:chat|group) description\.?$/i.exec(s))) return `${x[1]} hat die Gruppenbeschreibung geändert`;
+  if ((x = /^(.+?) took a screenshot\.?$/i.exec(s))) return `${x[1]} hat einen Screenshot gemacht`;
+  if ((x = /^(.+?) saved a chat\.?$/i.exec(s))) return `${x[1]} hat eine Nachricht gespeichert`;
+  if ((x = /^You and (.+?) started a Snapstreak!?$/i.exec(s))) return `Du und ${x[1]} habt eine Snapstreak gestartet`;
+  return t;
+}
 function sysIcon(t) {
   t = String(t).toLowerCase();
-  return /\bpinned\b/.test(t) ? "push_pin" : /streak/.test(t) ? "local_fire_department" : /\b(left|removed|kicked)\b|verlassen|entfernt/.test(t) ? "logout"
-    : /\b(joined|added|invited)\b|beigetreten|hinzugefügt|eingeladen/.test(t) ? "person_add" : /\bcall\b|anruf/.test(t) ? "call"
-    : /\b(name|photo|picture|icon|description|avatar)\b|bild|beschreibung/.test(t) ? "edit" : /encrypt|disappearing|security|verschlüssel|sicher/.test(t) ? "lock" : "info";
+  return /disappearing|nachrichtendauer|verschwindend|\btimer\b/.test(t) ? "timer"
+    : /\bpinned\b|angepinnt|losgelöst/.test(t) ? "push_pin"
+    : /streak/.test(t) ? "local_fire_department"
+    : /screenshot/.test(t) ? "screenshot"
+    : /encrypt|security|verschlüssel|sicher/.test(t) ? "lock"
+    : /\b(left|removed|kicked)\b|verlassen|entfernt/.test(t) ? "logout"
+    : /\b(joined|invited)\b|\badded\b.*\b(to|chat|group)\b|beigetreten|hinzugefügt|eingeladen/.test(t) ? "person_add"
+    : /\bcall\b|anruf/.test(t) ? "call"
+    : /\b(name|photo|picture|icon|description|avatar)\b|bild|beschreibung|gruppenname/.test(t) ? "edit" : "info";
 }
 // ---------------- Gleiche Nachrichten hintereinander zusammenfassen („3×“) ----------------
 // Schickt jemand dieselbe Nachricht mehrmals direkt hintereinander (gleicher Text, exakt gleiche Bilder/Sticker/Dateien), steht sie nur
@@ -3111,7 +3398,7 @@ const DUPS = new Map();   // ID der angezeigten Nachricht → { n, first }
 const DUP_OPEN = new Set();   // aufgeklappte Folgen (IDs aller Nachrichten darin), gilt bis zum Neuladen
 const fileSig = (f) => `${f.kind}|${f.mime}|${f.size}|${f.w || ""}x${f.h || ""}|${f.sticker ? 1 : 0}`;
 const sameFile = (a, b) => (!!a.src && a.src === b.src) || (a.size > 0 && fileSig(a) === fileSig(b));
-const sameMsg = (a, b) => !!(a && b && !a.deleted && !b.deleted && !a.pending && !b.pending && !a.typing && !b.typing && !isSys(a) && !isSys(b) && !callOf(a) && !callOf(b) && !onceOf(a) && !onceOf(b) && !a.poll && !b.poll
+const sameMsg = (a, b) => !!(a && b && !a.deleted && !b.deleted && !a.pending && !b.pending && !a.typing && !b.typing && !isSys(a) && !isSys(b) && !callOf(a) && !callOf(b) && !onceOf(a) && !onceOf(b) && !otpOf(a) && !otpOf(b) && !inviteOf(a) && !inviteOf(b) && !a.poll && !b.poll
   && a.mine === b.mine && a.sender_id === b.sender_id && (a.chat || "") === (b.chat || "") && (a.reply_to || "") === (b.reply_to || "")
   && (a.text || "") === (b.text || "") && (a.text || a.files.length) && a.files.length === b.files.length
   && a.files.every((f, i) => sameFile(f, b.files[i])) && !snapClip(a) && !snapClip(b));
@@ -3136,9 +3423,18 @@ function agentRow(m) {
   const c = cur(), to = c?.type === "group" ? "in die Gruppe" : clean(c?.title || "");
   return `<div class="sysrow agentrow"><span class="ms" aria-hidden="true">smart_toy</span><span><b>${esc(m.by)}</b> hat ${to ? (c?.type === "group" ? `${to} ` : `${esc(to)} `) : ""}geschrieben</span></div>`;
 }
+function wasHtml(m, delMk) {
+  const w = m.was, files = (w.files || []).map((f) => fileHtml(f)).join("");
+  if (!w.text) return `<div class="was solo">${files}${delMk}</div>`;
+  const inv = !w.files?.length ? inviteOf(w.text) : null;
+  if (inv) return `<div class="was solo">${inviteHtml(m, inv, delMk)}</div>`;
+  const fwd = fwdOf(w.text);
+  if (fwd) return `<div class="was solo">${files}${fwdHead(fwd)}${fwd.rest ? `<span class="tx">${autolink(esc(fwd.rest))}${delMk}</span>` : delMk}</div>`;
+  return `<div class="was solo">${files}<span class="tx">${autolink(esc(w.text))}${delMk}</span></div>`;
+}
 
 function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rmode: "adj" = Zitierte steht direkt darüber, "cont" = wie die Nachricht davor
-  if (isSys(m)) return `<div class="sysrow" id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="ms" aria-hidden="true">${sysIcon(m.text)}</span><span>${esc(m.text)}</span></div>`;
+  if (isSys(m)) { const txt = sysText(m.text); return `<div class="sysrow" id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="ms" aria-hidden="true">${sysIcon(txt)}</span><span>${esc(txt)}</span></div>`; }
   if (m.typing) return `<div class="bw" id="m-typing" data-id="typing"><div class="bcol"><div class="b typing" aria-label="Ida schreibt"><span class="dots"><i></i><i></i><i></i></span></div></div></div>`;
   // Geteilter Beitrag: nur der Link als Text und genau ein Bild (sein Vorschaubild) → eine Karte statt Bild + Link + zweitem Bild
   const sole = !m.deleted && soleLink(m);
@@ -3158,7 +3454,8 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   const prevHtml = !m.deleted && m.prev?.length && S.openEdits?.has(m.id) ? `<div class="was prevs"><span class="pv-h"><span class="ms">history</span>${m.prev.length === 1 ? "Vorher" : `${m.prev.length}× bearbeitet`}</span><ol class="pv-l">${m.prev.map((t, i) => `<li><span class="pv-n">${i ? `${i + 1}. Fassung` : "Original"}</span><span class="tx old">${autolink(esc(t))}</span></li>`).join("")}</ol></div>` : "";
   // Gelöscht mit gesichertem Inhalt: nur der alte Text (ausgegraut) und dahinter ein kleines Symbol – kein Hinweis-Satz darüber
   const delMk = m.deleted ? `<span class="ms delmk" title="${m.mine ? "Du hast diese Nachricht gelöscht" : "Diese Nachricht wurde gelöscht"}" aria-label="gelöscht">block</span>` : "";
-  const was = m.deleted && m.was ? `<div class="was solo">${(m.was.files || []).map((f) => fileHtml(f)).join("")}${m.was.text ? `<span class="tx">${autolink(esc(m.was.text))}${delMk}</span>` : delMk}</div>` : "";
+  const was = m.deleted && m.was ? wasHtml(m, delMk) : "";
+  const wasInv = !!(m.deleted && m.was?.text && !m.was?.files?.length && inviteOf(m.was.text));
   // Ungeöffneter Snap: Beeper liefert ihn ohne Bild und Text – statt einer leeren Blase ein Hinweis
   const snapBusy = !m.mine && Date.now() - (cur()?.snapAt || 0) < 40000;   // wird gerade in Beeper geöffnet
   // Chat schon gelesen: dann gilt der Snap als geöffnet (am Handy oder früher), Beeper bekommt das Bild nicht mehr – ehrlich sagen statt „antippen“
@@ -3174,8 +3471,11 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   // Leer angekommen (Standort, Kontakt, neue Nachrichtenart …): wie bei WhatsApp Web ein Hinweis statt einer leeren Blase
   const nodisp = !snapPh && !m.deleted && !m.pending && !m.pendingFile && !m.text && !m.files.length && !(m.links || []).length && !ownChat(S.id)
     ? `<span class="nodisp-w"><span class="nodisp"><span class="ms">info</span>Diese Nachricht kann hier nicht angezeigt werden. Öffne ${esc(appN)}, um sie zu sehen.</span>${openBtn}</span>` : "";
-  const call = callOf(m) || onceOf(m);
-  const body = snapPh ? snapPh : poll ? poll : call ? callHtml(m, call) : nodisp ? nodisp : m.deleted ? was || `<span class="gone"><span class="ms">block</span>${m.mine ? "Du hast diese Nachricht gelöscht" : "Diese Nachricht wurde gelöscht"}</span>` : m.text && !onlyLink ? `<span class="tx">${txHtml(m)}</span>${prevHtml}` : "";
+  const call = callOf(m) || onceOf(m) || otpOf(m);
+  const inv = !call && !m.deleted && !m.files?.length ? inviteOf(m) : null;
+  const fwd = !snapPh && !poll && !call && !inv && !nodisp && !m.deleted && m.text && !onlyLink ? fwdOf(m.text) : null;
+  const txtBody = fwd ? `${fwdHead(fwd)}${fwd.rest ? `<span class="tx">${txHtml({ ...m, text: fwd.rest })}</span>` : ""}` : `<span class="tx">${txHtml(m)}</span>`;
+  const body = snapPh ? snapPh : poll ? poll : call ? callHtml(m, call) : inv ? inviteHtml(m, inv) : nodisp ? nodisp : m.deleted ? was || `<span class="gone"><span class="ms">block</span>${m.mine ? "Du hast diese Nachricht gelöscht" : "Diese Nachricht wurde gelöscht"}</span>` : m.text && !onlyLink ? `${txtBody}${prevHtml}` : "";
   const links = m.deleted ? "" : story ? storyHtml(m, story) : prof ? profileHtml(m, prof) : igOn ? igHtml(m, ig, igFile) : share ? lpHtml(prev.find((l) => lk(l.url) === lk(sole)) || { url: sole }, share) : prev.map((l) => lpHtml(l)).join("");
   const ikind = isIda(S.id) ? (m.ida_kind || (m.notice ? "notice" : "chat")) : "";
   const itag = ikind === "notice" ? `<span class="ikind-tag"><span class="ms">notifications</span>${esc(m.sender && m.sender !== "Ida" ? `Mitteilung · ${clean(m.sender)}` : "Mitteilung von Ida")}</span>`
@@ -3194,7 +3494,7 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   const prog = m.pendingFile && !m.upfail && !m.sentAt ? `<div class="prog"><i style="width:${Math.round((m.progress || 0) * 100)}%"></i></div>` : "";
   const mc = cur()?.merged, net = mc ? netKey((mc.find((x) => x.id === (m.chat || target())) || {}).network) : null;
   const rh = m.reply_to && !m.deleted && rmode !== "cont";
-  return `${name}${rh ? replyHead(m, net, rmode === "adj" || rmode === "adjx" ? rmode : "") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""} ${failed(m) && Date.now() - (m.failAt || 0) < 450 ? "shake" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}${dupBadge(m)}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""} ${holdB(m, true)}"${m.abort ? ` style="--hd:-${holdT(m)}ms"` : ""}>${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending && !m.sentAt ? "pending" : ""} ${failed(m) ? "bad" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${edTap(m) ? "edc" : ""} ${call ? "callbub" : ""} ${m.mine && m.by && !m.deleted ? "agent" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, (visual && !split) || stkOnly(m))}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : m.oq || m.upfail ? ` data-a="oq" data-id="${esc(m.id)}"` : edTap(m) ? ` data-a="edits" data-id="${esc(m.id)}"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${editFail(m)}${oqLine(m)}${seenBtn(m)}${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? `${m.mine ? rcIcon(m) : ""}${fmtTime.format(new Date(m.at))}` : ""}</span></div>`;
+  return `${name}${rh ? replyHead(m, net, rmode === "adj" || rmode === "adjx" ? rmode : "") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""} ${failed(m) && Date.now() - (m.failAt || 0) < 450 ? "shake" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}${dupBadge(m)}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""} ${holdB(m, true)}"${m.abort ? ` style="--hd:-${holdT(m)}ms"` : ""}>${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending && !m.sentAt ? "pending" : ""} ${failed(m) ? "bad" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${edTap(m) ? "edc" : ""} ${call ? "callbub" : ""} ${inv || wasInv ? "invbub" : ""} ${m.mine && m.by && !m.deleted ? "agent" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, (visual && !split) || stkOnly(m))}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : m.oq || m.upfail ? ` data-a="oq" data-id="${esc(m.id)}"` : edTap(m) ? ` data-a="edits" data-id="${esc(m.id)}"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${editFail(m)}${oqLine(m)}${seenBtn(m)}${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? `${m.mine ? rcIcon(m) : ""}${fmtTime.format(new Date(m.at))}` : ""}</span></div>`;
 }
 const NETS = [["ida", "ida"], ["untis", "untis"], ["snapchat", "snapchat"], ["instagram", "instagram"], ["whatsapp", "whatsapp"], ["signal", "signal"], ["telegram", "telegram"], ["discord", "discord"],
   ["messenger", "messenger"], ["facebook", "messenger"], ["gmessages", "gmessages"], ["google messages", "gmessages"], ["googlechat", "googlechat"], ["google chat", "googlechat"],
@@ -3279,12 +3579,24 @@ function drawMsgs({ stick = false, keepTop = false } = {}) {
   // Trennlinie über der ersten ungelesenen Nachricht (wie in Beeper), solange der Chat nicht als gelesen markiert ist
   let unFrom = only ? -1 : newFrom(L, left(cur()));
   const dedupe = dedupeOn(); DUPS.clear();
+  const emptyDel = (x) => !!x && x.deleted && !x.was && !x.pending;
   let gap = false;   // zwischen dieser Blase und der davor steht etwas (Tag, „ungelesen“, „Gesehen“): die zitierte ist dann nicht „direkt darüber“
   for (let i = 0; i < L.length; i++) {
     const m = L[i];
     if (unFrom >= 0 && i >= unFrom) { html += `<div class="unsep" id="unsep"><span>${left(cur())} ungelesen</span></div>`; unFrom = -1; gap = true; }
     const k = m.at ? dayKey(m.at) : last;
     if (k !== last) { last = k; gap = true; html += `<div class="day" data-at="${esc(m.at)}">${esc(fmtDay.format(new Date(m.at)))}</div>`; }
+    // Mehrere leere „Diese Nachricht wurde gelöscht“ hintereinander (z. B. abgelaufene verschwindende Nachrichten) als eine Zeile – Antippen klappt alle auf
+    if (emptyDel(m) && !DUP_OPEN.has(m.id)) {
+      let d = i;
+      while (emptyDel(L[d + 1]) && !DUP_OPEN.has(L[d + 1].id) && !(unFrom >= 0 && d + 1 >= unFrom) && (!L[d + 1].at || dayKey(L[d + 1].at) === k)) d++;
+      if (d > i) {
+        const chunk = L.slice(i, d + 1), allMine = chunk.every((x) => x.mine);
+        DUPS.set(m.id, { n: chunk.length, ids: chunk.map((x) => x.id) });
+        html += `<button type="button" class="sysrow delgrp" id="m-${esc(m.id)}" data-id="${esc(m.id)}" data-a="dupopen" title="Antippen zeigt alle einzeln"><span class="ms" aria-hidden="true">block</span><span>${allMine ? `Du hast ${chunk.length} Nachrichten gelöscht` : `${chunk.length} gelöschte Nachrichten`}</span></button>`;
+        gap = true; i = d; continue;
+      }
+    }
     let j = i, files = null;   // Bilder-/Video-Folge vom selben Absender innerhalb von 3 Minuten → ein Stapel
     CLIPS.delete(m.id); ALBUMS.delete(m.id);
     // Gleiche Nachricht mehrmals hintereinander: nur die neueste zeigen, mit „n×“ (vor dem Album, sonst würden gleiche Bilder ein Stapel)
@@ -3417,7 +3729,7 @@ $("#conv").addEventListener("click", (e) => {
 const audio = new Audio();
 audio.preload = "none";
 let cur$ = null, speed = 1;   // cur$ = Adresse der laufenden Nachricht
-let MINI = { src: null, chat: "", mid: "", who: "", title: "", dur: 0, mime: "", text: "", words: null, sub: false, busy: false };   // sub: Untertitel an (bleibt für die nächste Nachricht)   // laufende Sprachnachricht für den Mini-Player (miniDraw)
+let MINI = { src: null, chat: "", mid: "", net: "", who: "", title: "", dur: 0, mime: "", text: "", words: null, sub: false, busy: false };   // sub: Untertitel an (bleibt für die nächste Nachricht)   // laufende Sprachnachricht für den Mini-Player (miniDraw)
 const voiceEl = (src) => [...document.querySelectorAll(".voice")].find((v) => v.dataset.src === src);
 // Mitlesen beim Abhören: Der Text steht als einzelne Wörter da, das gerade gesprochene leuchtet (hiWords). Zeitpunkte kommen von Cloudflare (f.words /
 // S.vwords: [[Start s, Ende s, "Wort"], …]); ohne sie (Beeper, ältere Umwandlungen) wird geschätzt: die Länge der Nachricht nach Buchstaben auf die
@@ -3581,6 +3893,7 @@ function miniDraw() {
   const tb = tl && !tl.hidden ? tl.getBoundingClientRect().bottom : 0;
   el.style.top = below ? `${below + 4}px` : tb ? `${tb + 4}px` : "";
   el.hidden = false; el.classList.remove("out");
+  if (MINI.net) el.dataset.net = MINI.net; else delete el.dataset.net;
   const d = isFinite(audio.duration) && audio.duration > 0 ? audio.duration : MINI.dur, t = audio.currentTime || 0, playing = !audio.paused;
   const here = MINI.chat && (MINI.chat === S.id || grpOf(MINI.chat)?.id === S.id);
   el.querySelector("b").textContent = MINI.who;
@@ -3656,7 +3969,8 @@ function togglePlay(v) {
   if (cur$ !== src) {
     const m = bubbleMsg(v), c = known(cid(m)) || cur();
     const f = m?.files?.find((x) => x.src === src);
-    MINI = { src, chat: m ? cid(m) : S.id || "", mid: m ? mid(m) : "", who: m ? (m.mine ? "Du" : clean(m.sender) || clean(c?.title || "")) : "Sprachnachricht", title: clean(cur()?.title || ""), dur: +v.dataset.dur || 0,
+    const net = (m ? msgNet(m) : "") || netKey(c?.network);
+    MINI = { src, chat: m ? cid(m) : S.id || "", mid: m ? mid(m) : "", net, who: m ? (m.mine ? "Du" : clean(m.sender) || clean(c?.title || "")) : "Sprachnachricht", title: clean(cur()?.title || ""), dur: +v.dataset.dur || 0,
       mime: v.dataset.mime || "", text: S.voice[src] || f?.transcript || "", words: S.vwords[src] || f?.words || null, sub: MINI.sub, busy: false };
     miniSubFetch();   // Untertitel sind an: Text gleich holen
     audio.pause(); cur$ = src;
@@ -4105,9 +4419,13 @@ function waPresSet(id, p) {
   }
 }
 function waSyncList(items) {
-  const dl = {};
-  for (const c of items || []) if (c?.id && (c.wa_dlv || WA_DLV.has(c.id))) dl[c.id] = c.wa_dlv || null;
+  const dl = {}, ty = {};
+  for (const c of items || []) {
+    if (c?.id && (c.wa_dlv || WA_DLV.has(c.id))) dl[c.id] = c.wa_dlv || null;
+    if (c?.id && c.wa_typed) ty[c.id] = c.wa_typed;
+  }
   waDlvSet(dl);
+  if (Object.keys(ty).length) waTypedSet(ty);
   for (const c of items || []) {
     if (c?.wa && "online" in c.wa) waPresSet(c.id, c.wa);
     else if (c?.id && WA_PRES.has(c.id)) WA_PRES.delete(c.id);
@@ -4189,7 +4507,12 @@ function waTypeSet(id, t, ttl = 25) {
 }
 function waApplyTyping(items, ttl) {
   if (!items) return;
-  for (const [id, t] of Object.entries(items)) waTypeSet(id, t, ttl || 25);
+  const typed = {};
+  for (const [id, t] of Object.entries(items)) {
+    waTypeSet(id, t, ttl || 25);
+    if (t?.state) typed[id] = Number(t.at) || Math.floor(Date.now() / 1000);
+  }
+  if (Object.keys(typed).length) waTypedSet(typed);
   waTypeDraw();
 }
 // Liste, Kopf und Tipp-Blase nachziehen, ohne neu zu zeichnen; plant das Ausblenden beim Verfallen
@@ -4229,6 +4552,7 @@ async function waLoad(id) {
   if (d.presence) waApplyPres({ [id]: d.presence });
   if ("typing" in d) waApplyTyping({ [id]: d.typing });
   if ("delivered" in d) waDlvSet({ [id]: d.delivered });
+  if (d.typed) waTypedSet({ [id]: d.typed });
   if (id === S.id) { waPresDraw(); waHeadRing(); }
   return d;
 }
@@ -4749,7 +5073,7 @@ async function storyView(id, given, start = null) {
 }
 function avatarBig(el) {   // Profilbild groß ansehen
   const img = el.querySelector?.(".avimg.ok"); if (!img) return false;
-  lightbox(null, [{ av: true, url: img.getAttribute("src"), who: el.closest(".row, .iperson, .ihero, .bw")?.querySelector(".rtitle, .it b, h2")?.textContent || "" }], 0);
+  lightbox(null, [{ av: true, url: img.getAttribute("src"), who: el.closest(".row, .bdcard, .bdp, .iperson, .ihero, .bw")?.querySelector(".rtitle, .it b, h2")?.textContent || "" }], 0);
   return true;
 }
 
@@ -5031,16 +5355,20 @@ function msgInfo(m) {
   const at = (iso) => { const d = new Date(iso); return `${fmtDay.format(d)}, ${fmtTime.format(d)}`; };
   const mc = cur()?.merged, via = mc ? (mc.find((x) => x.id === m.chat) || {}).network : cur()?.network;
   const row = (av, t, sub, icon = "") => `<div class="fwd-row inf">${av}<span class="fwd-t">${t}<small>${sub}</small></span>${icon}</div>`;
-  const seen = m.read_by || [];
+  const seen = (m.read_by?.length ? m.read_by : seenOf(S.msgs, m.id)?.read_by) || [];
   const d = document.createElement("div");
   d.className = "ctx"; d.id = "ctx";
-  d.innerHTML = `<div class="ctx-back"></div><div class="sheet fwd gset"><div class="fwd-top"><b>Nachrichteninfo</b><button class="icon-btn" data-x="close" aria-label="Schließen\"><span class="ms">close</span></button></div>
+  d.innerHTML = `<div class="ctx-back"></div><div class="sheet fwd gset"><div class="fwd-top"><b>Nachrichteninfo</b><button class="icon-btn" data-x="close" aria-label="Schließen"><span class="ms">close</span></button></div>
     <div class="fwd-list">
       ${row('<span class="av"><span class="ms">' + (m.mine ? "send" : "call_received") + "</span></span>", m.mine ? "Gesendet" : `Von ${esc(clean(m.sender) || "Unbekannt")}`, `${m.at ? esc(at(m.at)) : ""}${via ? ` · ${esc(netName(via))}` : ""}`)}
       ${m.edited ? row('<span class="av"><span class="ms">edit</span></span>', "Bearbeitet", "") : ""}
       ${statsSupported(cur()) ? msgTiming(m, at) : ""}
       ${m.mine ? `<div class="gset-h">Gelesen von${seen.length ? ` (${seen.length})` : ""}</div>
-      ${seen.length ? seen.map((r) => row(avatar(clean(r.name) || "?", cid(m), r.id), esc(clean(r.name) || "Jemand"), r.at ? esc(at(r.at)) : "Zeit unbekannt", '<span class="ms inf-ok">done_all</span>')).join("")
+      ${seen.length ? seen.map((r) => {
+        const who = clean(r.name) || (cur()?.type !== "group" ? clean(cur()?.title || "") : "") || "Jemand";
+        const sub = `${r.at ? esc(at(r.at)) : "Zeit unbekannt"}${r.via === "typing" ? " · über „schreibt …“" : ""}`;
+        return row(avatar(who, cid(m), r.id), esc(who), sub, '<span class="ms inf-ok">done_all</span>');
+      }).join("")
         : `<div class="inf-none">${cur()?.type === "group" ? "Noch hat niemand die Nachricht gelesen." : "Noch nicht gelesen."}</div>`}` : ""}
     </div></div>`;
   d.addEventListener("click", (e) => { if (e.target.closest("[data-x=close]") || e.target.classList.contains("ctx-back")) closeMenu(); });
@@ -6708,6 +7036,7 @@ function live(on) {
     if (d.type === "ui") { uiLoad(); return; }   // Privat-Modus / Hintergrund auf anderem Gerät geändert
     if (d.type === "presence" && d.items) { waApplyPres(d.items); return; }   // WhatsApp „online“/offline live nachziehen
     if (d.type === "delivered" && d.items) { waDlvSet(d.items); return; }   // WhatsApp: Nachricht angekommen → Kreis neben der Uhrzeit
+    if (d.type === "wa_typed" && d.items) { waTypedSet(d.items); return; }  // WhatsApp: „schreibt …“ → auch ohne Lesebestätigung als gelesen zeigen
     if (d.type === "typing" && d.items) { waApplyTyping(d.items, d.ttl); return; }
     if (d.type === "igtray") { igTrayLoad(); return; }   // Instagram-Liste: neue Storys (Ring, Filter „Instagram“)
     if (d.type === "sched") { loadSched(); setTimeout(() => { if (S.id) loadMsgs({ quiet: true }); }, 500); return; }   // Geplantes wurde gesendet/geändert
@@ -6720,7 +7049,7 @@ function live(on) {
         seen[id] = d.at || curItem?.at || "";
         clearNotes(id);
       }
-      for (const x of [...S.chats, ...PINS]) if (ids.has(x.id)) { x.unread = 0; if (d.snaps && "snaps" in x) x.snaps = 0; }
+      for (const x of new Set([...S.chats, ...(S.primary || []), ...PINS])) if (ids.has(x.id)) { x.unread = 0; if (d.snaps && "snaps" in x) x.snaps = 0; }
       if (gid) clearNotes(gid);
       saveSeen(); refreshReadBar(); drawList();
       if (d.snaps && gid === S.id) rNeedMsgs = true;
@@ -6733,14 +7062,14 @@ function live(on) {
       for (const id of ids) delete seen[id];
       saveSeen();
       const cnt = Math.max(1, d.unread || 1);
-      for (const x of [...S.chats, ...PINS]) if (ids.has(x.id)) x.unread = cnt;
+      for (const x of new Set([...S.chats, ...(S.primary || []), ...PINS])) if (ids.has(x.id)) x.unread = cnt;
       refreshReadBar(); drawList();
       clearTimeout(rT);
       rT = setTimeout(() => { const wantMsgs = rNeedMsgs; rNeedMsgs = false; loadChats({ quiet: true }); loadPins(); if (S.id && wantMsgs) loadMsgs({ quiet: true }).then(autoRead); }, 180);
       return;
     }
     if (d.type === "chat" && d.id) {
-      for (const x of [...S.chats, ...PINS]) {
+      for (const x of new Set([...S.chats, ...(S.primary || []), ...PINS])) {
         if (x.id !== d.id) continue;
         if (d.at) x.at = d.at;
         if (typeof d.unread === "number") x.unread = d.unread;
@@ -6972,7 +7301,7 @@ function pvHide(k) { clearTimeout(PEEK.get(k)); PEEK.delete(k); pvMark(pvEl(k), 
 function pvHideAll() { for (const k of [...PEEK.keys()]) pvHide(k); document.querySelectorAll(".peek").forEach((x) => x.classList.remove("peek")); }
 function pvReapply() { pvScope(); if (!pvAny()) return; for (const k of PEEK.keys()) pvMark(pvEl(k), true); }
 const pvTarget = (t) => {   // wozu gehört das Angetippte? Zitat/Name vor einer Blase zählen zur Blase
-  let el = t.closest?.("#msgs .bw, #list .row, #list .ptile");
+  let el = t.closest?.("#msgs .bw, #list .row, #list .ptile, #list .bdcard, #list .bdp");
   if (!el) { const r = t.closest?.("#msgs .rqrow, #msgs .gname"); for (let n = r?.nextElementSibling; n && !el; n = n.nextElementSibling) if (n.classList.contains("bw")) el = n; }
   return el;
 };
@@ -8077,7 +8406,7 @@ if (readMenu()) history.replaceState(history.state, "", menuBase());   // Neulad
 route();
 if (readLsrch()) showLsrch(true);
 if (readSett()) openSett(false);
-try { const c = JSON.parse(localStorage.getItem(LIST_KEY) || "[]"); if (c.length && !S.chats.length && !S.q) { S.chats = c; S.next = null; drawList(); } } catch { /* egal */ }
+try { const c = JSON.parse(localStorage.getItem(LIST_KEY) || "[]"); if (c.length) { S.primary = c; if (!S.chats.length && !S.q && S.f !== "archive") { S.chats = c; S.next = null; drawList(); } } } catch { /* egal */ }
 if (S.f !== "all") try { fbtnState(); } catch { /* Filter-Knopf fehlt */ }
 loadChats(S.chats.length ? { quiet: true, keep: false } : {});
 loadOrg(); loadFlags(); loadNames(); loadOwnAv(); loadDrafts(); loadBm(); loadKept();

@@ -117,12 +117,13 @@ pub async fn fetch_messages(st: &Shared, chat_id: &str, cursor: &str, direction:
     Ok(d)
 }
 
-/// Snapchat: geöffnet-Marken, Umfragen (beides aus Beepers Datenbank, Phase 4). Nur beim Anzeigen eines Chats.
+/// Snapchat: geöffnet-Marken, Umfragen (beides aus Beepers Datenbank, Phase 4). WhatsApp: „gelesen“ aus „schreibt …“.
 pub async fn add_receipts(st: &Shared, chat_id: &str, mut d: Value) -> Value {
     if let Some(items) = d.get_mut("items").and_then(Value::as_array_mut) {
         if items.iter().any(|m| m.is_object() && gb(m, "isSender") && gs(m, "accountID").contains("snapchat")) {
             hooks::snapdb_receipts(st, chat_id, items).await;
         }
+        hooks::whatsapp_receipts(st, chat_id, items).await;
         let poll_ids: Vec<String> = items
             .iter()
             .filter(|m| m.is_object() && shape::is_poll(m) && !gb(m, "isDeleted"))

@@ -64,6 +64,10 @@ struct Inner {
     delivered_since: i64,
     delivered: Map<String, Value>,
     last_dlv: Option<Map<String, Value>>,
+    /// wann jemand zuletzt in einem Einzelchat geschrieben/aufgenommen hat (WA-Kennung → Unix-Sekunden), dauerhaft in `wa_typed`
+    typed: HashMap<String, f64>,
+    typed_loaded: bool,
+    last_typed: Option<Map<String, Value>>,
     /// Chats außerhalb der neuesten 200, die erst über einen Status gefunden wurden
     extra: Map<String, Value>,
     /// Name und Netzwerk dieser Chats (für die Liste „Status“)
@@ -416,6 +420,89 @@ fn ids_in(v: &Value) -> Vec<String> {
     strs(v)
 }
 
+/// Einmalig die gespeicherten Tipp-Zeitpunkte (`wa_typed`) aus `chats.db` laden.
+fn ensure_typed_loaded(st: &Shared) {
+    if lk(st).typed_loaded {
+        return;
+    }
+    let rows: Vec<(String, f64)> = {
+        let c = st.store.db.lock();
+        c.prepare("SELECT id, at FROM wa_typed")
+            .ok()
+            .and_then(|mut q| q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))).ok().map(|it| it.flatten().collect()))
+            .unwrap_or_default()
+    };
+    let mut s = lk(st);
+    for (id, at) in rows {
+        let e = s.typed.entry(id).or_insert(0.0);
+        if at > *e {
+            *e = at;
+        }
+    }
+    s.typed_loaded = true;
+}
+
+/// Wann die Person zuletzt in diesem Einzelchat geschrieben oder eine Sprachnachricht aufgenommen hat (Unix-Sekunden).
+fn typed_at_for(s: &Inner, ids: &[String]) -> Option<f64> {
+    ids.iter().filter_map(|i| s.typed.get(i).copied()).filter(|t| *t > 0.0).reduce(f64::max)
+}
+
+/// Neue Tipp-Zeitpunkte sofort an offene Apps, damit „Gesendet“ direkt zu „Gesehen“ wechselt.
+fn publish_typed(st: &Shared) {
+    let evt = {
+        let mut s = lk(st);
+        let mut cur = Map::new();
+        for (cid, ids) in &s.map {
+            if let Some(at) = typed_at_for(&s, &ids_in(ids)) {
+                cur.insert(cid.clone(), json!(at as i64));
+            }
+        }
+        let prev = s.last_typed.replace(cur.clone());
+        match prev {
+            Some(prev) if st.bus.count() > 0 => {
+                let diff: Map<String, Value> = cur.into_iter().filter(|(k, v)| prev.get(k) != Some(v)).collect();
+                (!diff.is_empty()).then(|| json!({"type": "wa_typed", "items": diff}))
+            }
+            _ => None,
+        }
+    };
+    if let Some(e) = evt {
+        st.bus.publish(&e);
+    }
+}
+
+/// Neuere Tipp-Zeitpunkte je WhatsApp-Kennung im Speicher und in `wa_typed` merken.
+fn record_typed(st: &Shared, entries: &[(String, f64)]) {
+    if entries.is_empty() {
+        return;
+    }
+    ensure_typed_loaded(st);
+    let max_at = st.clock.now() + 60.0;
+    let changed: Vec<(String, f64)> = {
+        let mut s = lk(st);
+        let mut out = vec![];
+        for (id, at) in entries {
+            if id.is_empty() || *at <= 0.0 || *at > max_at {
+                continue;
+            }
+            let e = s.typed.entry(id.clone()).or_insert(0.0);
+            if *at > *e {
+                *e = *at;
+                out.push((id.clone(), *at));
+            }
+        }
+        out
+    };
+    if !changed.is_empty() {
+        let c = st.store.db.lock();
+        for (id, at) in &changed {
+            let _ = c.execute("INSERT INTO wa_typed (id, at) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET at = MAX(at, excluded.at)", params![id, at]);
+        }
+        drop(c);
+        publish_typed(st);
+    }
+}
+
 /// Neue Zustellbestätigungen („angekommen“) sofort an offene Apps.
 fn publish_delivered(st: &Shared) {
     let evt = {
@@ -443,6 +530,7 @@ fn publish_delivered(st: &Shared) {
 /// Änderungen im Online-Status direkt an alle offenen Apps schicken, ohne Beeper oder die ganze Liste neu zu laden.
 fn publish_presence(st: &Shared) {
     publish_delivered(st);
+    publish_typed(st);
     let evt = {
         let mut s = lk(st);
         let mut cur = Map::new();
@@ -470,13 +558,19 @@ fn publish_presence(st: &Shared) {
     }
 }
 
-/// Antwort von GET /presence übernehmen: Online-Status und Zustellbestätigungen.
+/// Antwort von GET /presence übernehmen: Online-Status, Zustellbestätigungen und Tipp-Zeitpunkte.
 fn take_presence(st: &Shared, d: &Value) {
-    let mut s = lk(st);
-    s.presence = d.get("items").and_then(Value::as_object).cloned().unwrap_or_default();
-    if let Some(dl) = d.get("delivered").and_then(Value::as_object) {
-        s.delivered_since = dl.get("since").filter(|v| truthy(v)).and_then(py_int).unwrap_or(0) as i64;
-        s.delivered = dl.get("items").and_then(Value::as_object).cloned().unwrap_or_default();
+    {
+        let mut s = lk(st);
+        s.presence = d.get("items").and_then(Value::as_object).cloned().unwrap_or_default();
+        if let Some(dl) = d.get("delivered").and_then(Value::as_object) {
+            s.delivered_since = dl.get("since").filter(|v| truthy(v)).and_then(py_int).unwrap_or(0) as i64;
+            s.delivered = dl.get("items").and_then(Value::as_object).cloned().unwrap_or_default();
+        }
+    }
+    if let Some(ty) = d.get("typed").and_then(Value::as_object) {
+        let entries: Vec<(String, f64)> = ty.iter().filter_map(|(k, v)| py_float(v).filter(|t| *t > 0.0).map(|t| (k.clone(), t))).collect();
+        record_typed(st, &entries);
     }
 }
 
@@ -671,12 +765,22 @@ async fn sync_typing(st: &Shared) -> Result<(), WaErr> {
         None => "/typing".into(),
     };
     let d = call_json(req(st, reqwest::Method::GET, &path).timeout(Duration::from_secs(40))).await?;
-    {
+    let typed_entries: Vec<(String, f64)> = {
         let mut s = lk(st);
         s.typing_seq = d.get("seq").filter(|v| !v.is_null()).cloned();
         s.typing_items = d.get("items").and_then(Value::as_object).cloned().unwrap_or_default();
         s.typing_ttl = d.get("ttl").filter(|v| truthy(v)).cloned().unwrap_or_else(|| json!(25));
-    }
+        let now = st.clock.now();
+        s.typing_items
+            .iter()
+            .filter(|(_, v)| v.get("state").is_some_and(truthy))
+            .map(|(k, v)| {
+                let at = num(v.get("at"));
+                (k.clone(), if at > 0.0 { at } else { now })
+            })
+            .collect()
+    };
+    record_typed(st, &typed_entries);
     let cur = publish_typing(st);
     if notify_wanted(st) {
         notify_typing(st, &cur).await;
@@ -719,11 +823,12 @@ pub async fn typing_run(st: Shared) {
     }
 }
 
-/// Ring („wa“: Anzahl, alles gesehen?), Online-Status und Zustellung („wa_dlv“) an die Chats der Liste hängen.
+/// Ring („wa“: Anzahl, alles gesehen?), Online-Status, Zustellung („wa_dlv“) und Tipp-Zeit („wa_typed“) an die Chats der Liste hängen.
 pub fn apply_list(st: &Shared, items: &mut [Value]) {
     if !enabled(st) {
         return;
     }
+    ensure_typed_loaded(st);
     let has_statuses = {
         let s = lk(st);
         if s.map.is_empty() {
@@ -748,6 +853,14 @@ pub fn apply_list(st: &Shared, items: &mut [Value]) {
                 o.remove("wa_dlv");
             }
         }
+        match typed_at_for(&s, &ids) {
+            Some(t) => {
+                o.insert("wa_typed".into(), json!(t as i64));
+            }
+            None => {
+                o.remove("wa_typed");
+            }
+        }
         if !sts.is_empty() || pr.is_some() {
             let mut wa = Map::new();
             wa.insert("n".into(), json!(sts.len()));
@@ -760,6 +873,92 @@ pub fn apply_list(st: &Shared, items: &mut [Value]) {
             o.remove("wa");
         }
     }
+}
+
+/// Trägt bei eigenen WhatsApp-Nachrichten ohne echte Lesebestätigung „gelesen“ ein, wenn die Person danach geschrieben oder
+/// eine Sprachnachricht aufgenommen hat (erkannt über `_seen_via: {id: "typing"}`). Echte Bestätigungen bleiben unverändert.
+pub fn apply_typed_receipts(items: &mut [Value], typed_at: f64, fallback_id: &str) {
+    if typed_at <= 0.0 {
+        return;
+    }
+    let me: HashSet<String> = items
+        .iter()
+        .filter(|m| m.is_object() && m.get("isSender").is_some_and(truthy) && m.get("senderID").is_some_and(truthy))
+        .map(|m| py_str(&m["senderID"]))
+        .collect();
+    let other = items
+        .iter()
+        .find_map(|m| {
+            if !m.is_object() || m.get("isSender").is_some_and(truthy) {
+                return None;
+            }
+            let sid = m.get("senderID").filter(|v| truthy(v)).map(py_str)?;
+            (!me.contains(&sid)).then_some(sid)
+        })
+        .unwrap_or_else(|| fallback_id.to_string());
+    if other.is_empty() {
+        return;
+    }
+    let iso = chrono::DateTime::from_timestamp(typed_at as i64, 0)
+        .unwrap_or_default()
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    for m in items.iter_mut() {
+        if !m.is_object()
+            || !m.get("isSender").is_some_and(truthy)
+            || m.get("isDeleted").is_some_and(truthy)
+            || !gstr(m, "accountID").to_lowercase().contains("whatsapp")
+        {
+            continue;
+        }
+        let already = m
+            .get("seen")
+            .and_then(Value::as_object)
+            .is_some_and(|s| s.iter().any(|(u, t)| !me.contains(u) && truthy(t)));
+        if already {
+            continue;
+        }
+        let Some(sent) = crate::util::iso_to_ts(gstr(m, "timestamp")) else { continue };
+        if sent.floor() > typed_at {
+            continue;
+        }
+        let mut seen = m.get("seen").and_then(Value::as_object).cloned().unwrap_or_default();
+        seen.insert(other.clone(), json!(iso));
+        m["seen"] = Value::Object(seen);
+        let mut via = m.get("_seen_via").and_then(Value::as_object).cloned().unwrap_or_default();
+        via.insert(other.clone(), json!("typing"));
+        m["_seen_via"] = Value::Object(via);
+    }
+}
+
+/// WhatsApp: eigene Nachrichten als gelesen markieren, wenn die Person danach geschrieben hat (auch bei abgeschalteter Lesebestätigung).
+pub async fn apply_receipts(st: &Shared, chat_id: &str, items: &mut [Value]) {
+    if !enabled(st) {
+        return;
+    }
+    let has_wa_mine = items.iter().any(|m| {
+        m.is_object()
+            && m.get("isSender").is_some_and(truthy)
+            && !m.get("isDeleted").is_some_and(truthy)
+            && gstr(m, "accountID").to_lowercase().contains("whatsapp")
+    });
+    if !has_wa_mine {
+        return;
+    }
+    ensure_typed_loaded(st);
+    if lk(st).typed.is_empty() {
+        return;
+    }
+    let mut ids = lk(st).map.get(chat_id).map(ids_in).unwrap_or_default();
+    if ids.is_empty() {
+        ids = ids_for(st, chat_id).await;
+    }
+    if ids.is_empty() {
+        return;
+    }
+    let Some(typed_at) = typed_at_for(&lk(st), &ids) else { return };
+    let fallback = format!("@whatsapp_{}:beeper.local", ids[0]);
+    apply_typed_receipts(items, typed_at, &fallback);
 }
 
 // ---------------- Einmal-Medien (View-Once) ----------------
@@ -956,7 +1155,7 @@ pub async fn chat_info(st: Shared, r: Req) -> ApiResult<Response> {
     }
     let ids = ids_for(&st, r.p("chat_id")).await;
     if ids.is_empty() {
-        return Ok(json_resp(&json!({"items": [], "presence": null, "typing": null, "delivered": null})));
+        return Ok(json_resp(&json!({"items": [], "presence": null, "typing": null, "delivered": null, "typed": null})));
     }
     if let Ok(resp) = req(&st, reqwest::Method::GET, "/presence").send().await {
         if resp.status().as_u16() == 200 {
@@ -966,6 +1165,7 @@ pub async fn chat_info(st: Shared, r: Req) -> ApiResult<Response> {
             }
         }
     }
+    ensure_typed_loaded(&st);
     let seen = seen_ids(&st);
     let now = st.clock.now();
     let s = lk(&st);
@@ -980,7 +1180,7 @@ pub async fn chat_info(st: Shared, r: Req) -> ApiResult<Response> {
                    "url": file.map(|f| media_url(&f)).unwrap_or_default(), "seen": seen.contains(&py_str(&id))})
         })
         .collect();
-    Ok(json_resp(&json!({"items": items, "presence": presence_for(&s, &ids), "typing": typing_for(&s, &ids, now), "delivered": delivered_for(&s, &ids)})))
+    Ok(json_resp(&json!({"items": items, "presence": presence_for(&s, &ids), "typing": typing_for(&s, &ids, now), "delivered": delivered_for(&s, &ids), "typed": typed_at_for(&s, &ids).map(|t| t as i64)})))
 }
 
 // ---------------- Online-Zeiten (Grafik in der Kontaktinfo) ----------------
@@ -1318,5 +1518,60 @@ mod tests {
         assert_eq!(r["online"], json!([]));
         assert_eq!(r["untracked"], json!([[frm, frm + 600.0]]));
         assert_eq!(online_spans(&[], None, frm, to)["untracked"], json!([[frm, to]]));
+    }
+
+    #[test]
+    fn gelesen_ueber_schreibt() {
+        let other = format!("@whatsapp_lid-{LID}:beeper.local");
+        let t_typed = crate::util::iso_to_ts("2026-12-10T16:04:00Z").expect("Zeit");
+        let mut items = vec![
+            // 1. eigene WA-Nachricht vor „schreibt“ ohne Lesebestätigung → gelesen über „schreibt“
+            json!({"id": "m1", "accountID": "whatsapp", "type": "TEXT", "text": "Hey", "isSender": true, "senderID": "@me:x", "timestamp": "2026-12-10T16:03:00Z", "seen": {}}),
+            // 2. eigene WA-Nachricht danach → bleibt ungelesen
+            json!({"id": "m2", "accountID": "whatsapp", "type": "TEXT", "text": "Noch was", "isSender": true, "senderID": "@me:x", "timestamp": "2026-12-10T16:05:00Z", "seen": {}}),
+            // 3. eigene WA-Nachricht mit echter Lesebestätigung → bleibt unverändert
+            json!({"id": "m3", "accountID": "whatsapp", "type": "TEXT", "text": "Alt", "isSender": true, "senderID": "@me:x", "timestamp": "2026-12-10T15:00:00Z", "seen": {other.clone(): "2026-12-10T15:01:00Z"}}),
+            // 4. Instagram-Nachricht vor „schreibt“ → unberührt
+            json!({"id": "m4", "accountID": "instagramgo", "type": "TEXT", "text": "IG", "isSender": true, "senderID": "@me:x", "timestamp": "2026-12-10T16:00:00Z", "seen": {}}),
+            // 5. fremde Nachricht liefert Absender-ID und Namen
+            json!({"id": "m0", "accountID": "whatsapp", "type": "TEXT", "text": "Hi", "isSender": false, "senderID": other.clone(), "senderName": "Leonhard", "timestamp": "2026-12-10T14:00:00Z"}),
+        ];
+        apply_typed_receipts(&mut items, t_typed, &format!("@whatsapp_{PN}:beeper.local"));
+
+        let me: HashSet<String> = ["@me:x".to_string()].into_iter().collect();
+        let names: HashMap<String, String> = [(other.clone(), "Leonhard".to_string())].into_iter().collect();
+
+        let r1 = crate::api::shape::seen_by(&items[0], &me, &names);
+        assert_eq!(r1, vec![json!({"id": other, "name": "Leonhard", "at": "2026-12-10T16:04:00Z", "via": "typing"})]);
+
+        assert!(crate::api::shape::seen_by(&items[1], &me, &names).is_empty());
+
+        let r3 = crate::api::shape::seen_by(&items[2], &me, &names);
+        assert_eq!(r3, vec![json!({"id": other, "name": "Leonhard", "at": "2026-12-10T15:01:00Z"})]);
+
+        assert!(crate::api::shape::seen_by(&items[3], &me, &names).is_empty());
+
+        // Auch ohne fremde Nachricht im Verlauf: Fallback-ID greift
+        let mut only_mine = vec![json!({"id": "m5", "accountID": "whatsapp", "type": "TEXT", "text": "Solo", "isSender": true, "senderID": "@me:x", "timestamp": "2026-12-10T16:04:00.500Z"})];
+        apply_typed_receipts(&mut only_mine, t_typed, &format!("@whatsapp_{PN}:beeper.local"));
+        let r5 = crate::api::shape::seen_by(&only_mine[0], &me, &HashMap::new());
+        assert_eq!(r5.len(), 1);
+        assert_eq!(r5[0]["via"], json!("typing"));
+        assert_eq!(r5[0]["at"], json!("2026-12-10T16:04:00Z"));
+
+        // Zusammenspiel mit „Warte auf Antwort“: Tipp-Signal löst Gelesen-Meldung aus
+        let flag_at = crate::util::iso_to_ts("2026-12-10T16:03:30Z").expect("Zeit");
+        let msgs: Vec<(String, Value)> = vec![("c1".into(), items[4].clone()), ("c1".into(), items[0].clone())];
+        assert_eq!(
+            crate::flags::decide(&msgs, flag_at, Some(0.0), t_typed + 10.0),
+            crate::flags::Step::Read {
+                msg: crate::util::iso_to_ts("2026-12-10T16:03:00Z").expect("Zeit"),
+                at: t_typed,
+                who: "Leonhard".into(),
+                text: "Hey".into(),
+                chat: "c1".into(),
+                tell: true,
+            }
+        );
     }
 }

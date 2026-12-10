@@ -292,10 +292,15 @@ fn update_kept_header(
         let raw = data.filter(|d| !d.is_empty()).unwrap_or_else(|| "{}".into());
         if let Ok(lm) = serde_json::from_str::<Value>(&raw) {
             let t = lm.get("text").filter(|v| truthy(v)).map(py_str).unwrap_or_else(|| {
-                if lm.get("files").is_some_and(truthy) {
-                    "📎 Datei".into()
-                } else {
-                    String::new()
+                match lm.get("files").and_then(Value::as_array).and_then(|a| a.first()) {
+                    Some(f) => match f.get("kind").and_then(Value::as_str).unwrap_or("") {
+                        "audio" => "🎤 Sprachnachricht",
+                        "video" => "🎥 Video",
+                        "image" => "📷 Foto",
+                        _ => "📎 Datei",
+                    }
+                    .into(),
+                    None => String::new(),
                 }
             });
             last_txt = head_chars(&t, 200).to_string();

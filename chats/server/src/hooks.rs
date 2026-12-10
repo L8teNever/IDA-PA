@@ -36,6 +36,11 @@ pub async fn snapdb_receipts(st: &crate::state::Shared, chat_id: &str, items: &m
     crate::snapdb::apply(items, &rec)
 }
 
+/// `whatsapp.apply_receipts`: WhatsApp-Lesebestätigung aus „schreibt …“ ableiten, wenn echte Bestätigungen fehlen.
+pub async fn whatsapp_receipts(st: &crate::state::Shared, chat_id: &str, items: &mut [Value]) {
+    crate::whatsapp::apply_receipts(st, chat_id, items).await
+}
+
 /// `snapdb.polls`: Umfrage-Antworten und Stimmen je Nachrichten-ID.
 pub async fn snapdb_polls(st: &crate::state::Shared, ids: &[String]) -> Vec<(String, Value)> {
     crate::snapdb::polls(st, ids).await

@@ -152,8 +152,27 @@ fn in_days(d: &Value) -> i64 {
     d["in_days"].as_i64().unwrap_or(0)
 }
 
-/// Kontakte mit Tagen → [{name, chats: [Chat-IDs], days: [{art, day, month, year?, date, in_days, years?}]}] (nur zugeordnete).
-pub fn match_contacts(contacts: &[Value], chats: &[Value], today: NaiveDate) -> Vec<Value> {
+fn extract_days(k: &Value, today: NaiveDate) -> Vec<Value> {
+    let mut days = vec![];
+    if let Some(g) = k.get("geburtstag").filter(|g| truthy(g)) {
+        days.extend(one_day(g, json!("Geburtstag"), today));
+    }
+    for t in k.get("besondere_tage").and_then(Value::as_array).into_iter().flatten() {
+        if !t.is_object() {
+            continue;
+        }
+        let art = t.get("art").filter(|a| truthy(a)).cloned().unwrap_or_else(|| json!("Besonderer Tag"));
+        days.extend(one_day(t, art, today));
+    }
+    days.sort_by_key(in_days);
+    days
+}
+
+fn contact_name(k: &Value) -> Value {
+    [k.get("name"), k.get("vorname")].into_iter().flatten().find(|v| truthy(v)).cloned().unwrap_or_else(|| json!(""))
+}
+
+fn find_hits(contacts: &[Value], chats: &[Value]) -> (Vec<(usize, Vec<String>)>, Vec<(String, String)>) {
     let mut by_phone: HashMap<String, BTreeSet<usize>> = HashMap::new();
     let mut by_tail: HashMap<String, BTreeSet<usize>> = HashMap::new();
     let mut by_mail: HashMap<String, BTreeSet<usize>> = HashMap::new();
@@ -223,28 +242,65 @@ pub fn match_contacts(contacts: &[Value], chats: &[Value], today: NaiveDate) -> 
             }
         }
     }
+    (hits, sig)
+}
+
+/// Kontakte mit Tagen → [{name, chats: [Chat-IDs], days: [{art, day, month, year?, date, in_days, years?}]}] (nur zugeordnete).
+pub fn match_contacts(contacts: &[Value], chats: &[Value], today: NaiveDate) -> Vec<Value> {
+    let (hits, _) = find_hits(contacts, chats);
+    build_matched(contacts, &hits, today)
+}
+
+fn build_matched(contacts: &[Value], hits: &[(usize, Vec<String>)], today: NaiveDate) -> Vec<Value> {
     let mut out = vec![];
     for (i, ids) in hits {
-        let k = &contacts[i];
-        let mut days = vec![];
-        if let Some(g) = k.get("geburtstag").filter(|g| truthy(g)) {
-            days.extend(one_day(g, json!("Geburtstag"), today));
-        }
-        for t in k.get("besondere_tage").and_then(Value::as_array).into_iter().flatten() {
-            if !t.is_object() {
-                continue;
-            }
-            let art = t.get("art").filter(|a| truthy(a)).cloned().unwrap_or_else(|| json!("Besonderer Tag"));
-            days.extend(one_day(t, art, today));
-        }
+        let k = &contacts[*i];
+        let days = extract_days(k, today);
         if days.is_empty() {
             continue;
         }
-        days.sort_by_key(in_days);
-        let name = [k.get("name"), k.get("vorname")].into_iter().flatten().find(|v| truthy(v)).cloned().unwrap_or_else(|| json!(""));
-        out.push(json!({"name": name, "chats": ids, "days": days}));
+        out.push(json!({"name": contact_name(k), "chats": ids, "days": days}));
     }
     out.sort_by_key(|x| in_days(&x["days"][0]));
+    out
+}
+
+/// Alle Kontakte mit Geburtstag/besonderen Tagen (auch ohne zugeordneten Chat, Dubletten zusammengefasst).
+pub fn all_contacts(contacts: &[Value], chats: &[Value], today: NaiveDate) -> Vec<Value> {
+    let (hits, sig) = find_hits(contacts, chats);
+    build_all(contacts, &hits, &sig, today)
+}
+
+fn build_all(contacts: &[Value], hits: &[(usize, Vec<String>)], sig: &[(String, String)], today: NaiveDate) -> Vec<Value> {
+    let hit_map: HashMap<usize, &Vec<String>> = hits.iter().map(|(i, ids)| (*i, ids)).collect();
+    let mut by_key: HashMap<(String, String, String), usize> = HashMap::new();
+    let mut out: Vec<Value> = vec![];
+    for (i, k) in contacts.iter().enumerate() {
+        let days = extract_days(k, today);
+        if days.is_empty() {
+            continue;
+        }
+        let name = contact_name(k);
+        let nk = name_key(name.as_str().unwrap_or(""));
+        let ids: Vec<String> = hit_map.get(&i).map(|v| (*v).clone()).unwrap_or_default();
+        if !nk.is_empty() {
+            let dk = (nk, sig[i].0.clone(), sig[i].1.clone());
+            if let Some(&pos) = by_key.get(&dk) {
+                if let Some(arr) = out[pos].get_mut("chats").and_then(Value::as_array_mut) {
+                    for id in ids {
+                        let v = json!(id);
+                        if !arr.contains(&v) {
+                            arr.push(v);
+                        }
+                    }
+                }
+                continue;
+            }
+            by_key.insert(dk, out.len());
+        }
+        out.push(json!({"name": name, "chats": ids, "days": days}));
+    }
+    out.sort_by(|a, b| in_days(&a["days"][0]).cmp(&in_days(&b["days"][0])).then_with(|| casefold(gs(a, "name")).cmp(&casefold(gs(b, "name")))));
     out
 }
 
@@ -342,17 +398,20 @@ async fn load_chats(st: &Shared) -> ApiResult<Vec<Value>> {
     Ok(c.as_ref().map(|(_, l)| l.clone()).unwrap_or_default())
 }
 
-/// GET /birthdays: Geburtstage und besondere Tage der Kontakte, denen ein Chat zugeordnet ist – das nächste zuerst.
+/// GET /birthdays: Geburtstage und besondere Tage – `items` mit zugeordnetem Chat, `all` alle Kontakte mit eingetragenem Tag.
 pub async fn birthdays(st: Shared, _r: Req) -> ApiResult<Response> {
     let today = st.clock.now_berlin().date_naive();
     let day = today.format("%Y-%m-%d").to_string();
     if !enabled(&st) {
-        return Ok(json_resp(&json!({"on": false, "today": day, "items": []})));
+        return Ok(json_resp(&json!({"on": false, "today": day, "items": [], "all": []})));
     }
     let _g = st.birthdays.lock.lock().await;
     let contacts = load_contacts(&st).await;
     let chats = if contacts.is_empty() { vec![] } else { load_chats(&st).await? };
-    Ok(json_resp(&json!({"on": true, "today": day, "items": match_contacts(&contacts, &chats, today)})))
+    let (hits, sig) = find_hits(&contacts, &chats);
+    let items = build_matched(&contacts, &hits, today);
+    let all = build_all(&contacts, &hits, &sig, today);
+    Ok(json_resp(&json!({"on": true, "today": day, "items": items, "all": all})))
 }
 
 #[cfg(test)]
@@ -460,5 +519,25 @@ mod tests {
         let out = match_contacts(&cs, &[chat("c", "Marie", "+4917650135428")], t);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["chats"], json!(["c"]));
+    }
+
+    #[test]
+    fn alle_kontakte_inkl_ohne_chat() {
+        let t = d(2026, 12, 5);
+        let g = Some(json!({"tag": 10, "monat": 12, "jahr": 2005}));
+        let cs = [
+            k("Marie", &["+4917650135428"], g.clone(), json!([]), &[]),
+            k("Marie", &["+49 176 50135428"], g, json!([]), &[]),
+            k("Onkel Klaus", &[], Some(json!({"tag": 6, "monat": 12, "jahr": 1970})), json!([]), &[]),
+            k("Ohne Tag", &[], None, json!([]), &[]),
+        ];
+        let out = all_contacts(&cs, &[chat("wa1", "Marie", "+4917650135428")], t);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0]["name"], "Onkel Klaus");
+        assert_eq!(out[0]["chats"], json!([]));
+        assert_eq!(out[0]["days"][0]["in_days"], 1);
+        assert_eq!(out[1]["name"], "Marie");
+        assert_eq!(out[1]["chats"], json!(["wa1"]));
+        assert_eq!(out[1]["days"][0]["in_days"], 5);
     }
 }

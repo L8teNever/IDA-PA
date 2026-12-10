@@ -131,6 +131,9 @@ struct Inner {
     client: Option<Arc<Client>>,
     logged_out: bool,
     delivered: Delivered,
+    /// Wann jemand zuletzt in einem Einzelchat geschrieben oder eine Sprachnachricht aufgenommen hat (Kennung → Unix-Sekunden).
+    /// Gespeichert in `typed.json`, damit IDA Chats Nachrichten auch bei abgeschalteter Lesebestätigung als gelesen erkennt.
+    typed: HashMap<String, i64>,
 }
 
 struct App {
@@ -165,20 +168,38 @@ impl App {
     /// „schreibt“/„nimmt auf“ (Some) oder aufgehört (None) für eine Person übernehmen, wenn nichts Neueres schon da ist
     fn set_typing(&self, ids: Vec<String>, state: Option<&str>, ord: u64) {
         let mut changed = false;
-        {
+        let typed_snap = {
             let mut g = self.lock();
+            let at = now();
+            let mut typed_changed = false;
             for u in ids {
+                if state.is_some() {
+                    let e = g.typed.entry(u.clone()).or_insert(0);
+                    if at > *e {
+                        *e = at;
+                        typed_changed = true;
+                    }
+                }
                 if g.typing_ord.get(&u).is_some_and(|o| *o > ord) {
                     continue;
                 }
                 g.typing_ord.insert(u.clone(), ord);
                 changed |= match state {
                     Some(s) => {
-                        g.typing.insert(u, TypingInfo { state: s.into(), at: now() });
+                        g.typing.insert(u, TypingInfo { state: s.into(), at });
                         true
                     }
                     None => g.typing.remove(&u).is_some(),
                 };
+            }
+            typed_changed.then(|| g.typed.clone())
+        };
+        if let Some(snap) = typed_snap {
+            if let Ok(b) = serde_json::to_vec(&snap) {
+                let tmp = self.data.join("typed.json.tmp");
+                if std::fs::write(&tmp, b).is_ok() {
+                    let _ = std::fs::rename(tmp, self.data.join("typed.json"));
+                }
             }
         }
         if changed {
@@ -652,7 +673,13 @@ async fn on_event(app: Shared, event: Arc<Event>, client: Arc<Client>) {
                 _ => None,
             };
             let ord = TYPING_ORD.fetch_add(1, Ordering::Relaxed); // vor dem await: Reihenfolge des Eintreffens
-            let ids = alt_ids(&client, &p.source.sender).await;
+            let mut ids = alt_ids(&client, &p.source.sender).await;
+            if let Some(alt) = &p.source.sender_alt {
+                let u = alt.user.to_string();
+                if !ids.contains(&u) {
+                    ids.push(u);
+                }
+            }
             app.set_typing(ids, state, ord);
         }
         Event::Receipt(r) => {
@@ -868,7 +895,7 @@ async fn put_watch(State(app): State<Shared>, Json(body): Json<WatchIn>) -> impl
 
 async fn presence(State(app): State<Shared>) -> impl IntoResponse {
     let g = app.lock();
-    Json(json!({ "items": g.presence.clone(), "delivered": { "since": g.delivered.since, "items": g.delivered.items.clone() } }))
+    Json(json!({ "items": g.presence.clone(), "delivered": { "since": g.delivered.since, "items": g.delivered.items.clone() }, "typed": g.typed.clone() }))
 }
 
 #[derive(Deserialize)]
@@ -1013,8 +1040,12 @@ fn main() {
     if delivered.since == 0 {
         delivered.since = now();
     }
+    let typed: HashMap<String, i64> = std::fs::read(data.join("typed.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
     let app: Shared = Arc::new(App {
-        inner: Mutex::new(Inner { state: "start".into(), statuses, viewonce, since: now(), delivered, ..Default::default() }),
+        inner: Mutex::new(Inner { state: "start".into(), statuses, viewonce, since: now(), delivered, typed, ..Default::default() }),
         data,
         token,
         restart: Notify::new(),

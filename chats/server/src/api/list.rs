@@ -727,14 +727,14 @@ async fn kind_of(st: &Shared, chat_id: &str, mid: &str) -> Value {
     }
     let Some(m) = by.get(mid) else { return json!({}) }; // nicht merken: steckt vielleicht im nächsten Abruf
     let t = upper(m, "type");
-    let mut out = json!({"kind": shape::kind_name(&t)});
+    let mut out = json!({"kind": shape::msg_kind_name(m)});
     if t == "REACTION" {
         let to = by.get(&m.get("linkedMessageID").filter(|v| truthy(v)).map(py_str).unwrap_or_default());
         out = json!({"kind": "reaction", "emoji": "", "to": ""});
         if let Some(to) = to {
             let txt = py_strip(&crate::util::squash_ws(&shape::plain(gs(to, "text")))).to_string();
             let txt = head_chars(&txt, 60).to_string();
-            out["to"] = json!(if txt.is_empty() { shape::kind_name(&upper(to, "type")).to_string() } else { txt });
+            out["to"] = json!(if txt.is_empty() { shape::msg_kind_name(to).to_string() } else { txt });
             let who = m.get("senderID");
             for r in to.get("reactions").and_then(Value::as_array).map_or(&[][..], Vec::as_slice) {
                 if r.is_object() && r.get("participantID") == who && r.get("emoji").is_none_or(truthy) {

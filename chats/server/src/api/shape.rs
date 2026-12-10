@@ -176,12 +176,17 @@ pub fn seen_by(m: &Value, me: &HashSet<String>, names: &HashMap<String, String>)
     if !gb(m, "isSender") {
         return vec![];
     }
+    let via = m.get("_seen_via").and_then(Value::as_object);
     let mut out: Vec<(String, Value)> = s
         .iter()
         .filter(|(u, t)| !me.contains(*u) && truthy(t))
         .map(|(u, t)| {
             let at = if t.is_string() { t.clone() } else { Value::Null };
-            (at.as_str().unwrap_or("").to_string(), json!({"id": u, "name": names.get(u).cloned().unwrap_or_default(), "at": at}))
+            let mut o = json!({"id": u, "name": names.get(u).cloned().unwrap_or_default(), "at": at});
+            if let Some(v) = via.and_then(|x| x.get(u)).and_then(Value::as_str).filter(|v| !v.is_empty()) {
+                o["via"] = json!(v);
+            }
+            (at.as_str().unwrap_or("").to_string(), o)
         })
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -189,7 +194,7 @@ pub fn seen_by(m: &Value, me: &HashSet<String>, names: &HashMap<String, String>)
 }
 
 // ---------------- Text: HTML → lesbarer Text ----------------
-const HTML_TAG: &str = r"(?i)</?(?:p|br|a|b|i|em|strong|u|s|del|strike|code|pre|span|div|ul|ol|li|blockquote|h[1-6]|font|mx-reply)(?:\s[^<>]*)?/?>";
+const HTML_TAG: &str = r"(?i)</?(?:p|br|hr|a|b|i|em|strong|u|s|del|strike|code|pre|span|div|ul|ol|li|blockquote|h[1-6]|font|mx-reply)(?:\s[^<>]*)?/?>";
 
 fn html_tag() -> &'static Regex {
     re!(HTML_TAG)
@@ -311,7 +316,7 @@ pub fn plain(text: &str) -> String {
         out.push_str(&rep);
     }
     out.push_str(&t[last..]);
-    let t = re!(r"(?i)<br\s*/?>\n?").replace_all(&out, "\n").into_owned();
+    let t = re!(r"(?i)<(?:br|hr)\s*/?>\n?").replace_all(&out, "\n").into_owned();
     let t = re!(r"(?i)<li(?:\s[^<>]*)?>").replace_all(&t, "• ").into_owned();
     let t = re!(r"(?i)</(?:p|div|li|blockquote|h[1-6]|pre|ul|ol)>\n?").replace_all(&t, "\n").into_owned();
     let t = pyhtml::unescape(&html_tag().replace_all(&t, ""));
@@ -524,6 +529,28 @@ pub fn kind_name(t: &str) -> &'static str {
     }
 }
 
+/// Lesbarer Nachrichtentyp für die Chatliste: Sprachnachrichten, die als AUDIO ohne `isVoiceNote` kommen (z. B. Snapchat),
+/// heißen „Sprachnachricht“ statt „Audio“ – nur typische Musikdateien bleiben „Audio“.
+pub fn msg_kind_name(m: &Value) -> &'static str {
+    let t = upper(m, "type");
+    let att = arr(m, "attachments");
+    let has_audio = att.iter().any(|a| a.is_object() && kind(a) == Ok("audio"));
+    if t == "VOICE" || att.iter().any(|a| a.is_object() && gb(a, "isVoiceNote")) {
+        return "Sprachnachricht";
+    }
+    if t == "AUDIO" || has_audio {
+        let music = !att.is_empty()
+            && att.iter().filter(|a| a.is_object()).all(|a| {
+                let n = gs(a, "fileName").to_lowercase();
+                let ext = n.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+                matches!(ext, "mp3" | "flac" | "wav" | "aiff" | "alac")
+                    && !["voice", "sprach", "ptt", "audio", "rec", "memo"].iter().any(|w| n.contains(w))
+            });
+        return if music { "Audio" } else { "Sprachnachricht" };
+    }
+    kind_name(&t)
+}
+
 /// `preview(p, group)`; `None`/kein Objekt gibt `Null`. `Err`, wo Python aussteigt (`text` bzw. bei Gruppen `senderName` kein Text).
 pub fn preview(p: Option<&Value>, group: bool) -> Result<Value, PyErr> {
     let Some(p) = p.filter(|p| p.is_object()) else { return Ok(Value::Null) };
@@ -538,8 +565,9 @@ pub fn preview(p: Option<&Value>, group: bool) -> Result<Value, PyErr> {
     let mut out = json!({"text": text, "mine": mine, "sender": sender, "at": p.get("timestamp").filter(|v| truthy(v)).cloned().unwrap_or(json!(""))});
     if text.is_empty() && p.get("id").is_some_and(truthy) {
         out["_mid"] = json!(py_str(&p["id"]));
-        if p.get("type").is_some_and(truthy) {
-            out["kind"] = json!(kind_name(&py_str(&p["type"]).to_uppercase()));
+        let k = msg_kind_name(p);
+        if !k.is_empty() || p.get("type").is_some_and(truthy) {
+            out["kind"] = json!(k);
         }
     }
     Ok(out)
@@ -610,6 +638,7 @@ mod tests {
         assert_eq!(plain("[Anna](https://matrix.to/#/@anna:x) hi"), "@Anna hi");
         assert_eq!(plain("<mx-reply>alt</mx-reply>neu"), "neu");
         assert_eq!(plain("<ul><li>a</li><li>b</li></ul>"), "• a\n• b");
+        assert_eq!(plain("Einladung<hr>This invitation"), "Einladung\nThis invitation");
     }
 
     #[test]
@@ -649,5 +678,12 @@ mod tests {
         assert_eq!(caps_edit(Some(&json!({"reply": 2}))), Some(false));
         assert_eq!(caps_edit(Some(&json!({"edit": 2}))), Some(true));
         assert_eq!(caps_edit(Some(&json!({"edit": 0}))), Some(false));
+    }
+
+    #[test]
+    fn sprachnachricht_typ() {
+        assert_eq!(msg_kind_name(&json!({"type": "AUDIO", "attachments": [{"type": "audio", "mimeType": "audio/mp4", "fileName": "voice-message.m4a"}]})), "Sprachnachricht");
+        assert_eq!(msg_kind_name(&json!({"type": "AUDIO", "attachments": []})), "Sprachnachricht");
+        assert_eq!(msg_kind_name(&json!({"type": "AUDIO", "attachments": [{"type": "audio", "mimeType": "audio/mpeg", "fileName": "Song.mp3"}]})), "Audio");
     }
 }

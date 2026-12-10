@@ -475,27 +475,73 @@ fn call_text(text: &str) -> String {
     format!("{} {}{name}", if video { "📹" } else { "📞" }, if missed { "Verpasster " } else { "" })
 }
 
-// Einmalansicht (WhatsApp): „You received a view once message. For added privacy, you can only open it on the WhatsApp app.“
+// Einmalansicht (WhatsApp & Instagram): „You received a view once …“ / „This photo can only be viewed once. Use the Instagram app to view.“
 fn once_text(text: &str) -> String {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"(?i)^you (received|sent) a view once (message|photo|video|voice message)\b").expect("gültig"));
+    let re = RE.get_or_init(|| {
+        Regex::new(r"(?i)^(?:you (?:received|sent) a view once (message|photo|video|voice message)|this (photo|video|voice message|audio|media|message) can only be (?:viewed|replayed) once)\b").expect("gültig")
+    });
     let Some(x) = re.captures(text) else { return String::new() };
-    match x[2].to_lowercase().as_str() {
+    let kind = x.get(1).or_else(|| x.get(2)).map_or("", |m| m.as_str()).to_lowercase();
+    match kind.as_str() {
         "photo" => "① Foto zur einmaligen Ansicht".into(),
         "video" => "① Video zur einmaligen Ansicht".into(),
-        "voice message" => "① Sprachnachricht zur einmaligen Ansicht".into(),
+        "voice message" | "audio" => "① Sprachnachricht zur einmaligen Ansicht".into(),
         _ => "① Einmalansicht".into(),
     }
+}
+
+// Einmalcode (WhatsApp): „You received a one-time passcode. For added security, you can only see it on your primary device…“
+fn otp_text(text: &str) -> String {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"(?i)^you received a one-time (?:pass)?code\b").expect("gültig"));
+    if re.is_match(text) { "🔑 Einmalcode".into() } else { String::new() }
+}
+
+// Gruppeneinladung (WhatsApp): „… This invitation to join "Name" expires at …“
+fn invite_text(text: &str) -> String {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r#"(?i)(?:^|\s)this invitation to join "([^"\n]+)"(?:\s+expires at \d{4}-|[\s\S]*reply to this message with\s+!\S+\s+accept)"#).expect("gültig")
+    });
+    re.captures(text).map_or_else(String::new, |x| format!("👥 Gruppeneinladung: „{}“", x[1].trim()))
+}
+
+// Weitergeleitet (Telegram u. a.): „Forwarded message from @Name\n…“
+fn fwd_text(plain: &str) -> String {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"^Forwarded(?: message)? from ([^\n]{1,120})(?:\n([\s\S]*))?$").expect("gültig"));
+    let Some(x) = re.captures(plain.trim()) else { return String::new() };
+    let who = x[1].trim();
+    let rest = x.get(2).map(|m| py_strip(&squash_ws(m.as_str())).to_string()).unwrap_or_default();
+    if rest.is_empty() { format!("↪ Weitergeleitet von {who}") } else { format!("↪ Weitergeleitet von {who}: {rest}") }
+}
+
+fn att_ext(a: &Value) -> String {
+    let name = a.get("fileName").or_else(|| a.get("name")).filter(|v| truthy(v)).map(py_str).unwrap_or_default().to_lowercase();
+    name.rsplit_once('.').map(|(_, e)| e.to_string()).unwrap_or_default()
+}
+
+/// Musikdatei statt Sprachnachricht: typische Musik-Endung ohne Sprach-/Audio-Schlagwort im Dateinamen.
+fn is_music_audio(att: &[&Value]) -> bool {
+    !att.is_empty()
+        && att.iter().all(|a| {
+            let name = a.get("fileName").or_else(|| a.get("name")).filter(|v| truthy(v)).map(py_str).unwrap_or_default().to_lowercase();
+            let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+            matches!(ext, "mp3" | "flac" | "wav" | "aiff" | "alac")
+                && !["voice", "sprach", "ptt", "audio", "rec", "memo"].iter().any(|w| name.contains(w))
+        })
 }
 
 /// Text der Meldung; ohne Text ein Hinweis auf den Anhang. `Err`, wo Python mit einer Ausnahme aussteigt.
 pub fn what(p: &Value) -> Result<String, String> {
     let raw = p.get("text").filter(|v| truthy(v)).map(py_str).unwrap_or_default();
-    let text = py_strip(&squash_ws(&shape::plain(&raw))).to_string();
+    let plain = shape::plain(&raw);
+    let text = py_strip(&squash_ws(&plain)).to_string();
     if !text.is_empty() {
-        for f in [call_text(&text), once_text(&text)] {
+        for f in [call_text(&text), once_text(&text), otp_text(&text), invite_text(&text), fwd_text(&plain)] {
             if !f.is_empty() {
-                return Ok(f);
+                return Ok(head_chars(&f, 300).to_string());
             }
         }
         return Ok(head_chars(&text, 300).to_string());
@@ -504,15 +550,19 @@ pub fn what(p: &Value) -> Result<String, String> {
     let kinds: Vec<&str> = att.iter().map(|a| shape::kind(a)).collect::<Result<_, _>>().map_err(|e| e.0.to_string())?;
     let t = p.get("type").filter(|v| truthy(v)).map(py_str).unwrap_or_default().to_uppercase();
     let has = |k: &str| att.iter().any(|a| a.get(k).is_some_and(truthy));
+    let exts: Vec<String> = att.iter().map(|a| att_ext(a)).collect();
+    let ext_any = |list: &[&str]| exts.iter().any(|e| list.contains(&e.as_str()));
     Ok(if has("isVoiceNote") || t == "VOICE" {
         "🎤 Sprachnachricht"
-    } else if kinds.contains(&"video") || t == "VIDEO" {
+    } else if kinds.contains(&"audio") || t == "AUDIO" || ext_any(&["ogg", "opus", "m4a", "aac", "amr", "caf", "mp3", "flac", "wav", "aiff", "alac"]) {
+        if is_music_audio(&att) { "🎵 Audio" } else { "🎤 Sprachnachricht" }
+    } else if kinds.contains(&"video") || t == "VIDEO" || ext_any(&["mp4", "mov", "webm", "mkv"]) {
         "🎥 Video"
     } else if has("isSticker") || t == "STICKER" {
         "Sticker"
-    } else if kinds.contains(&"image") || t == "IMAGE" {
+    } else if kinds.contains(&"image") || t == "IMAGE" || ext_any(&["jpg", "jpeg", "png", "webp", "heic", "gif"]) {
         "📷 Foto"
-    } else if !kinds.is_empty() || matches!(t.as_str(), "FILE" | "AUDIO" | "MEDIA") {
+    } else if !kinds.is_empty() || matches!(t.as_str(), "FILE" | "MEDIA") {
         "📎 Datei"
     } else {
         "Neue Nachricht"
@@ -550,7 +600,9 @@ async fn notify(st: &Shared, chats: Vec<Value>) -> Result<(), String> {
             // Chat hinter einem Beeper-Sammelchat: steht nicht in der REST-Liste
             p = list::sub_last(st, &cid, &at).await.filter(truthy).unwrap_or(json!({}));
         }
-        if c.get("network").map(py_str).unwrap_or_default().contains("snapchat") {
+        let is_snapchat = c.get("network").map(py_str).unwrap_or_default().contains("snapchat");
+        let snap_quiet = quiet && is_snapchat;
+        if is_snapchat {
             let last = st.api.c().snap.get(&cid).and_then(|s| s.1.get("last").filter(|v| truthy(v)).cloned());
             if let Some(l) = last.filter(|_| quiet) {
                 p = l; // nicht den Snap danach melden, sondern die echte Nachricht
@@ -569,7 +621,21 @@ async fn notify(st: &Shared, chats: Vec<Value>) -> Result<(), String> {
         };
         let unread = c.get("unread").cloned().unwrap_or(json!(0));
         let body = if truthy(&p) {
-            what(&p)?
+            let mut b = what(&p)?;
+            // Beepers Chatlisten-Vorschau lässt bei Medien manchmal `type`/`mimeType` weg → echte Nachricht nachschlagen (gecached nach Zeit).
+            if !snap_quiet
+                && matches!(b.as_str(), "📎 Datei" | "Neue Nachricht")
+                && py_strip(&p.get("text").filter(|v| truthy(v)).map(py_str).unwrap_or_default()).is_empty()
+            {
+                if let Some(full) = list::sub_last(st, &cid, &at).await.filter(truthy) {
+                    if !full.get("isSender").is_some_and(truthy) {
+                        if let Ok(fb) = what(&full) {
+                            b = fb;
+                        }
+                    }
+                }
+            }
+            b
         } else if unread.as_f64().unwrap_or(0.0) <= 1.0 {
             "Neue Nachricht".to_string()
         } else {
@@ -745,7 +811,27 @@ mod tests {
         assert_eq!(what(&json!({"text": "Incoming call. Use the WhatsApp app to answer."})).ok().as_deref(), Some("📞 Sprachanruf"));
         assert_eq!(what(&json!({"text": "Missed video call"})).ok().as_deref(), Some("📹 Verpasster Videoanruf"));
         assert_eq!(what(&json!({"text": "You received a view once photo."})).ok().as_deref(), Some("① Foto zur einmaligen Ansicht"));
+        assert_eq!(what(&json!({"text": "This photo can only be viewed once. Use the Instagram app to view."})).ok().as_deref(), Some("① Foto zur einmaligen Ansicht"));
+        assert_eq!(what(&json!({"text": "You received a one-time passcode. For added security, you can only see it on your primary device for WhatsApp."})).ok().as_deref(), Some("🔑 Einmalcode"));
+        assert_eq!(what(&json!({"text": "Einladung zu meiner WhatsApp-Gruppe<hr>This invitation to join \"BK T 1\" expires at 2025-09-19 07:45:24 +0000 UTC. Reply to this message with !wa accept to accept the invite."})).ok().as_deref(), Some("👥 Gruppeneinladung: „BK T 1“"));
+        assert_eq!(what(&json!({"text": "Forwarded message from @Ida\nHallo Welt"})).ok().as_deref(), Some("↪ Weitergeleitet von @Ida: Hallo Welt"));
         assert_eq!(what(&json!({"type": "IMAGE", "attachments": []})).ok().as_deref(), Some("📷 Foto"));
+        assert_eq!(
+            what(&json!({"type": "AUDIO", "attachments": [{"type": "audio", "mimeType": "audio/mp4", "fileName": "voice-message.m4a"}]})).ok().as_deref(),
+            Some("🎤 Sprachnachricht")
+        );
+        assert_eq!(what(&json!({"type": "AUDIO", "attachments": []})).ok().as_deref(), Some("🎤 Sprachnachricht"));
+        assert_eq!(what(&json!({"attachments": [{"type": "unknown", "fileName": "voice-message.m4a"}]})).ok().as_deref(), Some("🎤 Sprachnachricht"));
+        assert_eq!(
+            what(&json!({"type": "AUDIO", "attachments": [{"type": "audio", "mimeType": "audio/mpeg", "fileName": "Metallica - One.mp3"}]})).ok().as_deref(),
+            Some("🎵 Audio")
+        );
+        assert_eq!(what(&json!({"attachments": [{"type": "unknown", "fileName": "SNAP-123.jpg"}]})).ok().as_deref(), Some("📷 Foto"));
+        assert_eq!(what(&json!({"attachments": [{"type": "unknown", "fileName": "SNAP-123.mp4"}]})).ok().as_deref(), Some("🎥 Video"));
+        assert_eq!(
+            what(&json!({"type": "FILE", "attachments": [{"type": "file", "mimeType": "application/pdf", "fileName": "Rechnung.pdf"}]})).ok().as_deref(),
+            Some("📎 Datei")
+        );
         assert_eq!(what(&json!({})).ok().as_deref(), Some("Neue Nachricht"));
     }
 }

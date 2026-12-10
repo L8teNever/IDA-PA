@@ -46,7 +46,11 @@ class FakeGoogle:
 
 @pytest.fixture
 def google(client, fake, monkeypatch):
-    g = FakeGoogle([k("Oma", ["07361 55555"], {"tag": 5, "monat": 12, "jahr": 1950}), k("Lena Maier", geb={"tag": 1, "monat": 3})])
+    g = FakeGoogle([
+        k("Oma", ["07361 55555"], {"tag": 5, "monat": 12, "jahr": 1950}),
+        k("Lena Maier", geb={"tag": 1, "monat": 3}),
+        k("Onkel Klaus", geb={"tag": 10, "monat": 12}),
+    ])
     fake.chat_list = [
         {"id": "!a:beeper.local", "localChatID": "wa2", "type": "single", "title": "Oma Erna", "participants": {"items": [
             {"id": "@me:x", "isSelf": True, "phoneNumber": "+49736155555"}, {"id": "@oma:x", "fullName": "Erna", "phoneNumber": "+49 7361 55555"}]}},
@@ -67,9 +71,12 @@ def test_http_birthdays(client, google):
     d = r.json()
     assert d["on"] is True and len(d["today"]) == 10
     by = {x["name"]: x for x in d["items"]}
+    assert set(by) == {"Oma", "Lena Maier"}
     assert by["Oma"]["chats"] == ["wa2"] and by["Oma"]["days"][0]["art"] == "Geburtstag" and by["Oma"]["days"][0]["year"] == 1950
     assert by["Lena Maier"]["chats"] == ["ig1"]
     assert [x["days"][0]["in_days"] for x in d["items"]] == sorted(x["days"][0]["in_days"] for x in d["items"])
+    by_all = {x["name"]: x for x in d["all"]}
+    assert set(by_all) == {"Oma", "Lena Maier", "Onkel Klaus"} and by_all["Onkel Klaus"]["chats"] == []
     assert google.calls[-1] == ("/api/v1/tools/google_kontakte_besondere_tage", "Bearer gt")
     n = len(google.calls)
     assert client.get("/api/v1/birthdays").json() == d and len(google.calls) == n   # Kontakte gemerkt
@@ -79,4 +86,4 @@ def test_http_birthdays_off(client, monkeypatch):
     from tests.conftest import rust_with_env
     with rust_with_env(client, google_api_url=""):
         d = client.get("/api/v1/birthdays").json()
-    assert d["on"] is False and d["items"] == [] and len(d["today"]) == 10
+    assert d["on"] is False and d["items"] == [] and d["all"] == [] and len(d["today"]) == 10
