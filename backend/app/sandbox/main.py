@@ -9,6 +9,7 @@ Siehe docs/CODE.md. Anfragen brauchen x-sandbox-secret.
 """
 import asyncio
 import hmac
+import json
 import logging
 import os
 import re
@@ -68,6 +69,31 @@ def name_of(thread: str) -> str:
 
 def shared_binds() -> set[str]:
     return {f"{vol}:{path}" for vol, path in SHARED.items()}
+
+
+HTTP_BODY = 10 * 1024 * 1024  # größte Antwort, die der Browser aus der Sandbox holt
+HTTP_SEND = 1024 * 1024       # größte Anfrage dorthin
+# Läuft in der Sandbox: eine HTTP-Anfrage an einen Server dort. Nur so kommt man hin, das Netz der Sandboxen ist abgeschottet.
+HTTP = f"""
+import base64, http.client, json, sys, zlib
+a = json.loads(sys.argv[1])
+c = http.client.HTTPConnection("localhost", a["port"], timeout=30)
+try:
+    h = {{**a["headers"], "Host": "localhost:%d" % a["port"], "Accept-Encoding": "identity", "Connection": "close"}}
+    c.request(a["method"], a["path"], base64.b64decode("".join(sys.argv[2:])) or None, h)
+    r = c.getresponse()
+    b = r.read({HTTP_BODY} + 1)
+    if len(b) > {HTTP_BODY}:
+        raise ValueError("Die Antwort ist zu groß")
+    if r.headers.get("content-encoding") in ("gzip", "deflate") and b:
+        b = zlib.decompress(b, 47)
+    skip = ("content-encoding", "content-length", "transfer-encoding", "connection", "keep-alive")
+    print(json.dumps({{"status": r.status, "headers": [[k, v] for k, v in r.getheaders() if k.lower() not in skip], "body": base64.b64encode(b).decode()}}))
+except ConnectionRefusedError:
+    print(json.dumps({{"fehler": "Auf Port %d läuft in der Sandbox nichts" % a["port"]}}))
+except Exception as e:
+    print(json.dumps({{"fehler": str(e) or type(e).__name__}}))
+"""
 
 
 def demux(raw: bytes) -> str:
@@ -147,7 +173,7 @@ class Sandboxes:
                 log.exception("Sandbox %s: Nachinstallieren fehlgeschlagen", thread)
         return name
 
-    async def _exec(self, name: str, cmd: list[str]) -> tuple[int | None, str]:
+    async def _exec(self, name: str, cmd: list[str], limit: int = 8 * 1024 * 1024) -> tuple[int | None, str]:
         """Befehl im Container, wartet aufs Ende: (Exit-Code, Ausgabe)."""
         r = await self.docker.post(f"/containers/{name}/exec", json={
             "AttachStdout": True, "AttachStderr": True, "Tty": False, "WorkingDir": "/workspace", "Cmd": cmd})
@@ -157,7 +183,7 @@ class Sandboxes:
         async with self.docker.stream("POST", f"/exec/{exec_id}/start", json={"Detach": False, "Tty": False}) as s:
             s.raise_for_status()
             async for chunk in s.aiter_raw():
-                if len(raw) < 8 * 1024 * 1024:  # sehr viel Ausgabe: weiterlesen, aber nicht alles behalten
+                if len(raw) < limit:  # sehr viel Ausgabe: weiterlesen, aber nicht alles behalten
                     raw += chunk
         code = (await self.docker.get(f"/exec/{exec_id}/json")).json().get("ExitCode")
         return code, demux(bytes(raw))
@@ -199,6 +225,22 @@ class Sandboxes:
         finally:
             self.active[thread] -= 1
             self.last[thread] = time.time()
+
+    async def http(self, thread: str, port: int, method: str, path: str, headers: dict, body: str) -> dict:
+        info = await self._inspect(name_of(thread))
+        if not info or not info["State"]["Running"]:
+            raise HTTPException(409, "Die Sandbox läuft nicht. Starte den Server dort zuerst.")
+        self.last[thread] = time.time()
+        req = json.dumps({"port": port, "method": method, "path": path, "headers": headers})
+        parts = [body[i:i + 100_000] for i in range(0, len(body), 100_000)]  # ein Argument darf höchstens 128 KB haben
+        code, text = await self._exec(name_of(thread), ["timeout", "-k", "2", "40", "/usr/bin/python3", "-I", "-c", HTTP, req, *parts], 2 * HTTP_BODY)
+        try:
+            out = json.loads(text.strip().splitlines()[-1])
+        except (ValueError, IndexError) as e:
+            raise HTTPException(502, f"Keine Antwort aus der Sandbox (Exit {code})") from e
+        if out.get("fehler"):
+            raise HTTPException(502, out["fehler"])
+        return out
 
     async def stop(self, thread: str) -> None:
         r = await self.docker.post(f"/containers/{name_of(thread)}/stop", params={"t": 1})
@@ -276,6 +318,19 @@ def create_app(boxes: Sandboxes | None = None) -> FastAPI:
         if not str(b.get("befehl") or "").strip():
             raise HTTPException(400, "Befehl fehlt")
         return await box.run(thread, str(b["befehl"]), int(b.get("timeout_s") or 120))
+
+    @app.post("/sandbox/{thread}/http")
+    async def http(thread: str, request: Request, x_sandbox_secret: str | None = Header(None)):
+        """Der Browser von IDA ruft einen Server auf, der in der Sandbox läuft."""
+        check(x_sandbox_secret)
+        b = await request.json()
+        port, method, path, body = int(b.get("port") or 0), str(b.get("method") or "GET"), str(b.get("path") or "/"), str(b.get("body") or "")
+        if not 0 < port < 65536 or not re.fullmatch(r"[A-Z]{3,10}", method) or not path.startswith(("/", "?")):
+            raise HTTPException(400, "Ungültige Anfrage")
+        if len(body) > HTTP_SEND * 4 // 3 + 4:
+            raise HTTPException(413, "Die Anfrage ist zu groß (höchstens 1 MB)")
+        headers = {str(k): str(v) for k, v in (b.get("headers") or {}).items()}
+        return await box.http(safe_thread(thread), port, method, path if path.startswith("/") else "/" + path, headers, body)
 
     @app.put("/sandbox/{thread}/files")
     async def files(thread: str, request: Request, x_sandbox_secret: str | None = Header(None)):

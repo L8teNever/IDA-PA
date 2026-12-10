@@ -82,6 +82,8 @@ async def lifespan(app: FastAPI):
     wiki_sync.start()
     log.info("IDA bereit")
     yield
+    from .services.browser import session as browser
+    await browser.stop()
     await wiki_sync.stop()
     await scheduler.stop()
     await jobs.stop()

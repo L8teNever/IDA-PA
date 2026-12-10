@@ -183,6 +183,30 @@ def test_http_presence_delivered_typing_live(client, wa_http):
         tap.close()
 
 
+def test_http_beeper_sammelchat_schreibt_nur_einmal(client, fake, wa_http):
+    """Beeper führt einen Sammelchat zusätzlich zu den Chats dahinter: „schreibt …“ gilt nur für den echten WhatsApp-Chat."""
+    top = {**_chat("9066", f"@whatsapp_lid-{LID}:beeper.local"), "accountID": "hungryserv", "title": "Lena", "lastActivity": "2026-12-10T10:00:00Z"}
+    wa = {**_chat("9062", f"@whatsapp_lid-{LID}:beeper.local"), "accountID": "whatsapp.49", "title": "! Lena"}
+    ig = {**_chat("9061", "@instagramgo_5:beeper.local"), "accountID": "instagramgo.1", "title": "lena"}
+    fake.chat_list = [top]
+    fake.chat_meta.update({"9066": {**top, "merge": {"chatIDs": ["9062", "9061"]}}, "9062": wa, "9061": ig})
+    try:
+        from tests.conftest import rust_with_env
+        with rust_with_env(client, whatsapp_url=wa_http.url, whatsapp_token="geheim"):   # frisch gestartet: kennt nur diese Liste
+            _synced(client)
+            assert client.get(f"{API}/chats/9062/whatsapp").json()["presence"]["online"] is True   # wie beim Öffnen des Chats
+            tap = BusTap(client)
+            try:
+                now = int(time.time())
+                wa_http.typing, wa_http.typing_seq = {PN: {"state": "typing", "at": now}}, 1
+                assert _wait(tap, "typing")["items"] == {"9062": {"state": "typing", "at": now}}
+            finally:
+                tap.close()
+    finally:
+        for k in ("9066", "9062", "9061"):
+            fake.chat_meta.pop(k, None)
+
+
 def test_http_online_history(client, wa_http):
     now = int(time.time())
     wa_http.first = now - 3 * 86400

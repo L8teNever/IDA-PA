@@ -50,6 +50,10 @@ Die KI nutzt sie mit `sandbox_ausfuehren`, der Nutzer im Tab „Sandbox“ der C
 - Eingeschaltet wird sie mit `SANDBOX_SECRET` in der `.env`.
 - Netz: Internet ja, Server und lokales Netz nein. Das regelt die Firewall des Servers über die Schnittstelle `ida-sandbox0` (`ida-sandbox-firewall.service`, auf dem Server eingerichtet). Auf einem neuen Server muss sie dort neu eingerichtet werden, sonst erreicht die Sandbox interne Dienste.
 
+## Browser
+
+Die KI testet Weboberflächen selbst: Sie startet den Server in der Sandbox und öffnet `http://localhost:PORT` mit `browser_oeffnen`. Siehe [BROWSER.md](BROWSER.md).
+
 ## Server-Stack (Docker auf dem Server)
 
 Pro Projekt lassen sich im Projekt-Menü unter **Server-Stacks wählen** ein oder mehrere Docker-Stacks des Servers einstellen (Liste aus dem

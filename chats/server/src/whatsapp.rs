@@ -47,6 +47,9 @@ const ONLINE_MAX_S: f64 = 92.0 * 86400.0;
 /// so weit vor dem Zeitraum nachsehen, ob die Person da schon online war
 const LOOKBACK_S: f64 = 86400.0;
 
+/// so lange gilt, welche Chats hinter einem Beeper-Sammelchat stecken
+const SUBS_S: f64 = 1800.0;
+
 /// Zustand (`_state`, `_typing`, `_typing_note`, `_titles`, `_extra`, `_extra_info`, `_miss`)
 #[derive(Default)]
 struct Inner {
@@ -67,6 +70,8 @@ struct Inner {
     extra_info: HashMap<String, Value>,
     miss: HashMap<String, f64>,
     titles: HashMap<String, String>,
+    /// Beeper-Sammelchat → (geholt um, WhatsApp-Chats dahinter)
+    subs: HashMap<String, (f64, Vec<Sub>)>,
     typing_seq: Option<Value>,
     typing_items: Map<String, Value>,
     typing_ttl: Value,
@@ -195,12 +200,65 @@ fn add(st: &Shared, m: &mut Map<String, Value>, cid: &str, ids: &[String]) {
     }
 }
 
+/// Ein WhatsApp-Chat hinter einem Beeper-Sammelchat
+#[derive(Clone)]
+struct Sub {
+    id: String,
+    title: String,
+    ids: Vec<String>,
+}
+
+/// Die WhatsApp-Chats hinter einem Beeper-Sammelchat; leer = kein Sammelchat (oder gerade nicht lesbar). Beeper führt ihn zusätzlich zu den
+/// Chats dahinter, die Liste zeigt nur diese. Ohne das Auflösen käme „schreibt …“ doppelt: einmal für ihn, einmal für den echten Chat.
+/// Nicht über `list::beeper_subs`: das lädt Nachrichten und käme darüber wieder hierher.
+async fn behind(st: &Shared, c: &Value, cid: &str) -> Vec<Sub> {
+    let acc = c.get("accountID").filter(|v| truthy(v)).or_else(|| c.get("network")).filter(|v| truthy(v)).map(py_str).unwrap_or_default().to_lowercase();
+    if !c.get("merge").is_some_and(truthy) && !crate::api::list::BEEPER_ONLY.contains(&acc.as_str()) {
+        return vec![];
+    }
+    let now = st.clock.now();
+    let old = lk(st).subs.get(cid).cloned();
+    if let Some((_, v)) = old.as_ref().filter(|(t, _)| now - t < SUBS_S) {
+        return v.clone();
+    }
+    let get = |id: String| async move {
+        let r = st.api.rest.get(&format!("/v1/chats/{}", crate::util::quote(&id)), &[]).await.ok()?;
+        match r.status {
+            200 => Some(r.json_or_empty()),
+            404 => Some(json!({})), // Beeper kennt ihn nicht mehr
+            _ => None,
+        }
+    };
+    let found: Option<Vec<Sub>> = async {
+        let top = get(cid.to_string()).await?;
+        let mut out = vec![];
+        for id in top.pointer("/merge/chatIDs").map(strs).unwrap_or_default() {
+            let d = get(id).await?;
+            let (ids, _) = ids_of(&d);
+            if !ids.is_empty() {
+                let text = |k: &str| d.get(k).filter(|v| truthy(v)).map(py_str);
+                out.push(Sub { id: text("localChatID").or_else(|| text("id")).unwrap_or_default(), title: text("title").unwrap_or_default(), ids });
+            }
+        }
+        Some(out)
+    }
+    .await;
+    match found {
+        Some(v) => {
+            lk(st).subs.insert(cid.to_string(), (now, v.clone()));
+            v
+        }
+        None => old.map(|(_, v)| v).unwrap_or_default(), // Beeper hakt: der letzte Stand, beim nächsten Mal noch einmal
+    }
+}
+
 /// {Listen-ID: [Kennungen]} für die neuesten 200 Chats (zusammengeführte auch unter ihrer Gruppen-ID); merkt sich die Abo-JIDs.
 async fn build_map(st: &Shared) -> Map<String, Value> {
     let chats = crate::api::list::rest_chats_safe(st).await;
     let mut out = Map::new();
     let mut jids = HashSet::new();
     let mut titles = vec![];
+    let mut merged = HashSet::new(); // Beeper-Sammelchats: nie selbst eintragen
     for c in &chats {
         let (ids, jid) = ids_of(c);
         if ids.is_empty() {
@@ -208,6 +266,17 @@ async fn build_map(st: &Shared) -> Map<String, Value> {
         }
         jids.insert(jid);
         let cid = py_str(&c["id"]);
+        let subs = behind(st, c, &cid).await;
+        if !subs.is_empty() {
+            for x in subs {
+                add(st, &mut out, &x.id, &x.ids);
+                if !x.title.is_empty() {
+                    titles.push((x.id, x.title));
+                }
+            }
+            merged.insert(cid);
+            continue;
+        }
         add(st, &mut out, &cid, &ids);
         if c.get("title").is_some_and(truthy) {
             titles.push((cid, py_str(&c["title"])));
@@ -221,7 +290,7 @@ async fn build_map(st: &Shared) -> Map<String, Value> {
         s.jids = jids;
         s.extra.clone()
     };
-    for (cid, ids) in &extra {
+    for (cid, ids) in extra.iter().filter(|(cid, _)| !merged.contains(*cid)) {
         add(st, &mut out, cid, &strs(ids));
     }
     out

@@ -8,7 +8,7 @@ seine Prüfsumme und Watchtower / das Update-Tool startet den Dienst nicht neu.
   * Was ins Image kommt, steht in den COPY/ADD-Zeilen des Dockerfiles (plus das Dockerfile selbst). Ändert man das Dockerfile,
     gilt die neue Liste automatisch, hier muss man nichts nachtragen.
   * Im Zweifel wird gebaut: kein Push auf main (manuell „Run workflow“, Tag), kein Image, kein Label, Commit nicht ladbar,
-    Fehler beim Lesen, oder Änderung an diesem Skript bzw. an .dockerignore.
+    Fehler beim Lesen (der Grund steht im Log), oder Änderung an .dockerignore.
 
 Aufruf: image_changed.py <dockerfile> <image>   – schreibt build=true|false nach $GITHUB_OUTPUT.
 Lokal testen: image_changed.py <dockerfile> - <alter-commit>   (vergleicht <alter-commit> mit HEAD, ohne Registry).
@@ -20,7 +20,7 @@ import shlex
 import subprocess
 import sys
 
-ALWAYS = (".github/scripts/image_changed.py", ".dockerignore")   # ändert sich eins davon, werden alle Images gebaut
+ALWAYS = (".dockerignore",)   # ändert sich das, werden alle Images gebaut (dieses Skript ändert nichts am Inhalt der Images)
 LABEL = "org.opencontainers.image.revision"
 
 
@@ -65,7 +65,8 @@ def hits(changed: list[str], srcs: list[str]) -> list[str]:
 
 def published_revision(image: str) -> str | None:
     """Commit, aus dem das veröffentlichte :latest gebaut wurde (Label von docker/metadata-action)."""
-    raw = run("docker", "buildx", "imagetools", "inspect", f"{image}:latest", "--format", "{{json .Image}}")
+    # Docker will Kleinbuchstaben (das Repo heißt L8teNever/IDA-PA, metadata-action macht es beim Pushen auch klein)
+    raw = run("docker", "buildx", "imagetools", "inspect", f"{image.lower()}:latest", "--format", "{{json .Image}}")
     data = json.loads(raw)
     configs = [data] if "config" in data else [v for v in data.values() if isinstance(v, dict)]   # Index: je Plattform eins
     for cfg in configs:
@@ -82,7 +83,8 @@ def decide(dockerfile: str, image: str, old: str | None) -> tuple[bool, str]:
         try:
             old = published_revision(image)
         except Exception as e:                                       # noch kein Image, keine Rechte, anderes Format …
-            return True, f"veröffentlichtes Image nicht lesbar ({e.__class__.__name__}) – bauen"
+            detail = (getattr(e, "stderr", "") or str(e)).strip().splitlines()
+            return True, f"veröffentlichtes Image nicht lesbar ({e.__class__.__name__}: {detail[-1] if detail else ''}) – bauen"
         if not old:
             return True, f"kein Label {LABEL} am veröffentlichten Image – bauen"
         try:

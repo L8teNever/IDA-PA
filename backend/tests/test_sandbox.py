@@ -177,3 +177,21 @@ def test_reset_shared_only_when_nothing_runs(monkeypatch):
     d.running = False
     assert c.post("/sandboxes/shared/reset", headers=h).json() == {"ok": True}
     assert "DELETE /volumes/ida-sandboxes-local" in d.calls and "DELETE /volumes/ida-sandbox-t1" not in d.calls
+
+
+def test_http_only_into_a_running_sandbox(monkeypatch):
+    monkeypatch.setenv("SANDBOX_SECRET", "geheim")
+    box, d = boxes()
+    c = TestClient(sb.create_app(box))
+    body, h = {"port": 5173, "path": "/"}, {"x-sandbox-secret": "geheim"}
+    assert c.post("/sandbox/t1/http", json=body).status_code == 403
+    assert c.post("/sandbox/t1/http", json=body, headers=h).status_code == 409 and not d.execs  # startet keine Sandbox
+    d.exists = d.running = True
+
+    async def answer(name, cmd, limit=0):
+        d.execs.append(cmd)
+        return 0, 'Warnung\n{"status": 200, "headers": [], "body": ""}\n'
+    box._exec = answer
+    assert c.post("/sandbox/t1/http", json=body, headers=h).json()["status"] == 200
+    assert json.loads(d.execs[0][-1]) == {"port": 5173, "method": "GET", "path": "/", "headers": {}}
+    assert c.post("/sandbox/t1/http", json={**body, "port": 0}, headers=h).status_code == 400

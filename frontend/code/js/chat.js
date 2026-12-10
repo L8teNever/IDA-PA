@@ -170,10 +170,10 @@ function toolHtml(p) {
     <pre>${esc(JSON.stringify(p.input ?? {}, null, 2))}</pre>${p.out !== undefined ? `<pre class="out">${esc(p.out)}</pre>` : ""}</details>`;
 }
 
-// Was die KI mit chat_zeigen zeigt: Bild, Live-Vorschau (HTML/SVG, isoliert) oder Datei. Die Vorschau lädt erst, wenn die Antwort fertig ist,
+// Was die KI mit chat_zeigen (oder browser_zeigen: Screenshot) zeigt: Bild, Live-Vorschau (HTML/SVG, isoliert) oder Datei. Die Vorschau lädt erst, wenn die Antwort fertig ist,
 // sonst würde sie bei jedem neuen Textstück neu laden.
 function shownFile(p) {
-  if (!/(^|_)chat_zeigen$/.test(p.name || "") || p.error || p.out === undefined) return null;
+  if (!/(^|_)(chat|browser)_zeigen$/.test(p.name || "") || p.error || p.out === undefined) return null;
   try { return JSON.parse(p.out).datei || null; } catch { return null; }
 }
 function shownHtml(f, ready) {

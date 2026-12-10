@@ -1,6 +1,7 @@
 """Sandbox eines Code-Threads: spricht mit dem Sandbox-Dienst (app/sandbox), der die Container verwaltet.
 Das Projekt kommt als Kopie hinein, ohne .git und .env-Dateien; was dort passiert, ändert das echte Projekt nicht."""
 import asyncio
+import base64
 import io
 import subprocess
 import tarfile
@@ -62,6 +63,12 @@ async def copy_project(thread: str, root: Path) -> None:
 
 async def run(thread: str, command: str, timeout_s: int = 120) -> dict:
     return await _call("POST", f"/sandbox/{thread}/run", json={"befehl": command, "timeout_s": timeout_s}, timeout=max(30, min(timeout_s, 600)) + 60)
+
+
+async def http(thread: str, port: int, method: str, path: str, headers: dict, body: bytes = b"") -> dict:
+    """Anfrage an einen Server, der in der Sandbox läuft (für den Browser): {status, headers: [[Name, Wert]], body: Base64}."""
+    return await _call("POST", f"/sandbox/{thread}/http", timeout=45, json={
+        "port": port, "method": method, "path": path, "headers": headers, "body": base64.b64encode(body).decode()})
 
 
 async def status(thread: str) -> dict:

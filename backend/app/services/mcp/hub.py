@@ -11,6 +11,7 @@ Triggers and connector access are never settable here – only by the user in th
 """
 import base64
 import json
+import logging
 
 from pathlib import Path
 
@@ -32,9 +33,10 @@ from ..claude import prompts
 from ..errors import Invalid, NotFound
 from ..code import approvals, commit_msg, git, github, projects as code_projects, sandbox
 from ..memory import store as memory
-from . import chats_tools, device_tools, info_tools, kalender_tools, kontext_tools, music_tools, server_tools, speaker_tools, tasks_tools, voice_tools, web_tools, wiki_tools
+from . import browser_tools, chats_tools, device_tools, info_tools, kalender_tools, kontext_tools, music_tools, server_tools, speaker_tools, tasks_tools, voice_tools, web_tools, wiki_tools
 from .identity import Identity, get
 
+log = logging.getLogger("ida.mcp")
 E = {"type": "string"}
 ALL, MAIN, MAIN_LIVE, CODE, VOICE = "all", "main", "main_live", "code", "voice"  # voice: main agent + the voice agent (Stella)
 
@@ -141,6 +143,8 @@ def _spec(ids: list[str]) -> list[tuple[str, str, str, dict]]:
     if kalender_tools.enabled():  # Kalender-Dienst eingerichtet (KALENDER_URL): Ida bedient ihn direkt
         tools += kalender_tools.spec()
     tools += web_tools.spec()  # Internet: web_lesen immer, web_suchen mit GEMINI_API_KEY
+    if browser_tools.enabled():  # Cloudflare-Token da: echter Browser zum Ansehen, Bedienen und Testen von Webseiten
+        tools += browser_tools.spec()
     if tasks_tools.enabled():  # Tasks-Dienst eingerichtet (TASKS_URL): Aufgaben-App
         tools += tasks_tools.spec()
     tools += kontext_tools.spec()  # Kontext-Links (/k/…): Chats, die alles zu einem Thema (z. B. einem Termin) wissen
@@ -583,6 +587,14 @@ async def handle(token: str, msg: dict) -> dict | None | bool:
             except (Invalid, NotFound) as e:
                 out = {"error": str(e)}
             return reply({"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False, default=str)}], "isError": bool(out.get("error"))})
+        if str(p.get("name") or "").startswith("browser_"):  # dauert, ohne Datenbank-Sitzung; das Ergebnis kann Bilder enthalten
+            try:
+                return reply({"content": await browser_tools.call(me, token, p["name"], p.get("arguments") or {}), "isError": False})
+            except (Invalid, NotFound) as e:
+                return reply({"content": [{"type": "text", "text": json.dumps({"error": str(e)}, ensure_ascii=False)}], "isError": True})
+            except Exception:  # noqa: BLE001 – Unerwartetes vom Browser soll beim Agenten als Fehler ankommen, nicht als HTTP 500
+                log.exception("Browser-Tool %s", p["name"])
+                return reply({"content": [{"type": "text", "text": '{"error": "Der Browser hat unerwartet geantwortet. Öffne die Seite neu."}'}], "isError": True})
         try:
             async with session_scope() as db:
                 out = await _call(db, me, p.get("name", ""), p.get("arguments") or {})

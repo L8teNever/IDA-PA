@@ -109,7 +109,7 @@ class Settings(BaseSettings):
                              "web_suchen,web_lesen,agent_delegate,stundenplan,vertretungen,ausfaelle,sofia_list_homework,google_termine_liste,google_mails_suchen,"
                              "homeassistant_zustand_lesen,homeassistant_einschalten,homeassistant_ausschalten,musik_spielen,musik_steuern,musik_status")
     # Im Gespräch nie erlaubt (Muster gegen den Tool-Namen)
-    voice_deny_tools: str = ("ssh_*,cloudflare_*,code_*,stella_*,geraet*,agent_create,agent_update,agent_delete,skill_create,skill_update,"
+    voice_deny_tools: str = ("ssh_*,cloudflare_*,browser_*,code_*,stella_*,geraet*,agent_create,agent_update,agent_delete,skill_create,skill_update,"
                              "skill_delete,routine_delete,tracker_delete,memory_delete")
     # Im Voice-Container: wie er IDA erreicht, Gemini Live und Telnyx
     voice_ida_url: str = "http://app:8000"
@@ -147,6 +147,9 @@ class Settings(BaseSettings):
     cloudflare_ai_token: str = ""  # API-Token mit dem Recht „Workers AI“; leer = CLOUDFLARE_API_TOKEN
     cloudflare_account_id: str = ""
     cloudflare_api_token: str = ""
+    # browser_*-Tools: Browser bei Cloudflare (Browser Run), Token mit dem Recht „Browser Rendering – Edit“
+    cloudflare_browser_token: str = ""  # leer = CLOUDFLARE_API_TOKEN
+    browser_run_url: str = ""  # nur für Tests: andere WebSocket-Adresse
     # Zuhören über Google Cloud Speech-to-Text: API-Schlüssel eines Projekts mit aktivierter „Cloud Speech-to-Text API“
     google_stt_api_key: str = ""  # leer = GEMINI_API_KEY (klappt, wenn dort die Speech-API freigeschaltet ist)
     google_stt_model: str = "latest_short"
@@ -171,6 +174,10 @@ class Settings(BaseSettings):
     @property
     def cf_ai_token(self) -> str:
         return (self.cloudflare_ai_token or self.cloudflare_api_token).strip()
+
+    @property
+    def browser_token(self) -> str:
+        return (self.cloudflare_browser_token or self.cloudflare_api_token).strip()
 
     @property
     def google_stt_key(self) -> str:
