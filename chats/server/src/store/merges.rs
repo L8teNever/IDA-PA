@@ -69,6 +69,13 @@ fn migrate_chat(d: &Connection, old: &str, new: &str) -> StoreResult<()> {
         )?;
         d.execute("DELETE FROM label_chats WHERE chat=?", [old])?;
     }
+    if tables.contains("chat_flags") {
+        d.execute(
+            "INSERT OR IGNORE INTO chat_flags (chat, kind, at, title, network, text) SELECT ?, kind, at, title, network, text FROM chat_flags WHERE chat=?",
+            params![new, old],
+        )?;
+        d.execute("DELETE FROM chat_flags WHERE chat=?", [old])?;
+    }
     Ok(())
 }
 

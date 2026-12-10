@@ -478,6 +478,8 @@ fn handler(module: &str, name: &str) -> Option<Handler> {
         ("api", "korrektur_antwort") => h!(korrektur::korrektur_antwort),
         ("neu", "zusammenfassung_da") => h!(korrektur::zusammenfassung_da),
         ("neu", "zusammenfassung") => h!(korrektur::zusammenfassung),
+        ("neu", "get_flags") => h!(crate::flags::get_flags),
+        ("neu", "put_flag") => h!(crate::flags::put_flag),
         ("org", "get_org") => h!(crate::org::get_org),
         ("org", "get_names") => h!(crate::org::get_names),
         ("org", "put_chat_name") => h!(crate::org::put_chat_name),

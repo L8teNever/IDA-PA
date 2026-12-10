@@ -19,7 +19,7 @@ use crate::state::Shared;
 
 /// POSTs, die nur etwas ausrechnen und nichts an Chats ändern – sie lassen die gemerkte Chatliste stehen (`list_dirty`). Wörtlich aus main.py.
 const READ_ONLY: &str =
-    r"^/api/v1/(clientlog|korrektur|korrektur/stil|korrektur/antwort|korrektur/zusammenfassung|smartcopy|fcm/test|export|ui|bg/image|chats/[^/]+/(name|stats/(sync|enabled)))$";
+    r"^/api/v1/(clientlog|korrektur|korrektur/stil|korrektur/antwort|korrektur/zusammenfassung|smartcopy|fcm/test|export|ui|bg/image|chats/[^/]+/(name|flag|stats/(sync|enabled)))$";
 
 fn read_only() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -87,6 +87,7 @@ mod tests {
         assert!(!is_change(&post, "/api/v1/korrektur/stil"));
         assert!(!is_change(&post, "/api/v1/korrektur/zusammenfassung"));
         assert!(!is_change(&post, "/api/v1/chats/abc/name"));
+        assert!(!is_change(&Method::PUT, "/api/v1/chats/abc/flag"));
         assert!(!is_change(&post, "/api/v1/chats/abc/stats/sync"));
         assert!(is_change(&post, "/api/v1/chats/abc/stats/other"));
         assert!(is_change(&post, "/api/v1/chats/a/b/name"));

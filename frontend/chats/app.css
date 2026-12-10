@@ -3,6 +3,7 @@
   --face-top: #f0fff7; --face-bottom: #c3ecd7; --glow: rgba(70,200,150,.35); --line: rgba(255,255,255,.06); }
 .ida-mini i { animation: none; }
 button { cursor: pointer; font: inherit; }
+html { touch-action: pan-x pan-y; }   /* nirgends Seiten-Zoom (Startseite, Chat, Blätter); Bilder zoomen im Vollbild selbst (app.js) */
 .shell { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(320px, 400px) 1fr; }
 .side { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
 .icon-btn { width: 44px; height: 44px; border: 0; background: none; color: var(--on-surface); border-radius: 50%; display: grid; place-items: center; flex: none; }
@@ -1936,10 +1937,7 @@ body.light ::-webkit-scrollbar-thumb:hover { background-color: rgba(0,0,0,.35); 
 .sheet.kai button { width: auto; height: auto; padding: 0; gap: 6px; border-radius: 0; font-size: inherit; }   /* die allgemeinen Blatt-Knöpfe (volle Breite) nicht übernehmen */
 .sheet.kai button:hover { background: none; }
 .sheet.kai .ms { font-size: 20px; }
-.kai-top { display: flex; align-items: center; gap: 12px; padding: 2px 2px 0 4px; }
-.kai-logo { flex: none; width: 40px; height: 40px; border-radius: 14px; display: grid; place-items: center; color: #fff;
-  background: linear-gradient(135deg, #7c5cff, #c86dd7 55%, #ff9a8b); box-shadow: 0 4px 14px rgba(124,92,255,.35); }
-.sheet.kai .kai-logo .ms { font-size: 22px; }
+.kai-top { display: flex; align-items: center; gap: 12px; padding: 2px 2px 0 10px; }
 .kai-tt { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
 .kai-tt b { font-size: 17px; font-weight: 600; }
 .kai-tt small { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1955,13 +1953,11 @@ body.light ::-webkit-scrollbar-thumb:hover { background-color: rgba(0,0,0,.35); 
   font-size: 14.5px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; animation: pop .18s ease-out; }
 .kai-q { display: block; font-size: 12px; opacity: .75; margin-bottom: 2px; }
 .kai-ai { display: flex; align-items: flex-start; gap: 8px; }
-.kai-av { flex: none; width: 28px; height: 28px; margin-top: 2px; border-radius: 10px; display: grid; place-items: center; color: #fff; background: linear-gradient(135deg, #7c5cff, #c86dd7 55%, #ff9a8b); }
-.sheet.kai .kai-av .ms { font-size: 16px; }
 .kai-cards { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-.sheet.kai .kai-card { display: flex; align-items: flex-start; gap: 8px; width: 100%; text-align: left; padding: 11px 12px 11px 14px; border-radius: 6px 18px 18px 18px;
+.sheet.kai .kai-card { display: flex; align-items: flex-start; gap: 8px; width: 100%; text-align: left; padding: 11px 12px 11px 14px; border-radius: 16px;
   background: var(--surface-high); color: var(--on-surface); border: 1.5px solid transparent; font-size: 15px; line-height: 1.4; animation: slideup .22s var(--ease-out, ease) both;
   transition: border-color .15s, background-color .15s, transform .1s; }
-.sheet.kai .kai-card + .kai-card { border-radius: 18px; }
+.sheet.kai .kai-card + .kai-card { border-radius: 16px; }
 .kai-card:nth-child(2) { animation-delay: .05s; } .kai-card:nth-child(3) { animation-delay: .1s; }
 .sheet.kai .kai-card:hover { background: color-mix(in srgb, var(--on-surface) 6%, var(--surface-high)); }
 .sheet.kai .kai-card:active { transform: scale(.99); }
@@ -2008,7 +2004,7 @@ body.light ::-webkit-scrollbar-thumb:hover { background-color: rgba(0,0,0,.35); 
 .sheet.kai .kai-style { height: 34px; padding: 0 13px 0 10px; border-radius: 17px; display: inline-flex; align-items: center; gap: 6px; background: var(--surface-high); color: var(--on-surface); font-size: 13.5px; max-width: 100%; }
 .sheet.kai .kai-style .ms { font-size: 17px; }
 .sheet.kai .kai-style.on { background: var(--container); color: var(--on-container); }
-.sheet.kai .kai-style.own .ms { color: #c86dd7; }
+.sheet.kai .kai-style.own .ms { color: var(--muted); }
 .kai-prev { position: relative; border-radius: 18px; background: var(--surface-high); min-height: 92px; }
 .kai-edit { display: block; width: 100%; min-height: 92px; resize: none; border: 0; outline: 0; background: none; color: var(--on-surface); font: inherit; font-size: 15px; line-height: 1.45; padding: 12px 14px; }
 .kai-edit[hidden] { display: none; }
@@ -2264,3 +2260,25 @@ body.minitop.lsrch .list { padding-top: calc(var(--minih, 52px) + 12px); }
 details { interpolate-size: allow-keywords; }
 details::details-content { height: 0; opacity: 0; overflow: clip; transition: height .24s var(--ease-out), opacity .2s, content-visibility .24s allow-discrete; }
 details[open]::details-content { height: auto; opacity: 1; }
+
+/* ---------------- Später antworten / Warte auf Antwort (app.js: setFlag, Wischen auf der Startseite) ---------------- */
+.row { touch-action: pan-y; }   /* waagerecht gehört dem Wischen, senkrecht bleibt Scrollen */
+.row.swp { position: relative; overflow: hidden; transform: none; transition: none; background: var(--swc); --swc: var(--surface-high); }
+.row.swp > * { transform: translateX(var(--dx, 0)); position: relative; z-index: 1; }
+.row.swend > * { transition: transform .2s cubic-bezier(.2, 0, 0, 1); }
+.row.swp::before { position: absolute; top: 50%; z-index: 0; font-family: "Material Symbols Rounded"; font-feature-settings: "liga"; font-size: 24px; line-height: 1;
+  margin-top: -12px; color: var(--muted); transition: color .15s, transform .18s cubic-bezier(.2, .9, .3, 1.3); transform: scale(.8); }
+.row.swr::before { content: "bookmark"; left: 22px; }
+.row.swl::before { content: "hourglass_top"; right: 22px; }
+.row.swp.past { --swc: var(--container); }
+.row.swp.past::before { color: var(--on-container); transform: scale(1.1); }
+.rsub .flg { flex: none; font-size: 17px; color: var(--muted); }
+.rsub .flg.later { color: var(--accent); }
+.ansd { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 9px 0 7px; border-radius: 11px; background: var(--container); color: var(--on-container); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.ansd .ms { font-size: 15px; }
+.row.answ { background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.row.answ:hover, .row.answ.sel { background: color-mix(in srgb, var(--accent) 12%, var(--surface-high)); }
+.fmenu .fneu.wait { background: var(--accent); }
+.sheet.rowm .rmq.rmfl button { height: 52px; flex-direction: row; gap: 8px; font-size: 13.5px; }
+.sheet.rowm .rmq.rmfl button.on { background: var(--container); color: var(--on-container); }
+@media (prefers-reduced-motion: reduce) { .row.swend > *, .row.swp::before { transition: none; } }

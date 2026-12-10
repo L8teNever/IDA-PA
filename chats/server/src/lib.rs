@@ -16,6 +16,7 @@ pub mod difflib;
 pub mod entities;
 pub mod error;
 pub mod export;
+pub mod flags;
 pub mod frontend;
 pub mod groupav;
 pub mod history;

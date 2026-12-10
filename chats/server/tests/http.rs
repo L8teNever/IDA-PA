@@ -255,6 +255,31 @@ async fn neue_nachrichten_zusammenfassen() {
 }
 
 #[tokio::test]
+async fn spaeter_antworten_und_warten() {
+    use serde_json::{json, Value};
+    async fn put(st: &Shared, id: &str, body: Value) -> (u16, Value) {
+        let rq = Request::put(format!("/api/v1/chats/{id}/flag")).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap();
+        let r = app::router(st.clone()).oneshot(rq).await.unwrap();
+        (r.status().as_u16(), serde_json::from_slice(&to_bytes(r.into_body(), 1 << 20).await.unwrap()).unwrap_or(Value::Null))
+    }
+    let (tmp, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    make_frontend(tmp.path());
+    let st = state(tmp.path(), data.path(), &[]);
+    let (_, b) = req(&st, Method::GET, "/api/v1/flags", &[]).await;
+    assert_eq!(serde_json::from_slice::<Value>(&b).unwrap(), json!({"items": []}));
+    let (s, d) = put(&st, "!a:beeper.local", json!({"kind": "later", "title": "Ferit", "network": "whatsapp"})).await;
+    assert_eq!((s, d["items"][0]["id"].clone(), d["items"][0]["kind"].clone(), d["items"][0]["title"].clone()), (200, json!("!a:beeper.local"), json!("later"), json!("Ferit")));
+    assert!(d["items"][0]["at"].as_f64().unwrap() > 0.0);
+    // dieselbe Chat-ID wechselt die Liste, statt doppelt drin zu stehen
+    let (_, d) = put(&st, "!a:beeper.local", json!({"kind": "wait", "text": "Kommst du morgen?"})).await;
+    assert_eq!((d["items"].as_array().unwrap().len(), d["items"][0]["kind"].clone(), d["items"][0]["text"].clone()), (1, json!("wait"), json!("Kommst du morgen?")));
+    assert_eq!(put(&st, "!a:beeper.local", json!({"kind": "bald"})).await.0, 400);
+    assert_eq!(put(&st, "a%20b", json!({"kind": "later"})).await.0, 400);
+    let (_, d) = put(&st, "!a:beeper.local", json!({"kind": ""})).await;
+    assert_eq!(d, json!({"items": []}));
+}
+
+#[tokio::test]
 async fn aenderungen_machen_die_liste_ungueltig() {
     let (tmp, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     make_frontend(tmp.path());

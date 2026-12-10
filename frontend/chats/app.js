@@ -11,6 +11,9 @@ let NEXT_ONLY = null;   // openDm: Filter, der beim nächsten Öffnen dieses Cha
 let PREFS = { keys: "", snaps_quiet: false, snap_join: true, stt_local: false, stt_auto: false, stt_cf: "", snap_seen: "open", snap_open: false, mail_codes: false, mail_ok: false, auto_keep: false, wa_typing_push: true, auto_tidy: true };   // Einstellungen für alle Geräte (im Dienst gespeichert)
 let IG_TRAY = { enabled: false, items: [], loaded: false };   // Instagram-Liste (igTrayLoad) – früh, weil Liste und Ring sie beim Start lesen
 let MUTES = new Map();   // stummgeschaltete Chats: ID → bis (ms, 0 = bis du es aufhebst)
+// „Später antworten“ / „Warte auf Antwort“ (flagsSet weiter unten) und die gerade gewischte Zeile – früh, weil drawList sie beim Start liest
+let FLAGS = (() => { try { const v = JSON.parse(localStorage.getItem("chats-flags") || "[]"); return Array.isArray(v) ? v : []; } catch { return []; } })();
+let SWP = null;
 // Privat-Modus (Einstellungen pro Gerät, siehe pvApply weiter unten) – früh, weil Liste und Verlauf schon beim Start pvReapply() rufen
 const PV_KEY = "chats-privacy";
 const PV = (() => { const d = { on: false, secs: 5, media: true, names: false, start: false, btn: false, chats: {}, nopres: {} };   // nopres: Chat → 1 = Online-Status nicht zeigen   // chats: Chat → 1 immer / 0 nie unscharf
@@ -375,7 +378,7 @@ const seen = (() => { try { const o = JSON.parse(localStorage.getItem(SEEN_KEY) 
 const saveSeen = () => { try { localStorage.setItem(SEEN_KEY, JSON.stringify(seen)); } catch {} };
 const left = (c) => (c && c.unread && !(c.id in seen && (c.at || "") <= seen[c.id]) ? c.unread : 0);   // ungelesen, bis markiert (oder Neues kommt)
 let SUM_OK = null;   // „Zusammenfassen“: bietet der Server das an? (null = noch nicht gefragt, sumCheck)
-const SUM_BTN = '<button class="chip sumb" data-a="sum"><span class="ms">auto_awesome</span>Zusammenfassen</button>';
+const SUM_BTN = '<button class="chip sumb" data-a="sum"><span class="ms">summarize</span>Zusammenfassen</button>';
 const sumWant = (c) => SUM_OK === true && !!c && !ownChat(c.id) && left(c) > 3;
 function markSeen(c) { if (c) seen[c.id] = c.at || ""; }
 function unSeen(c) { for (const x of [c, ...(c.merged || [])]) delete seen[x.id]; saveSeen(); }
@@ -693,7 +696,7 @@ function deadSheet(items, picks = null) {
       const r = await api("/merges/replace", { method: "POST", body: JSON.stringify({ ops }) });
       if (r?.items) { MERGES = r.items; try { localStorage.setItem("chats-merges", JSON.stringify(MERGES)); } catch {} }
       DEAD = items.filter((it) => !state.get(key(it))?.on);
-      drawList(); redrawSett(); loadChats({ quiet: true }); loadOrg(); loadAutoRead(); loadMutes(); uiLoad();
+      drawList(); redrawSett(); loadChats({ quiet: true }); loadOrg(); loadFlags(); loadAutoRead(); loadMutes(); uiLoad();
       toast(`${ops.length} ${ops.length === 1 ? "Eintrag" : "Einträge"} aktualisiert`);
     } catch (err) { toast(`Ging nicht: ${err.message}`); }
   });
@@ -995,6 +998,7 @@ function unanswered(c) {
 function shown(c) {
   if (S.q || S.f === "archive") return true;
   if (S.f === "open") return unanswered(c);
+  if (S.f === "later" || S.f === "wait") return flagOf(c)?.kind === S.f;
   if (S.f === "snap") return isSnapChat(c);
   if (S.f === "wast") return [c, ...(c.merged || [])].some((m) => waSt(m)?.n || WA_CHATS.get(m.id)?.n);
   const l = labelOf(); if (l) return inLabel(l, c);
@@ -1002,6 +1006,50 @@ function shown(c) {
   if (S.f === "hidden") return !!v;
   return !v || (v === "new" && !!left(c));
 }
+// ---------------- Später antworten / Warte auf Antwort (chats/server/src/flags.rs) – im Dienst, für alle Geräte ----------------
+// Auf der Startseite eine Zeile nach rechts wischen = „Später antworten“, nach links = „Warte auf Antwort“ (noch einmal = wieder heraus); auch im Chat-Menü.
+// Der Chat bleibt dabei ganz normal auf der Startseite. Ausgerechnet wird hier, am Zeitpunkt des Eintrags (f.at, Sekunden) gegen die letzte Nachricht:
+// - Später: kommt danach eine eigene Nachricht (auch direkt in WhatsApp & Co. geschrieben), fliegt der Chat aus der Liste.
+// - Warte: kommt danach eine fremde Nachricht, ist die Antwort da. Der Chat steht dann ganz oben (auch in „Alle“) mit „Antwort da“,
+//   bis du ihn öffnest – erst dann fliegt er heraus. In Gruppen zählt jede Nachricht von jemand anderem.
+const FLAG = { later: ["bookmark", "Später antworten"], wait: ["hourglass_top", "Warte auf Antwort"] };
+function flagsSet(items) {
+  FLAGS = Array.isArray(items) ? items : [];
+  try { localStorage.setItem("chats-flags", JSON.stringify(FLAGS)); } catch { /* egal */ }
+  drawList(); fbtnState();
+}
+async function loadFlags() { try { flagsSet((await api("/flags")).items); } catch { /* letzter Stand bleibt */ } }
+const flagOf = (c) => (c ? FLAGS.find((x) => x.id === c.id || (c.merged || []).some((m) => m.id === x.id)) : undefined);
+const flagAfter = (c, f) => { const l = c?.last; if (!l || l.kind === "reaction") return null; const t = Date.parse(l.at || c.at || ""); return t && t > f.at * 1000 ? l : null; };
+const answered = (c) => { const f = flagOf(c); if (f?.kind !== "wait") return false; const l = flagAfter(c, f); return !!l && !l.mine; };
+const FLAG_BUSY = new Set(), FLAG_FAIL = new Set();   // FLAG_FAIL: stilles Aufräumen ging schief – in dieser Sitzung nicht immer wieder versuchen
+async function setFlag(c, kind, { quiet = false } = {}) {
+  const old = flagOf(c), id = old && !kind ? old.id : c.id;
+  if (FLAG_BUSY.has(id)) return;
+  FLAG_BUSY.add(id);
+  const prev = FLAGS, l = c.last;
+  const text = kind === "wait" && l?.mine && l.text ? clean(callText(l.text)).slice(0, 300) : "";
+  FLAGS = [...FLAGS.filter((x) => x !== old), ...(kind ? [{ id, kind, at: Date.now() / 1000, title: clean(c.title || ""), network: c.network || "", text }] : [])];
+  drawList(); fbtnState();
+  try {
+    flagsSet((await api(`/chats/${encodeURIComponent(id)}/flag`, { method: "PUT", body: JSON.stringify({ kind, title: clean(c.title || "").slice(0, 200), network: String(c.network || "").slice(0, 60), text }) })).items);
+    if (!quiet) toast(kind ? `${FLAG[kind][1]} · Tippen zum Rückgängigmachen` : `Aus „${FLAG[old.kind][1]}“ genommen · Tippen zum Rückgängigmachen`, () => setFlag({ ...c, id }, old?.kind || "", { quiet: true }));
+  } catch (e) {
+    if (quiet) { FLAG_FAIL.add(id); return; }   // stilles Aufräumen: lokal bleibt es weg, kein Fehler bei jedem Neuzeichnen; loadFlags gleicht später ab
+    FLAGS = prev; drawList(); fbtnState(); toast(`Ging nicht: ${e.message}`);
+  } finally { FLAG_BUSY.delete(id); }
+}
+function flagSweep(chats) {   // still, ohne Meldung heraus: „Später“, wenn du inzwischen geantwortet hast; „Warte“, wenn die Antwort im offenen Chat ankam
+  for (const c of chats) {
+    const f = flagOf(c); if (!f || FLAG_BUSY.has(f.id) || FLAG_FAIL.has(f.id)) continue;
+    if ((f.kind === "later" && flagAfter(c, f)?.mine) || (c.id === S.id && $(".chead") && answered(c))) queueMicrotask(() => setFlag(c, "", { quiet: true }));
+  }
+}
+function flagOpened(id) {   // Chat geöffnet: eine angekommene Antwort hast du jetzt gesehen
+  const c = rowChat(id); if (c && answered(c)) setFlag(c, "", { quiet: true });
+}
+const flagMark = (c) => { const f = flagOf(c); if (!f) return ""; if (answered(c)) return '<span class="ansd"><span class="ms">mark_chat_unread</span>Antwort da</span>';
+  return `<span class="ms flg ${f.kind}" title="${FLAG[f.kind][1]}">${FLAG[f.kind][0]}</span>`; };
 let autoT = 0;
 function autoTimer() {   // beim nächsten Ablauf eines Code-/Paket-Chats neu zeichnen (sonst verschwände er erst beim nächsten Laden)
   clearTimeout(autoT);
@@ -1814,6 +1862,7 @@ function rowMenu(c, cat = "") {
       ${left(c) ? '<button data-p="read"><span class="ms">done_all</span>Gelesen</button>' : !own ? '<button data-p="unread"><span class="ms">mark_chat_unread</span>Ungelesen</button>' : ""}
       ${!own ? `<button data-p="arch"><span class="ms">${S.f === "archive" ? "unarchive" : "archive"}</span>${S.f === "archive" ? "Zurückholen" : "Archivieren"}</button>` : ""}
     </div>
+    ${!own ? `<div class="rmq rmfl">${["later", "wait"].map((k) => `<button data-p="${k}" class="${flagOf(c)?.kind === k ? "on" : ""}"><span class="ms">${FLAG[k][0]}</span>${FLAG[k][1]}</button>`).join("")}</div>` : ""}
     ${!ida ? b("rename", "edit", "Namen ändern") : ""}
     ${go("ordnen", [VIS_TEXT[visOf(c)], lists, pvChat(c.id) && "Privat"].filter(Boolean).join(" · "))}
     ${canMerge || c.merged ? go("zusammen", c.merged ? c.merged.map((x) => netName(x.network)).join(" · ") : "") : ""}
@@ -1845,6 +1894,7 @@ function rowMenu(c, cat = "") {
     if (p === "unone") return sub(() => unMergeOne(c));
     if (p === "gset") return sub(() => groupSettings(c));
     ROWM = null;
+    if (p === "later" || p === "wait") return setFlag(c, flagOf(c)?.kind === p ? "" : p);
     if (p === "arch") return archiveChat(c, S.f !== "archive");
     if (p === "del") return deleteChat(c);
     if (p === "kdel") return deleteKept(keptOf(c.id) || c);
@@ -1865,6 +1915,44 @@ $("#list").addEventListener("pointerdown", (e) => {
   const mv = (m) => { if (Math.abs(m.clientX - x) > 10 || Math.abs(m.clientY - y) > 10) stop(); };
   addEventListener("pointermove", mv); addEventListener("pointerup", stop); addEventListener("pointercancel", stop);
   rowT = setTimeout(() => { stop(); const c = !isComm(r.dataset.id) && rowChat(r.dataset.id); if (c) { rowHeld = true; navigator.vibrate?.(10); rowMenu(c); } }, 480);
+});
+// Zeile waagerecht wischen (nur Finger): nach rechts = „Später antworten“, nach links = „Warte auf Antwort“, ab gut einem Viertel der Breite.
+// Hinter der Zeile erscheint Farbe und Symbol; ab der Schwelle rastet es (kurzes Vibrieren). Senkrecht bleibt Scrollen, der Rand bleibt
+// für die Zurück-Geste des Handys frei. Während des Wischens wartet drawList, sonst tauschte eine Live-Meldung die Zeile unter dem Finger aus.
+$("#list").addEventListener("pointerdown", (e) => {
+  const r = e.target.closest(".row");
+  if (!r || e.pointerType === "mouse" || !e.isPrimary || SWP || S.q || isComm(r.dataset.id) || ownChat(r.dataset.id)) return;
+  if (e.clientX < 24 || e.clientX > innerWidth - 24) return;
+  const x0 = e.clientX, y0 = e.clientY, W = r.offsetWidth, LIM = Math.min(120, W * .28);
+  let dx = 0, past = false;
+  const sw = { on: false, redraw: false }; SWP = sw;
+  const off = () => { removeEventListener("pointermove", mv); removeEventListener("pointerup", up); removeEventListener("pointercancel", cancel); };
+  const done = () => { off(); if (SWP === sw) SWP = null; if (sw.redraw) drawList(); };
+  const settle = (then) => {
+    r.classList.add("swend"); r.style.setProperty("--dx", "0px");
+    setTimeout(() => { r.classList.remove("swp", "swr", "swl", "swend", "past"); r.style.removeProperty("--dx"); done(); then?.(); }, 200);
+  };
+  const mv = (m) => {
+    if (m.pointerId !== e.pointerId) return;
+    const ddx = m.clientX - x0, ddy = m.clientY - y0;
+    if (!sw.on) {
+      if (Math.abs(ddy) > 10 && Math.abs(ddy) > Math.abs(ddx)) { off(); if (SWP === sw) SWP = null; return; }   // senkrecht: scrollen
+      if (Math.abs(ddx) < 14 || Math.abs(ddx) < Math.abs(ddy) * 1.5) return;
+      sw.on = true; clearTimeout(rowT); rowHeld = true; r.classList.add("swp");   // langes Drücken und das Öffnen beim Loslassen fallen weg
+    }
+    dx = Math.max(-W * .6, Math.min(W * .6, ddx));
+    r.classList.toggle("swr", dx > 0); r.classList.toggle("swl", dx < 0);
+    r.style.setProperty("--dx", `${dx}px`);
+    const p = Math.abs(dx) >= LIM; if (p !== past) { past = p; r.classList.toggle("past", p); if (p) navigator.vibrate?.(8); }
+  };
+  const up = (m) => {
+    if (m.pointerId !== e.pointerId) return;
+    if (!sw.on) { off(); if (SWP === sw) SWP = null; return; }
+    const c = past && rowChat(r.dataset.id), k = dx > 0 ? "later" : "wait";
+    settle(c ? () => setFlag(c, flagOf(c)?.kind === k ? "" : k) : null);
+  };
+  const cancel = (m) => { if (m.pointerId !== e.pointerId) return; if (sw.on) settle(); else { off(); if (SWP === sw) SWP = null; } };
+  addEventListener("pointermove", mv); addEventListener("pointerup", up); addEventListener("pointercancel", cancel);
 });
 $("#list").addEventListener("contextmenu", (e) => {
   const r = e.target.closest(".row, .ptile"); if (!r) return;
@@ -1922,6 +2010,7 @@ function listHtml(L, html) {
   L._html = html; L._first = L.firstChild; L._ctx = `${S.f}|${S.q}`;
 }
 function drawList() {
+  if (SWP?.on) { SWP.redraw = true; return; }   // eine Zeile wird gerade gewischt: nicht unter dem Finger austauschen
   autoTimer();
   if (S.f === "igst" && !S.q) return drawIgList();
   const pinIds = new Set(PINS.map((p) => p.id)), showPins = S.f === "all" && !S.q;
@@ -1937,10 +2026,10 @@ function drawList() {
   const cut = !S.q && S.next && S.edge && (S.f === "all" || S.f === "archive") ? S.edge : "";
   const rest = (S.f === "unread" && !S.q ? all.filter(left) : all.filter(shown)).filter((c) => !cut || (c.at || "") >= cut || c.id === S.id).sort((a, b) => qr ? qr(a) - qr(b) || (b.at || "").localeCompare(a.at || "") : (S.f === "snap" && snapNew(b) - snapNew(a)) || (S.f === "wast" && waOrd(a) - waOrd(b)) || (b.at || "").localeCompare(a.at || ""));
   // Listen und „Ausgeblendet“: Chats, die (noch) nicht geladen sind, kommen aus dem Gemerkten dazu
-  const lb = labelOf();
-  if (!S.q && (lb || S.f === "hidden")) {
+  const lb = labelOf(), fl = S.f === "later" || S.f === "wait";
+  if (!S.q && (lb || fl || S.f === "hidden")) {
     const have = new Set(all.flatMap((c) => [c.id, ...(c.merged || []).map((m) => m.id)]));
-    const want = lb ? lb.chats : ORG.chats.filter((x) => x.mode === "new" || x.mode === "hidden");
+    const want = lb ? lb.chats : fl ? FLAGS.filter((x) => x.kind === S.f) : ORG.chats.filter((x) => x.mode === "new" || x.mode === "hidden");
     for (const x of want) if (!have.has(x.id)) { const c = rowChat(grpOf(x.id)?.id || x.id) || withName({ id: x.id, title: x.title, network: x.network, unread: 0 }); if (!rest.some((r) => r.id === c.id)) rest.push(c); }
   }
   if (!S.q && S.f === "snap") {   // Snapchat-Chats, die weiter unten (nicht geladen) liegen, kommen aus dem Verzeichnis dazu – hinten, weil älter
@@ -1955,6 +2044,10 @@ function drawList() {
     }
     rest.sort((a, b) => waOrd(a) - waOrd(b));
   }
+  if (!S.q && (S.f === "all" || S.f === "wait")) {   // angekommene Antworten ganz oben, damit sie nicht zwischen anderen Chats untergehen
+    const top = rest.filter(answered); if (top.length) { const t = new Set(top); rest.splice(0, rest.length, ...top, ...rest.filter((c) => !t.has(c))); }
+  }
+  if (!S.q) flagSweep(rest);
   // Zähler (Titel, App-Symbol): ausgeblendete Chats zählen nicht mit
   const n = [...pinned, ...collapse([...S.chats, ...extraRows()].filter((c) => !pinIds.has(c.id))).filter((c) => visOf(c) !== "hidden")].reduce((a, c) => a + left(c), 0);
   document.title = n ? `(${n}) Chats` : "Chats";
@@ -1962,12 +2055,12 @@ function drawList() {
   if (navigator.setAppBadge) (n ? navigator.setAppBadge(n) : navigator.clearAppBadge()).catch(() => {});
   if (!rest.length && !pinned.length && !S.next) {
     const [ic, t] = S.q ? ["search_off", S.busyQ ? "Suche …" : "Nichts gefunden."] : lb ? ["label", `Noch niemand in „${esc(lb.name)}“. Chat lange drücken → Listen.`]
-      : S.f === "hidden" ? ["visibility", "Nichts ausgeblendet."] : S.f === "unread" ? ["done_all", "Alles gelesen."] : S.f === "open" ? ["mark_chat_read", "Alles beantwortet."] : S.f === "snap" ? ["photo_camera", "Keine Snapchat-Chats."] : S.f === "wast" ? ["motion_photos_on", WA.state && WA.state !== "verbunden" ? "WhatsApp ist nicht verbunden (Einstellungen → Konten & Dienste)." : "Gerade hat niemand einen Status."] : ["forum", "Keine Chats."];
+      : S.f === "hidden" ? ["visibility", "Nichts ausgeblendet."] : S.f === "unread" ? ["done_all", "Alles gelesen."] : S.f === "open" ? ["mark_chat_read", "Alles beantwortet."] : S.f === "later" ? ["bookmark", "Nichts für später. Chat auf der Startseite nach rechts wischen."] : S.f === "wait" ? ["hourglass_top", "Du wartest auf nichts. Chat auf der Startseite nach links wischen."] : S.f === "snap" ? ["photo_camera", "Keine Snapchat-Chats."] : S.f === "wast" ? ["motion_photos_on", WA.state && WA.state !== "verbunden" ? "WhatsApp ist nicht verbunden (Einstellungen → Konten & Dienste)." : "Gerade hat niemand einen Status."] : ["forum", "Keine Chats."];
     $("#list").innerHTML = `<div class="empty"><span class="ms">${ic}</span>${t}</div>`; return;
   }
-  const row = (c, pin) => `<div class="row ${left(c) ? "unread" : ""} ${c.id === S.id ? "sel" : ""}" data-id="${esc(c.id)}">
+  const row = (c, pin) => `<div class="row ${left(c) ? "unread" : ""} ${c.id === S.id ? "sel" : ""} ${answered(c) ? "answ" : ""}" data-id="${esc(c.id)}">
       ${igRing(c, pickAv(c))}<div class="rmain"><div class="rtop"><span class="rtn"><span class="rtitle">${esc(clean(c.title))}</span>${waTag(waPres(c))}</span><span class="rtime">${when(c.at)}</span></div>
-      <div class="rsub"><span class="last${waTyping(c) ? " watype" : ""}">${waTyping(c) ? waTypeLine(waTyping(c)) : lastLine(c)}</span>${schedPending(c.id) ? '<span class="ms sch" title="Geplante Nachricht">schedule_send</span>' : ""}${isMuted(c.id) ? '<span class="ms mute">notifications_off</span>' : ""}${pin ? '<span class="ms pin">push_pin</span>' : ""}${left(c) ? `<span class="cnt">${c.unread}</span>` : c.snaps && !(c.id in seen && (c.at || "") <= seen[c.id]) ? `<span class="snapchip" title="Neue Snaps (ohne Meldung)"><span class="ms">photo_camera</span>${c.snaps > 1 ? c.snaps : ""}</span>` : ""}</div></div></div>`;
+      <div class="rsub"><span class="last${waTyping(c) ? " watype" : ""}">${waTyping(c) ? waTypeLine(waTyping(c)) : lastLine(c)}</span>${flagMark(c)}${schedPending(c.id) ? '<span class="ms sch" title="Geplante Nachricht">schedule_send</span>' : ""}${isMuted(c.id) ? '<span class="ms mute">notifications_off</span>' : ""}${pin ? '<span class="ms pin">push_pin</span>' : ""}${left(c) ? `<span class="cnt">${c.unread}</span>` : c.snaps && !(c.id in seen && (c.at || "") <= seen[c.id]) ? `<span class="snapchip" title="Neue Snaps (ohne Meldung)"><span class="ms">photo_camera</span>${c.snaps > 1 ? c.snaps : ""}</span>` : ""}</div></div></div>`;
   // Angepinnte Chats: große runde Bilder nebeneinander ganz oben (wie in Beeper), darunter die übrige Liste
   const tile = (c) => `<button type="button" class="ptile ${left(c) ? "unread" : ""} ${c.id === S.id ? "sel" : ""}" data-id="${esc(c.id)}">
       <span class="pav">${igRing(c, pickAv(c))}${left(c) ? `<span class="cnt">${c.unread}</span>` : ""}${bdayDays(bdayOf(c), 0).length ? '<span class="bdcake" title="Hat heute Geburtstag"><span class="ms">cake</span></span>' : ""}</span>
@@ -2007,14 +2100,14 @@ $("#list").addEventListener("click", (e) => {
   go(r.dataset.id);
 });
 // Filter (Alle / Ungelesen / Unbeantwortet / Ausgeblendet / Archiv / eigene Listen) hinter dem Filter-Knopf links in der Leiste unten; das Menü klappt nach oben auf
-const FILTERS = [["all", "forum", "Alle"], ["unread", "mark_chat_unread", "Ungelesen"], ["open", "reply", "Unbeantwortet"], ["snap", "photo_camera", "Snapchat"], ["wast", "motion_photos_on", "Status"], ["igst", "auto_stories", "Instagram"], ["hidden", "visibility_off", "Ausgeblendet"], ["archive", "archive", "Archiv"]];
+const FILTERS = [["all", "forum", "Alle"], ["unread", "mark_chat_unread", "Ungelesen"], ["open", "reply", "Unbeantwortet"], ["later", "bookmark", "Später antworten"], ["wait", "hourglass_top", "Warte auf Antwort"], ["snap", "photo_camera", "Snapchat"], ["wast", "motion_photos_on", "Status"], ["igst", "auto_stories", "Instagram"], ["hidden", "visibility_off", "Ausgeblendet"], ["archive", "archive", "Archiv"]];
 const filters = () => [...FILTERS, ...ORG.labels.map((l) => [`l:${l.id}`, "label", l.name])];
 // Punkt am Filter-Knopf und im Menü: jemand hat eine Story (Instagram) oder einen Status (WhatsApp), den du noch nicht gesehen hast
-const storyNew = (f) => f === "igst" ? !!IG_TRAY.enabled && (IG_TRAY.items || []).some((it) => igtLive(it) && !igtSeen(it)) : f === "wast" && [...WA_CHATS.values()].some((x) => !x.seen);
+const storyNew = (f) => f === "wait" ? collapse([...S.chats, ...PINS]).some(answered) : f === "igst" ? !!IG_TRAY.enabled && (IG_TRAY.items || []).some((it) => igtLive(it) && !igtSeen(it)) : f === "wast" && [...WA_CHATS.values()].some((x) => !x.seen);
 function fbtnState() {
-  const b = $("#fbtn"), f = filters().find((x) => x[0] === S.f), neu = storyNew("igst") || storyNew("wast");
+  const b = $("#fbtn"), f = filters().find((x) => x[0] === S.f), neu = storyNew("igst") || storyNew("wast") || storyNew("wait");
   b.classList.toggle("on", S.f !== "all"); b.classList.toggle("neu", neu);
-  b.setAttribute("aria-label", `Filter: ${f ? f[2] : "Alle"}${neu ? " (neue Storys)" : ""}`);
+  b.setAttribute("aria-label", `Filter: ${f ? f[2] : "Alle"}${neu ? " (Neues)" : ""}`);
 }
 function setFilter(f, push = true) {
   if (f === S.f) return;
@@ -2022,7 +2115,7 @@ function setFilter(f, push = true) {
   // Listen und „Ausgeblendet“ brauchen dieselbe Liste wie „Alle“ – dann nicht neu laden, nur anders filtern
   // „Ungelesen“ ebenso: die Zahlen stehen schon in der geladenen Liste, also sofort filtern; im Hintergrund holt der Dienst ungelesene Chats
   // dazu, die weiter unten (nicht geladen) liegen, und mischt sie ein – die volle Liste bleibt dabei erhalten (S.full)
-  const same = (x) => x === "all" || x === "open" || x === "hidden" || x === "snap" || x === "wast" || x === "igst" || x.startsWith("l:") || (x === "unread" && S.full);
+  const same = (x) => x === "all" || x === "open" || x === "later" || x === "wait" || x === "hidden" || x === "snap" || x === "wast" || x === "igst" || x.startsWith("l:") || (x === "unread" && S.full);
   const reuse = same(f) && same(S.f) && S.chats.length;
   S.f = f; fbtnState();
   if (f === "wast") waChats();
@@ -2439,6 +2532,7 @@ function refreshReadBar() {   // nur bei echtem Wechsel anfassen – sonst flack
   const ub = $("#unseenBtn"); if (ub) ub.hidden = want;
 }
 async function openChat() {
+  flagOpened(S.id);
   discardRec();   // eine laufende Aufnahme gehört zum alten Chat: verwerfen, sonst bleibt R.rec hängen und das Mikrofon reagiert nicht mehr
   drawn = { id: null, ids: new Set() };   // auch derselbe Chat noch einmal: Auftritt von vorn
   $("#conv").innerHTML = `${head()}<div class="msgs" id="msgs"><div class="skel"></div><div class="skel"></div></div>
@@ -2446,7 +2540,7 @@ async function openChat() {
     <button class="icon-btn attach" id="attachBtn" type="button" aria-label="Anhängen" title="Foto, Video oder Datei"><span class="ms">add</span></button>
     <div class="inwrap"><div class="tray" id="tray" hidden></div><button class="tochip" id="toBtn" type="button" aria-label="Senden an …" hidden></button>
     <textarea id="txt" rows="1" placeholder="Nachricht" enterkeyhint="send"></textarea>
-    <button class="aibtn" id="aiBtn" type="button" aria-label="Mit KI umschreiben" title="Mit KI umschreiben" hidden><span class="ms">auto_awesome</span></button></div>
+    <button class="aibtn" id="aiBtn" type="button" aria-label="Mit KI umschreiben" title="Mit KI umschreiben" hidden><span class="ms">rate_review</span></button></div>
     <div class="sendcol"><button class="metabtn" id="metaBtn" type="button" hidden></button>
     <button class="send mic" id="sendBtn" type="submit" aria-label="Sprachnachricht aufnehmen"><span class="ms">mic</span></button></div></form>
     <div class="recbar" id="recbar" hidden><button class="icon-btn" type="button" data-rec="cancel" aria-label="Verwerfen"><span class="ms">delete</span></button>
@@ -4670,9 +4764,9 @@ function menu(m) {
     d.innerHTML = `<div class="ctx-back"></div><div class="ctx-stack ${m.mine ? "me" : ""}"><div class="ctx-msg"></div><div class="ctx-box">
       ${(un && !m.mine && m.can_reply !== false) || storyLive(m) ? '<button data-c="reply"><span class="ms">reply</span>Antworten</button>' : ""}
       ${!m.pending && (m.text || m.files.length) ? '<button data-c="fwd"><span class="ms">forward</span>Weiterleiten</button>' : ""}
-      ${m.text ? '<button data-c="copy" title="Gedrückt halten: Smart Copy"><span class="ms">content_copy</span>Text kopieren<span class="ms sc-hint" aria-hidden="true">auto_awesome</span></button>' : ""}
+      ${m.text ? '<button data-c="copy" title="Gedrückt halten: Smart Copy"><span class="ms">content_copy</span>Text kopieren<span class="ms sc-hint" aria-hidden="true">touch_app</span></button>' : ""}
       ${!m.pending && !m.typing ? (isBm(m) ? '<button data-c="bmnote"><span class="ms">edit_note</span>' + (BM.get(bmKey(m))?.note ? "Notiz bearbeiten" : "Notiz hinzufügen") + '</button><button data-c="bm"><span class="ms">bookmark_remove</span>Nicht mehr merken</button>' : '<button data-c="bm"><span class="ms">bookmark_add</span>Merken</button>') : ""}
-      ${un && IDA ? '<button data-c="ida"><span class="ms">auto_awesome</span>An Ida schicken</button>' : ""}
+      ${un && IDA ? '<button data-c="ida"><span class="ms">forward</span>An Ida schicken</button>' : ""}
       ${m.files[0] ? '<button data-c="open"><span class="ms">open_in_new</span>Datei öffnen</button>' : ""}
       ${m.story?.saved ? '<button class="danger" data-c="igdrop"><span class="ms">delete</span>Aus dem Chat entfernen</button>' : ""}</div></div>`;
   } else d.innerHTML = `<div class="ctx-back"></div><div class="ctx-stack ${m.mine ? "me" : ""}">
@@ -4684,11 +4778,11 @@ function menu(m) {
       ${isRO() ? "" : '<button data-c="reply"><span class="ms">reply</span>Antworten</button>'}
       ${!m.pending && !m.deleted && (m.text || m.files.length) ? '<button data-c="fwd"><span class="ms">forward</span>Weiterleiten</button>' : ""}
       ${m.pending ? "" : '<button data-c="info"><span class="ms">info</span>Info</button>'}
-      ${m.text ? '<button data-c="copy" title="Gedrückt halten: Smart Copy"><span class="ms">content_copy</span>Text kopieren<span class="ms sc-hint" aria-hidden="true">auto_awesome</span></button>' : ""}
+      ${m.text ? '<button data-c="copy" title="Gedrückt halten: Smart Copy"><span class="ms">content_copy</span>Text kopieren<span class="ms sc-hint" aria-hidden="true">touch_app</span></button>' : ""}
       ${canEdit(m) ? '<button data-c="edit"><span class="ms">edit</span>Bearbeiten</button>' : ""}
       ${!m.pending && !m.typing ? (isBm(m) ? '<button data-c="bmnote"><span class="ms">edit_note</span>' + (BM.get(bmKey(m))?.note ? "Notiz bearbeiten" : "Notiz hinzufügen") + '</button><button data-c="bm"><span class="ms">bookmark_remove</span>Nicht mehr merken</button>' : '<button data-c="bm"><span class="ms">bookmark_add</span>Merken</button>') : ""}
       ${m.snapkeep ? (m.snapkeep.saved ? '<button data-c="snapunkeep"><span class="ms">lock_open</span>Snap nicht mehr speichern</button>' : '<button data-c="snapkeep"><span class="ms">lock</span>Snap speichern</button>') : ""}
-      ${IDA && !m.pending && (m.text || m.files.length || m.was) ? '<button data-c="ida"><span class="ms">auto_awesome</span>An Ida schicken</button>' : ""}
+      ${IDA && !m.pending && (m.text || m.files.length || m.was) ? '<button data-c="ida"><span class="ms">forward</span>An Ida schicken</button>' : ""}
       ${sf ? (sfKnown ? stkBtnHtml(sf) : '<button data-c="stkwait" disabled><span class="ms spin">progress_activity</span>Sticker-Favoriten …</button>') : ""}
       ${m.files[0] ? '<button data-c="open"><span class="ms">open_in_new</span>Datei öffnen</button>' : ""}
       ${m.mine || m.pending ? "" : '<button data-c="unread"><span class="ms">mark_chat_unread</span>Ab hier ungelesen</button>'}
@@ -5514,14 +5608,14 @@ function sendMode() {   // leeres Feld: Mikrofon (wie in Beeper), sonst Senden
 // deine Wünsche rechts, die Vorschläge der KI links. Wünsche („kürzer“, „mach das höflicher“, „ich würde eher sagen, dass …“) gehen mit
 // allem Bisherigen an die KI; ist ein Vorschlag ausgewählt, bezieht sich der Wunsch auf genau diesen. Unten Schnell-Wünsche als Chips.
 // Umschreiben: drei Stile (Rechtschreibung, Verbessern, Förmlich) gleich beim Öffnen; eigene Wünsche schreiben den gerade gezeigten Text um.
-const STILE = [["rechtschreibung", "spellcheck", "Rechtschreibung"], ["besser", "auto_fix_high", "Verbessern"], ["formell", "mail", "Förmlich"]];
+const STILE = [["rechtschreibung", "spellcheck", "Rechtschreibung"], ["besser", "edit", "Verbessern"], ["formell", "mail", "Förmlich"]];
 const KAI_REPLY_CHIPS = ["Kürzer", "Ausführlicher", "Lockerer", "Höflicher", "Mit Emoji", "Zusagen", "Absagen", "Nachfragen"];
 const KAI_REWRITE_CHIPS = ["Kürzer", "Höflicher", "Lockerer", "Freundlicher", "Mit Emoji", "Ohne Emojis"];
-const aiTabs = (on, can) => `<div class="aitabs"><button class="aitab ${on === "reply" ? "on" : ""}" data-tab="reply"><span class="ms">quickreply</span>Antworten</button>${can ? `<button class="aitab ${on === "rewrite" ? "on" : ""}" data-tab="rewrite"><span class="ms">auto_fix_high</span>Umschreiben</button>` : ""}</div>`;
+const aiTabs = (on, can) => `<div class="aitabs"><button class="aitab ${on === "reply" ? "on" : ""}" data-tab="reply"><span class="ms">reply</span>Antworten</button>${can ? `<button class="aitab ${on === "rewrite" ? "on" : ""}" data-tab="rewrite"><span class="ms">edit_note</span>Umschreiben</button>` : ""}</div>`;
 const kaiShort = (t, n = 70) => { const x = String(t || "").replace(/\s+/g, " ").trim(); return x.length > n ? `${x.slice(0, n - 1)}…` : x; };
 function kaiShell(tab, can, sub, chips, ph) {
   return `<div class="ctx-back"></div><div class="sheet fwd aish kai">
-    <div class="kai-top"><span class="kai-logo" aria-hidden="true"><span class="ms">auto_awesome</span></span><div class="kai-tt"><b>KI-Assistent</b><small>${esc(sub)}</small></div>
+    <div class="kai-top"><div class="kai-tt"><b>KI-Assistent</b><small>${esc(sub)}</small></div>
       <button class="icon-btn" data-x="close" aria-label="Schließen"><span class="ms">close</span></button></div>
     ${aiTabs(tab, can)}
     <div class="kai-body"></div>
@@ -5529,7 +5623,7 @@ function kaiShell(tab, can, sub, chips, ph) {
       <div class="kai-chips">${chips.map((c) => `<button type="button" class="kai-chip" data-w="${esc(c)}">${esc(c)}</button>`).join("")}</div>
       <form class="kai-in"><div class="kai-ref" hidden></div><div class="kai-row"><input type="text" enterkeyhint="send" autocomplete="off" maxlength="500" placeholder="${esc(ph)}" aria-label="Wunsch an die KI">
         <button type="submit" class="kai-send" aria-label="An die KI schicken"><span class="ms">arrow_upward</span></button></div></form>
-      <div class="kai-foot"><button type="button" class="kai-btn ghost" data-x="take" disabled><span class="ms">edit_note</span>Übernehmen</button><button type="button" class="kai-btn" data-x="send" disabled><span class="ms">send</span>Senden</button></div>
+      <div class="kai-foot"><button type="button" class="kai-btn ghost" data-x="take" disabled><span class="ms">input</span>Übernehmen</button><button type="button" class="kai-btn" data-x="send" disabled><span class="ms">send</span>Senden</button></div>
     </div></div>`;
 }
 const kaiTyping = '<div class="kai-typing" aria-label="Die KI schreibt"><i></i><i></i><i></i></div>';
@@ -5556,7 +5650,7 @@ function aiSheet(tab) {
   const fit = () => { out.style.height = "auto"; out.style.height = `${Math.min(out.scrollHeight + 2, innerHeight * 0.4)}px`; };
   const draw = () => {
     styles.innerHTML = STILE.map(([k, ic, t]) => `<button type="button" class="kai-style ${pick === k ? "on" : ""}" data-st="${k}"><span class="ms">${ic}</span>${t}</button>`).join("")
-      + own.map((w, i) => `<button type="button" class="kai-style own ${pick === `w${i}` ? "on" : ""}" data-st="w${i}" title="${esc(w)}"><span class="ms">auto_awesome</span>${esc(kaiShort(w, 22))}</button>`).join("");
+      + own.map((w, i) => `<button type="button" class="kai-style own ${pick === `w${i}` ? "on" : ""}" data-st="w${i}" title="${esc(w)}"><span class="ms">bookmark</span>${esc(kaiShort(w, 22))}</button>`).join("");
     const r = res[pick];
     wait.hidden = !!r && !r.err;
     wait.innerHTML = r?.err ? `<span class="ms">error</span>${esc(r.err)}` : kaiTyping;
@@ -5633,7 +5727,7 @@ function aiReply() {
       + (last ? `<div class="kai-ctx"><small>${esc(last.who)} schrieb</small><p>${esc(kaiShort(last.text, 260))}</p></div>` : "")
       + (draft ? `<div class="kai-ctx draft"><small>Dein Entwurf</small><p>${esc(draft)}</p></div>` : "")
       + rounds.map((r, ri) => (r.wish ? `<div class="kai-me">${r.base ? `<span class="kai-q">„${esc(kaiShort(r.base, 60))}“</span>` : ""}${esc(r.wish)}</div>` : "")
-        + `<div class="kai-ai${ri < lr ? " old" : ""}"><span class="kai-av" aria-hidden="true"><span class="ms">auto_awesome</span></span><div class="kai-cards">${
+        + `<div class="kai-ai${ri < lr ? " old" : ""}"><div class="kai-cards">${
           r.list === null ? kaiTyping
           : r.err ? `<div class="kai-err"><span class="ms">error</span>${esc(r.err)}<button type="button" class="kai-mini" data-x="again">Nochmal</button></div>`
           : r.list.map((t, i) => `<button type="button" class="kai-card${sel && sel.r === ri && sel.i === i ? " on" : ""}" data-r="${ri}" data-i="${i}"><span class="kai-tx">${esc(t)}</span><span class="ms kai-ok" aria-hidden="true">check_circle</span></button>`).join("")
@@ -5729,7 +5823,7 @@ function sumSheet() {
   let neu = [], res = null, err = "", seq = 0;
   const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
   d.innerHTML = `<div class="ctx-back"></div><div class="sheet fwd aish kai sum">
-    <div class="kai-top"><span class="kai-logo" aria-hidden="true"><span class="ms">auto_awesome</span></span><div class="kai-tt"><b>Zusammenfassung</b><small></small></div>
+    <div class="kai-top"><div class="kai-tt"><b>Zusammenfassung</b><small></small></div>
       <button class="icon-btn" data-x="close" aria-label="Schließen"><span class="ms">close</span></button></div>
     <div class="kai-body" aria-live="polite"></div>
     <div class="kai-foot"><button type="button" class="kai-btn ghost" data-x="again" disabled><span class="ms">refresh</span>Neu</button><button type="button" class="kai-btn" data-x="seen"><span class="ms">done_all</span>Als gelesen markieren</button></div></div>`;
@@ -6410,6 +6504,7 @@ function live(on) {
     if (d.type === "avatars") { loadOwnAv(); return; }
     if (d.type === "names") { STATS.clear(); STATS_OVERVIEW = null; loadNames(); if ($("#sett")) loadStatsOverview(); return; }
     if (d.type === "org") { loadOrg(); return; }
+    if (d.type === "flags") { loadFlags(); return; }
     if (d.type === "ui") { uiLoad(); return; }   // Privat-Modus / Hintergrund auf anderem Gerät geändert
     if (d.type === "presence" && d.items) { waApplyPres(d.items); return; }   // WhatsApp „online“/offline live nachziehen
     if (d.type === "delivered" && d.items) { waDlvSet(d.items); return; }   // WhatsApp: Nachricht angekommen → Kreis neben der Uhrzeit
@@ -6485,7 +6580,7 @@ document.addEventListener("visibilitychange", () => {
   poll(!document.hidden);
   if (document.hidden) { flushDrafts(); return live(false); }
   loadChats({ quiet: true }); loadPins(); if (S.id) { loadMsgs({ quiet: true }); clearNotes(S.id); }
-  loadMutes(); loadOrg(); loadNames(); loadOwnAv(); loadMerges(); loadComms(); loadSched(); loadDrafts(); loadBm(); loadCodes(); igTrayLoad(); uiLoad(); live(true); checkVersion();
+  loadMutes(); loadOrg(); loadFlags(); loadNames(); loadOwnAv(); loadMerges(); loadComms(); loadSched(); loadDrafts(); loadBm(); loadCodes(); igTrayLoad(); uiLoad(); live(true); checkVersion();
 });
 // Nach einem Update: ein offener Tab hätte sonst noch den alten Code im Speicher. Beim Zurückholen (höchstens einmal pro Minute)
 // kurz die Version abfragen und neu laden, wenn sie sich geändert hat und gerade nichts getippt wird.
@@ -7785,7 +7880,7 @@ if (readSett()) openSett(false);
 try { const c = JSON.parse(localStorage.getItem(LIST_KEY) || "[]"); if (c.length && !S.chats.length && !S.q) { S.chats = c; S.next = null; drawList(); } } catch { /* egal */ }
 if (S.f !== "all") try { fbtnState(); } catch { /* Filter-Knopf fehlt */ }
 loadChats(S.chats.length ? { quiet: true, keep: false } : {});
-loadOrg(); loadNames(); loadOwnAv(); loadDrafts(); loadBm(); loadKept();
+loadOrg(); loadFlags(); loadNames(); loadOwnAv(); loadDrafts(); loadBm(); loadKept();
 addEventListener("pagehide", flushDrafts);
 live(!document.hidden);
 
@@ -7820,7 +7915,7 @@ const KEY_ACTIONS = [
   ["search", "search", "Chats durchsuchen", "Ctrl+Space", () => { if (S.id && matchMedia("(max-width: 860px)").matches) back(); $("#sbtn").click(); setTimeout(() => $("#q")?.focus(), 30); }],
   ["chatsearch", "manage_search", "Im Chat suchen", "Ctrl+Shift+KeyF", () => S.id && openSearch()],
   ["input", "edit", "Ins Eingabefeld", "Ctrl+KeyI", () => { const ta = $("#txt"); if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); } }],
-  ["ai", "auto_awesome", "KI-Assistent", "Ctrl+KeyJ", () => $("#aiBtn") && !$("#aiBtn").hidden && aiSheet()],
+  ["ai", "rate_review", "KI-Assistent", "Ctrl+KeyJ", () => $("#aiBtn") && !$("#aiBtn").hidden && aiSheet()],
   ["next", "keyboard_arrow_down", "Nächster Chat", "Alt+ArrowDown", () => keyStep(1)],
   ["prev", "keyboard_arrow_up", "Vorheriger Chat", "Alt+ArrowUp", () => keyStep(-1)],
   ["unread", "mark_chat_unread", "Nächster ungelesener Chat", "Alt+Shift+ArrowDown", () => keyStep(1, true)],

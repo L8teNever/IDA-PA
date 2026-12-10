@@ -433,3 +433,5 @@ Funktionen ohne Gegenstück in Python (Plan, Phase 6). Sie stehen in `NEW_ROUTES
 |---|---|---|
 | `GET /api/v1/korrektur/zusammenfassung` | `korrektur::zusammenfassung_da`: `{zusammenfassung: true}`, wenn IDA verbunden ist | `tests/http.rs::neue_nachrichten_zusammenfassen` |
 | `POST /api/v1/korrektur/zusammenfassung` | `korrektur::zusammenfassung`: neue Nachrichten → Überblick, Punkte, offene Fragen | ebenda |
+| `GET /api/v1/flags` | `flags::get_flags`: Chats in „Später antworten“ und „Warte auf Antwort“ | `tests/http.rs::spaeter_antworten_und_warten` |
+| `PUT /api/v1/chats/{chat_id}/flag` | `flags::put_flag`: `{kind: later\|wait\|""}` setzt oder nimmt heraus, meldet `{type: flags}` | ebenda |

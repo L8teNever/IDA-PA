@@ -171,4 +171,6 @@ pub const ROUTES: &[(&str, &str, &str, &str)] = &[
 pub const NEW_ROUTES: &[(&str, &str, &str, &str)] = &[
     ("neu", "GET", "/api/v1/korrektur/zusammenfassung", "zusammenfassung_da"),
     ("neu", "POST", "/api/v1/korrektur/zusammenfassung", "zusammenfassung"),
+    ("neu", "GET", "/api/v1/flags", "get_flags"),
+    ("neu", "PUT", "/api/v1/chats/{chat_id}/flag", "put_flag"),
 ];

@@ -134,7 +134,9 @@ fn org_schema(c: &Connection) -> Result<(), rusqlite::Error> {
     c.execute_batch("CREATE TABLE IF NOT EXISTS net_vis (net TEXT PRIMARY KEY, mode TEXT)")?;
     c.execute_batch("CREATE TABLE IF NOT EXISTS labels (id TEXT PRIMARY KEY, name TEXT, pos INTEGER)")?;
     c.execute_batch("CREATE TABLE IF NOT EXISTS label_chats (label TEXT, chat TEXT, title TEXT, network TEXT, PRIMARY KEY (label, chat))")?;
-    c.execute_batch("CREATE TABLE IF NOT EXISTS merge_nope (a TEXT, b TEXT, PRIMARY KEY (a, b))")
+    c.execute_batch("CREATE TABLE IF NOT EXISTS merge_nope (a TEXT, b TEXT, PRIMARY KEY (a, b))")?;
+    // flags.rs (neu in Rust): „Später antworten“ / „Warte auf Antwort“
+    c.execute_batch("CREATE TABLE IF NOT EXISTS chat_flags (chat TEXT PRIMARY KEY, kind TEXT, at REAL, title TEXT, network TEXT, text TEXT)")
 }
 
 /// push.py
@@ -279,7 +281,7 @@ mod tests {
         init_schema(&c).unwrap();
         init_schema(&c).unwrap();
         let n: i64 = c.query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'", [], |r| r.get(0)).unwrap();
-        assert_eq!(n, 43); // + snap_keep (snapkeep.rs)
+        assert_eq!(n, 44); // + snap_keep (snapkeep.rs), chat_flags (flags.rs)
         let v: String = c.query_row("SELECT v FROM chat_stats_meta WHERE k='schema_v'", [], |r| r.get(0)).unwrap();
         assert_eq!(v, "3");
     }
