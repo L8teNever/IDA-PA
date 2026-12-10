@@ -25,7 +25,16 @@ function effortsOf(id) {
 }
 const effortDefault = (id) => (/opus-5-5|haiku-5-5/.test(id) ? "medium" : "high");
 // Advisor: ein stärkeres Claude-Modell, das Claude während der Aufgabe um Rat fragen darf (--advisor)
-const advisorModels = () => (state.boot?.models || []).filter((x) => !x.startsWith("agy:") && x !== "auto" && !/haiku/.test(x));
+// Nur Modelle, die stärker sind als das gewählte (wie stronger() in services/claude/models.py): jede Frage kostet den ganzen Verlauf
+const FAMILIES = ["haiku", "sonnet", "opus", "fable"];
+const rank = (id) => [FAMILIES.findIndex((f) => id.includes(f)), ...(id.split("[")[0].match(/(?<!\d)\d{1,2}(?!\d)/g) || []).map(Number)];
+const stronger = (a, b) => {
+  const x = rank(a), y = rank(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? -1) !== (y[i] ?? -1)) return (x[i] ?? -1) > (y[i] ?? -1);
+  return false;
+};
+const advisorModels = (model) => (state.boot?.models || []).filter((x) => !x.startsWith("agy:") && x !== "auto" && !/haiku/.test(x)
+  && (!model || model === "auto" || stronger(x, model)));
 const levelOf = (name) => { const m = /^(.*) \((low|medium|high)\)$/i.exec(name); return m ? [m[1], m[2].toLowerCase()] : [name, null]; };
 
 // gewählt: Modell, Account (muss das Modell können) und Denktiefe
@@ -33,14 +42,14 @@ export function current() {
   const models = state.boot?.models || [];
   const accs = accounts();
   const a = mainAgent();
-  const advisor = advisorModels().includes(sel?.advisor) ? sel.advisor : null;
-  if (sel?.model === "auto") return { model: "auto", account: null, effort: null, advisor }; // der Server wählt Modell, Account und Stärke
+  const advisorFor = (m) => (advisorModels(m).includes(sel?.advisor) ? sel.advisor : null); // die Wahl bleibt gemerkt, falls wieder ein kleineres Modell kommt
+  if (sel?.model === "auto") return { model: "auto", account: null, effort: null, advisor: advisorFor("auto") }; // der Server wählt Modell, Account und Stärke
   const model = models.includes(sel?.model) ? sel.model : a?.model || state.boot?.default_model;
   const fits = (x) => x && (x.provider === "antigravity") === String(model || "").startsWith("agy:");
   const wanted = accs.find((x) => x.id === sel?.account) || accs.find((x) => x.id === a?.account_id);
   const account = fits(wanted) ? wanted : accs.find(fits) || wanted || accs[0];
   const effort = effortsOf(model || "").includes(sel?.effort) && !String(model).startsWith("agy:") ? sel.effort : null;
-  return { model, account, effort, advisor: String(model).startsWith("agy:") ? null : advisor };
+  return { model, account, effort, advisor: String(model).startsWith("agy:") ? null : advisorFor(model) };
 }
 
 export function composerHtml(placeholder) {
@@ -134,10 +143,10 @@ function openModelMenu() {
             : ef.length ? `<span class="mm-lvl">${ef.map((k) => `<button type="button" data-m="${esc(pick)}" data-eff="${k}" class="${cur === k ? "on" : ""}">${EFFORTS[k]}</button>`).join("")}</span>`
             : on ? `<span class="ms pop-check">check</span>` : ""}</div>`;
       }).join("") : `<div class="pane-empty">${agyTab ? "Noch keine Modelle – den Antigravity-Account in IDA anmelden." : "Keine Modelle."}</div>`}
-      ${agyTab || !advisorModels().length ? "" : `<div class="pop-head">Advisor</div>
-      <div class="mm-item mm-adv ${advisor ? "sel" : ""}" title="Claude darf an kniffligen Stellen ein stärkeres Modell um Rat fragen. Ist es nicht stärker als das gewählte Modell, bleibt es aus.">
+      ${agyTab || !advisorModels(model).length ? "" : `<div class="pop-head">Advisor</div>
+      <div class="mm-item mm-adv ${advisor ? "sel" : ""}" title="Claude darf an kniffligen Stellen ein stärkeres Modell um Rat fragen. Zur Wahl stehen nur Modelle, die stärker sind als das gewählte.">
         <span class="ms mm-ic">school</span><span class="pop-txt"><b>${advisor ? esc(modelInfo(advisor).name) : "Aus"}</b><small>Stärkeres Modell, das Claude bei der Aufgabe um Rat fragt</small></span>
-        <span class="mm-lvl"><button type="button" data-adv="" class="${advisor ? "" : "on"}">Aus</button>${advisorModels().map((id) =>
+        <span class="mm-lvl"><button type="button" data-adv="" class="${advisor ? "" : "on"}">Aus</button>${advisorModels(model).map((id) =>
           `<button type="button" data-adv="${esc(id)}" class="${advisor === id ? "on" : ""}">${esc(modelInfo(id).name)}</button>`).join("")}</span></div>`}`;
     place();
   };
@@ -337,16 +346,17 @@ export function bindComposer() {
 document.addEventListener("code:busy", updateSend);
 document.addEventListener("code:done", updateSend);
 
-// Kontext-Anzeige: wie voll Claudes Kontext im Thread ist (ab „at“ % fasst Claude ihn selbst zusammen)
+// Kontext-Anzeige: wie voll Claudes Kontext im Thread ist (bei „limit“ Tokens = 100 % fasst Claude ihn selbst zusammen)
 const kTok = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 document.addEventListener("code:context", (e) => {
   const el = $("ctxNow"), c = e.detail;
   if (!el) return;
   if (!c?.used || !c.window) { el.innerHTML = ""; el.removeAttribute("title"); return; }
-  const p = Math.min(100, Math.round((c.used / c.window) * 100));
-  const col = c.at ? (p >= c.at ? "#ffb86b" : p >= c.at * 0.8 ? "#ffd479" : "var(--accent)") : limColor(p);
+  const max = c.limit ? Math.min(c.limit, c.window) : c.window;
+  const p = Math.min(100, Math.round((c.used / max) * 100));
+  const col = limColor(p);
   el.innerHTML = `<i style="--p:${p};--c:${col}"></i>Kontext ${p} %`;
-  el.title = `Kontext: ${kTok(c.used)} von ${kTok(c.window)} Tokens${c.at ? ` · wird ab ${c.at} % automatisch zusammengefasst` : ""}`;
+  el.title = `Kontext: ${kTok(c.used)} von ${kTok(max)} Tokens${c.limit ? " · bei 100 % wird automatisch zusammengefasst" : ""}`;
 });
 // ein geöffneter Thread bringt sein Modell/seinen Account mit
 document.addEventListener("code:model", (e) => {

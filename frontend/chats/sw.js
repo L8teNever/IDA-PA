@@ -64,7 +64,7 @@ self.addEventListener("push", (e) => {
     const pv = p.chat ? await privacyOf(p.chat) : null;
     const icon = (!pv?.names && p.av && await roundIcon(p.av)) || "/icons/icon-192.png";
     const title = pv?.names ? "Chats" : p.title || "Chats";
-    const body = pv ? (pv.names ? "Neue Nachricht" : `Neue Nachricht von ${p.title || "Chats"}`) : p.body || "Neue Nachricht";
+    const body = pv && p.type === "read" ? "Deine Nachricht wurde gelesen" : pv ? (pv.names ? "Neue Nachricht" : `Neue Nachricht von ${p.title || "Chats"}`) : p.body || "Neue Nachricht";
     await self.registration.showNotification(title, {
       body, icon, badge: "/icons/badge-96.png", tag: `chat-${p.chat || ""}`, renotify: true,
       timestamp: p.at ? Date.parse(p.at) || Date.now() : Date.now(), data: { chat: p.chat || "" },

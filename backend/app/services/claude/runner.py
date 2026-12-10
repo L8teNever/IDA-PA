@@ -43,13 +43,34 @@ def account_dir(account_id: str) -> Path:
     return d
 
 
+# Was Claude (und damit jeder Shell-Befehl in Code-Threads) aus IDAs Umgebung bekommt. Alles andere bleibt draußen: Dort stehen die
+# Passwörter und Tokens der .env, die sonst mit einem einfachen `env` im Thread landen. git/gh bekommen ihre Werte über CodeRun.env.
+ENV_KEEP = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TZ", "TERM", "TMPDIR", "HOSTNAME",
+            "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+            "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED", "PIP_NO_CACHE_DIR", "COREPACK_ENABLE_AUTO_PIN",
+            # Windows (Entwicklung)
+            "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+            "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "CLAUDE_CODE_GIT_BASH_PATH"}
+COMPACT_RESERVE = 33_000  # die CLI fasst so viele Tokens vor dem Ende von CLAUDE_CODE_AUTO_COMPACT_WINDOW zusammen (Platz für die Zusammenfassung)
+COMPACT_MIN = 67_000  # kleinere Fenster als 100.000 nimmt die CLI nicht
+
+
+def base_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k.upper() in ENV_KEEP or k.startswith(("LC_", "XDG_"))}
+
+
+def compact_at() -> int:
+    """Ab so vielen Tokens fasst Claude in Code-Threads den Verlauf zusammen (0 = Standard der CLI)."""
+    n = get_settings().code_compact_tokens
+    return max(n, COMPACT_MIN) if n > 0 else 0
+
+
 def account_env(account: Account, code: bool = False) -> dict[str, str]:
-    env = {**os.environ, "CLAUDE_CONFIG_DIR": str(account_dir(account.id)), "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
-    env.pop("SANDBOX_SECRET", None)  # die KI darf mehr RAM nur über die Bestätigung des Nutzers bekommen
+    env = {**base_env(), "CLAUDE_CONFIG_DIR": str(account_dir(account.id)), "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
     if not code:  # code threads work in a real repo: there git instructions help
         env["CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS"] = "1"
-    if code and 0 < get_settings().code_compact_pct < 100:  # Kontext früh zusammenfassen: spart Tokens, weniger Ballast
-        env["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = str(get_settings().code_compact_pct)
+    if code and compact_at():  # Kontext früh zusammenfassen: spart Tokens, weniger Ballast
+        env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(compact_at() + COMPACT_RESERVE)
     if account.oauth_token:
         env["CLAUDE_CODE_OAUTH_TOKEN"] = account.oauth_token
     return env

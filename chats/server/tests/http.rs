@@ -400,3 +400,43 @@ fn falsche_einstellung_beendet_mit_fehler() {
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("live_ws"));
 }
+
+/// „Warte auf Antwort“: Lesebestätigung wird einmal gemeldet, der Chat bleibt auf der Liste, bis eine Antwort kam.
+#[tokio::test]
+async fn warten_meldet_gelesen() {
+    use serde_json::{json, Value};
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    let iso = |plus: i64| (chrono::Utc::now() + chrono::Duration::seconds(plus)).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let own = |seen: Value| json!({"id": "1", "type": "TEXT", "text": "Kommst du?", "isSender": true, "senderID": "@me:x", "timestamp": iso(-60), "seen": seen});
+    let msgs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(vec![own(json!({}))]));
+    let m2 = msgs.clone();
+    let beeper = axum::Router::new()
+        .route("/v1/chats/{id}/messages", axum::routing::get(move || async move { json!({"items": *m2.lock().unwrap(), "hasMore": false}).to_string() }))
+        .route("/v1/chats", axum::routing::get(|| async { json!({"items": [{"id": "c1", "type": "single"}], "hasMore": false}).to_string() }));
+    let lis = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", lis.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(lis, beeper).await.unwrap() });
+
+    let (tmp, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    make_frontend(tmp.path());
+    let st = state(tmp.path(), data.path(), &[("beeper_api_url", &url), ("beeper_mcp_token", "tok")]);
+    let rq = Request::put("/api/v1/chats/c1/flag").header("content-type", "application/json").body(Body::from(r#"{"kind":"wait","title":"Max"}"#)).unwrap();
+    assert_eq!(app::router(st.clone()).oneshot(rq).await.unwrap().status(), 200);
+    let item = || ida_chats::flags::items(&st).unwrap().first().cloned().unwrap_or(Value::Null);
+    let noted = || st.push.noted.lock().unwrap().remove("c1").is_some();
+
+    ida_chats::flags::round(&st, &mut HashMap::new()).await;
+    assert_eq!((item()["read_msg"].clone(), noted()), (json!(0.0), false)); // geprüft, ungelesen
+    *msgs.lock().unwrap() = vec![own(json!({"@max:x": iso(5)}))];
+    ida_chats::flags::round(&st, &mut HashMap::new()).await;
+    assert!(noted() && item()["read_at"].as_f64().unwrap() > 0.0 && item()["kind"] == "wait"); // gemeldet, bleibt stehen
+    ida_chats::flags::round(&st, &mut HashMap::new()).await;
+    assert!(!noted()); // nur einmal
+    msgs.lock().unwrap().push(json!({"id": "2", "type": "TEXT", "text": "Ja", "isSender": false, "senderID": "@max:x", "timestamp": iso(10)}));
+    ida_chats::flags::round(&st, &mut HashMap::new()).await;
+    assert!(!noted() && item()["kind"] == "wait"); // Antwort da: die App zeigt sie, bis der Chat geöffnet wird
+    msgs.lock().unwrap().push(json!({"id": "3", "type": "TEXT", "text": "Gut", "isSender": true, "senderID": "@me:x", "timestamp": iso(20)}));
+    ida_chats::flags::round(&st, &mut HashMap::new()).await;
+    assert_eq!(item(), Value::Null); // woanders schon zurückgeschrieben: heraus
+}

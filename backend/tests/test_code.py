@@ -120,6 +120,7 @@ def test_code_thread_runs_in_the_project_with_real_tools(client, code_on, github
     from app.services.code import projects
     assert f"cwd={projects.root() / p['id']} " in out and "mode=bypassPermissions" in out and "tools=False" in out and "prompt_tool=None" in out
     assert "git_name=Octo Cat" in out and "gh=True" in out and "timeout=" in out
+    assert "compact=183000" in out and "secret=False" in out  # feste Grenze, keine Zugänge aus IDAs Umgebung
     # "ask" (default): Claude asks the permission tool of the internal MCP
     ev = chat(client, chat_id=c["id"], text="PWD", permission_mode="ask")
     assert "mode=default" in text(ev) and "prompt_tool=mcp__ida__code_approve" in text(ev)

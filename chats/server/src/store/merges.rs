@@ -71,7 +71,8 @@ fn migrate_chat(d: &Connection, old: &str, new: &str) -> StoreResult<()> {
     }
     if tables.contains("chat_flags") {
         d.execute(
-            "INSERT OR IGNORE INTO chat_flags (chat, kind, at, title, network, text) SELECT ?, kind, at, title, network, text FROM chat_flags WHERE chat=?",
+            "INSERT OR IGNORE INTO chat_flags (chat, kind, at, title, network, text, read_msg, read_at) \
+SELECT ?, kind, at, title, network, text, read_msg, read_at FROM chat_flags WHERE chat=?",
             params![new, old],
         )?;
         d.execute("DELETE FROM chat_flags WHERE chat=?", [old])?;

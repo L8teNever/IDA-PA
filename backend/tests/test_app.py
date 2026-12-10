@@ -580,6 +580,8 @@ def test_chat_advisor_reaches_claude(client):
     cid = next(e["chat"]["id"] for e in ev if "chat" in e)
     msg = client.get(f"{API}/chats/{cid}").json()["messages"][-1]
     assert msg["meta"]["advisor"] == "claude-opus-5-5" and len(msg["meta"]["models"]) == 2
+    ev = chat(client, text="Hallo", model="claude-opus-5-5", advisor="claude-opus-5-5")  # not stronger: stays off
+    assert not any("tool" in e for e in ev) and "advisor" not in next(e["done"] for e in ev if "done" in e)
     ev = chat(client, text="Hallo")  # without one: no advisor
     assert not any("tool" in e for e in ev)
     # the system prompt tells the model to use the advisor – only when one is on

@@ -1012,6 +1012,7 @@ function shown(c) {
 // - Später: kommt danach eine eigene Nachricht (auch direkt in WhatsApp & Co. geschrieben), fliegt der Chat aus der Liste.
 // - Warte: kommt danach eine fremde Nachricht, ist die Antwort da. Der Chat steht dann ganz oben (auch in „Alle“) mit „Antwort da“,
 //   bis du ihn öffnest – erst dann fliegt er heraus. In Gruppen zählt jede Nachricht von jemand anderem.
+//   Wird deine letzte Nachricht nur gelesen, meldet das der Dienst (auch aufs Handy); in der Zeile stehen dann zwei Häkchen vor der Sanduhr.
 const FLAG = { later: ["bookmark", "Später antworten"], wait: ["hourglass_top", "Warte auf Antwort"] };
 function flagsSet(items) {
   FLAGS = Array.isArray(items) ? items : [];
@@ -1049,7 +1050,8 @@ function flagOpened(id) {   // Chat geöffnet: eine angekommene Antwort hast du 
   const c = rowChat(id); if (c && answered(c)) setFlag(c, "", { quiet: true });
 }
 const flagMark = (c) => { const f = flagOf(c); if (!f) return ""; if (answered(c)) return '<span class="ansd"><span class="ms">mark_chat_unread</span>Antwort da</span>';
-  return `<span class="ms flg ${f.kind}" title="${FLAG[f.kind][1]}">${FLAG[f.kind][0]}</span>`; };
+  const read = f.kind === "wait" && f.read_msg && c.last?.mine && Date.parse(c.last.at || "") <= f.read_msg * 1000 + 999;   // gelesen, aber noch keine Antwort
+  return `${read ? '<span class="ms flg read" title="Gelesen">done_all</span>' : ""}<span class="ms flg ${f.kind}" title="${FLAG[f.kind][1]}">${FLAG[f.kind][0]}</span>`; };
 let autoT = 0;
 function autoTimer() {   // beim nächsten Ablauf eines Code-/Paket-Chats neu zeichnen (sonst verschwände er erst beim nächsten Laden)
   clearTimeout(autoT);
@@ -1925,12 +1927,13 @@ $("#list").addEventListener("pointerdown", (e) => {
   if (e.clientX < 24 || e.clientX > innerWidth - 24) return;
   const x0 = e.clientX, y0 = e.clientY, W = r.offsetWidth, LIM = Math.min(120, W * .28);
   let dx = 0, past = false;
+  const own = rowChat(r.dataset.id), kind = own && flagOf(own)?.kind;
   const sw = { on: false, redraw: false }; SWP = sw;
   const off = () => { removeEventListener("pointermove", mv); removeEventListener("pointerup", up); removeEventListener("pointercancel", cancel); };
   const done = () => { off(); if (SWP === sw) SWP = null; if (sw.redraw) drawList(); };
   const settle = (then) => {
-    r.classList.add("swend"); r.style.setProperty("--dx", "0px");
-    setTimeout(() => { r.classList.remove("swp", "swr", "swl", "swend", "past"); r.style.removeProperty("--dx"); done(); then?.(); }, 200);
+    r.classList.add("swend"); r.style.setProperty("--dx", "0px"); r.style.setProperty("--sa", "0");
+    setTimeout(() => { r.classList.remove("swp", "swr", "swl", "swend", "past"); r.style.removeProperty("--dx"); r.style.removeProperty("--sa"); delete r.dataset.swt; done(); then?.(); }, 200);
   };
   const mv = (m) => {
     if (m.pointerId !== e.pointerId) return;
@@ -1943,6 +1946,10 @@ $("#list").addEventListener("pointerdown", (e) => {
     dx = Math.max(-W * .6, Math.min(W * .6, ddx));
     r.classList.toggle("swr", dx > 0); r.classList.toggle("swl", dx < 0);
     r.style.setProperty("--dx", `${dx}px`);
+    // Text neben dem Symbol: erscheint, sobald zwischen Rand und Profilbild Platz ist. Steht der Chat schon auf der Liste, nimmt Wischen ihn herunter.
+    const k = dx > 0 ? "later" : "wait";
+    r.dataset.swt = kind === k ? "Von Liste\nnehmen" : FLAG[k][1].replace(/ (?=\S+$)/, "\n");
+    r.style.setProperty("--sa", Math.max(0, Math.min(1, (Math.abs(dx) - 88) / 22)).toFixed(2));
     const p = Math.abs(dx) >= LIM; if (p !== past) { past = p; r.classList.toggle("past", p); if (p) navigator.vibrate?.(8); }
   };
   const up = (m) => {
@@ -2616,6 +2623,25 @@ function staleTest(items, older) {
     return r ? m.at >= r[0] && (m.at <= r[1] || !!m.story) : !!m.story && !items.length;
   };
 }
+// Welche wartenden Blasen sind angekommen? Jede echte Nachricht löst genau eine ab (zweimal „ok“ bleibt zweimal „ok“), und keine, die beim Abschicken
+// schon da war. Die echte tritt nicht noch einmal auf, sie nimmt still den Platz der wartenden ein.
+const CLAIMED = new Set();
+const knownNow = () => new Set(S.msgs.filter((x) => x.mine && !x.pending).map((x) => x.id));
+function landedIn(items) {
+  const out = new Set();
+  for (const m of new Set([...S.msgs, ...OUTBOX.filter((x) => x.chatId === S.id)])) {
+    if (!m.pending || m.cancelled || m.oq || !(m.sentAt || m.pendingFwd || (m.fly && m.known))) continue;
+    const since = Date.parse(m.at) - (m.pendingFwd ? 15000 : 120000);
+    const x = items.find((x) => x.mine && !x.pending && !CLAIMED.has(x.id) && !m.known?.has(x.id) && Date.parse(x.at) >= since
+      && (m.pendingFwd ? x.ida_kind === "forward" : m.pendingFile ? x.files.length > 0 : x.text === m.text));
+    if (!x) continue;
+    CLAIMED.add(x.id); m.landed = true; out.add(m);
+    // Der Server stempelt erst beim Ankommen: was du danach geschrieben hast, bleibt trotzdem darunter (sonst tauschen sie kurz die Plätze)
+    for (const p of S.msgs) if (p.pending && p !== m && !out.has(p) && p.at > m.at && p.at <= x.at) p.at = new Date(Date.parse(x.at) + 1 + S.msgs.indexOf(p)).toISOString();
+    if (drawn.id === S.id) drawn.ids.add(x.id);
+  }
+  return out;
+}
 async function loadMsgs({ first = false, quiet = false, older = false } = {}) {
   if (older) { if (olderBusy) return; olderBusy = true; }
   const id = S.id, seq = ++S.seq;
@@ -2625,6 +2651,7 @@ async function loadMsgs({ first = false, quiet = false, older = false } = {}) {
     const d = await (PRE.get(pk) || api(`/chats/${encodeURIComponent(id)}/messages${pk ? `?cursor=${encodeURIComponent(S.oldest)}&direction=before` : ""}`));
     if (pk) PRE.delete(pk);
     if (id !== S.id || seq !== S.seq) return;
+    d.items = optApply(d.items);
     if (!older && typeof d.can_edit === "boolean") CANEDIT.set(id, d.can_edit);
     if (d.edit) EDITR.set(id, d.edit);
     for (const [c, r] of Object.entries(d.edit_by || {})) EDITR.set(c, r);
@@ -2640,11 +2667,9 @@ async function loadMsgs({ first = false, quiet = false, older = false } = {}) {
     for (const m of OUTBOX) if (m.chatId === S.id && !m.cancelled) keep.set(m.id, m);   // nach Chatwechsel wieder da
     const sig = (l) => l.map((m) => `${m.id}|${m.text}|${m.edited ? 1 : 0}${m.edit_failed ? 1 : 0}${(m.prev || []).length}|${(m.read_by || []).length}|${(m.reactions || []).map((r) => r.key + r.n).join()}|${m.deleted}${m.was ? 1 : 0}|${m.pending ? 1 : 0}|${(m.options || []).join(",")}|${(m.refs || []).length}`).join(";");
     const before = refit || roNew ? "" : sig(S.msgs);   // Speicher passte nicht / Kanal erst jetzt erkannt: auf jeden Fall neu zeichnen
-    const landed = (m) => m.pendingFile ? m.sentAt && d.items.some((x) => x.mine && x.files.length && Date.parse(x.at) >= Date.parse(m.at) - 10000)
-      : m.pendingFwd ? d.items.some((x) => x.mine && x.ida_kind === "forward" && Date.parse(x.at) >= Date.parse(m.at) - 15000)
-      : m.sentAt && d.items.some((x) => x.mine && x.text === m.text);
+    const here = older ? new Set() : landedIn(d.items), landed = (m) => here.has(m);
     const stale = staleTest(d.items, older);
-    for (const m of OUTBOX.filter((m) => m.sentAt && (landed(m) || Date.now() - m.sentAt > 60000))) unhold(m);
+    for (const m of OUTBOX.filter((m) => landed(m) || (m.sentAt && Date.now() - m.sentAt > 60000))) unhold(m);
     S.msgs = [...keep.values()].filter((m) => !stale(m) && (!m.pending || !landed(m)) && (!m.typing || got.has(m.id))).sort((a, b) => (a.at || "").localeCompare(b.at || ""));
     if (!keepOld) { S.more = d.more; S.oldest = d.oldest; }
     cacheMsgs();
@@ -2707,7 +2732,7 @@ function fileHtml(f, clips = null) {
 }
 // Lesebestätigung wie in Beeper: ein Häkchen = gesendet, zwei (mint) = gelesen. Wer wann gelesen hat, steht unter Halten → Info.
 // In der Blase nur noch die Uhr beim Senden; Gesendet/Gesehen steht einmal unter meiner letzten Nachricht (seenRow).
-const ticks = (m) => m.mine && !m.deleted && m.pending ? '<span class="ms tick">schedule</span>' : "";
+const ticks = (m) => m.mine && !m.deleted && m.pending && !m.sentAt ? `<span class="ms tick">${failed(m) ? "error" : "schedule"}</span>` : "";
 // Gelesen gilt rückwirkend: WhatsApp & Co. hängen die Bestätigung nur an die neueste Nachricht. Ist die gelöscht (oder sonst
 // nicht die letzte sichtbare), stünde sonst „Gesendet“ unter einer längst gelesenen Nachricht. Daher: eigene Bestätigung, sonst die
 // einer späteren eigenen Nachricht aus demselben Chat (auch gelöscht); sonst gilt sie als gesehen, wenn die Person darauf reagiert
@@ -3163,13 +3188,13 @@ function bubble(m, tail = true, stack = null, head = true, rmode = "") {   // rm
   const name = head && cur()?.type === "group" && !isChan() && !m.mine && clean(m.sender) ? `<div class="gname" style="color:${whoColor(m.sender_id || m.sender)}">${esc(clean(m.sender))}</div>` : "";
   const quote = "";
   const more = refs + opts;
-  const rx = m.reactions?.length ? `<div class="rx">${m.reactions.map((r) => `<span class="${r.mine ? "mine" : ""}" data-a="rx" data-id="${esc(m.id)}" data-k="${esc(r.key)}">${esc(r.key)}${r.n > 1 ? ` ${r.n}` : ""}</span>`).join("")}</div>` : "";
+  const rx = m.reactions?.length ? `<div class="rx">${m.reactions.map((r) => `<span class="${r.mine ? "mine" : ""}${rxAnim(m.id, r.key) ? " rxin" : ""}"${rxAnim(m.id, r.key)} data-a="rx" data-id="${esc(m.id)}" data-k="${esc(r.key)}">${esc(r.key)}${r.n > 1 ? ` ${r.n}` : ""}</span>`).join("")}</div>` : "";
   const tools = m.pending || m.deleted || (m.story && !storyLive(m)) || isRO() ? "" : `<button class="rep" data-a="reply" data-id="${esc(m.id)}" aria-label="Antworten" title="Antworten"><span class="ms">reply</span></button>`;
   const face = cur()?.type === "group" && !isChan() && !m.mine ? (tail ? avatar(clean(m.sender), cid(m), m.sender_id) : '<span class="av gap"></span>') : "";
-  const prog = m.pendingFile ? `<div class="prog"><i style="width:${Math.round((m.progress || 0) * 100)}%"></i></div>` : "";
+  const prog = m.pendingFile && !m.upfail && !m.sentAt ? `<div class="prog"><i style="width:${Math.round((m.progress || 0) * 100)}%"></i></div>` : "";
   const mc = cur()?.merged, net = mc ? netKey((mc.find((x) => x.id === (m.chat || target())) || {}).network) : null;
   const rh = m.reply_to && !m.deleted && rmode !== "cont";
-  return `${name}${rh ? replyHead(m, net, rmode === "adj" || rmode === "adjx" ? rmode : "") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}${dupBadge(m)}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""} ${holdB(m, true)}"${m.abort ? ` style="--hd:-${holdT(m)}ms"` : ""}>${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending ? "pending" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${edTap(m) ? "edc" : ""} ${call ? "callbub" : ""} ${m.mine && m.by && !m.deleted ? "agent" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, (visual && !split) || stkOnly(m))}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : m.oq ? ` data-a="oq" data-id="${esc(m.id)}"` : edTap(m) ? ` data-a="edits" data-id="${esc(m.id)}"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${editFail(m)}${oqLine(m)}${seenBtn(m)}${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? `${m.mine ? rcIcon(m) : ""}${fmtTime.format(new Date(m.at))}` : ""}</span></div>`;
+  return `${name}${rh ? replyHead(m, net, rmode === "adj" || rmode === "adjx" ? rmode : "") : ""}<div class="bw ${m.mine ? "me" : ""} ${face ? "grp" : ""} ${rh ? "isrep" : ""} ${failed(m) && Date.now() - (m.failAt || 0) < 450 ? "shake" : ""}"${net !== null ? ` data-net="${net}"` : ""}${ikind ? ` data-ikind="${esc(ikind)}"` : ""} id="m-${esc(m.id)}" data-id="${esc(m.id)}"><span class="swipe ms">reply</span>${face}${tools}${dupBadge(m)}<div class="bcol">${quote}${split ? `<div class="b media ${m.mine ? "me" : ""} ${holdB(m, true)}"${m.abort ? ` style="--hd:-${holdT(m)}ms"` : ""}>${group}${files}</div>` : ""}<div class="b ${m.mine ? "me" : ""} ${share || igOn ? "sharebub" : ""} ${!m.mine && atMe(m) ? "atme" : ""} ${m.pending && !m.sentAt ? "pending" : ""} ${failed(m) ? "bad" : ""} ${m.pendingFwd ? "pfwd" : ""} ${m.deleted ? "del" : ""} ${edTap(m) ? "edc" : ""} ${call ? "callbub" : ""} ${m.mine && m.by && !m.deleted ? "agent" : ""} ${!split && visual && (!m.text || onlyLink) ? "media" : ""} ${stkOnly(m) ? "stkb" : ""} ${holdB(m, (visual && !split) || stkOnly(m))}"${ikind ? ` data-ikind="${esc(ikind)}"` : ""}${m.abort ? ` data-a="undo" data-id="${esc(m.id)}" style="--hd:-${holdT(m)}ms"` : m.oq || m.upfail ? ` data-a="oq" data-id="${esc(m.id)}"` : edTap(m) ? ` data-a="edits" data-id="${esc(m.id)}"` : ""}>${itag}${split ? "" : group}${split ? "" : files}${prog}${body}${fwdLoad}${links}${rx}${tmLine(m)}</div>${editFail(m)}${oqLine(m)}${seenBtn(m)}${more}</div>${undoBtn(m)}<span class="st">${m.at && !m.pending ? `${m.mine ? rcIcon(m) : ""}${fmtTime.format(new Date(m.at))}` : ""}</span></div>`;
 }
 const NETS = [["ida", "ida"], ["untis", "untis"], ["snapchat", "snapchat"], ["instagram", "instagram"], ["whatsapp", "whatsapp"], ["signal", "signal"], ["telegram", "telegram"], ["discord", "discord"],
   ["messenger", "messenger"], ["facebook", "messenger"], ["gmessages", "gmessages"], ["google messages", "gmessages"], ["googlechat", "googlechat"], ["google chat", "googlechat"],
@@ -4759,7 +4784,11 @@ function menu(m) {
   d.className = "ctx"; d.id = "ctx";
   const emo = (k) => `<button class="emo ${mine.has(k) ? "on" : ""}" data-r="${esc(k)}" aria-label="${esc(k)}">${esc(k)}</button>`;
   if (m.typing) return;
-  if (ownChat(S.id) || m.story) {   // Ida / WebUntis / Instagram-Story: keine Reaktionen, kein Bearbeiten oder Löschen; bei Untis Antworten (auf genau diese Nachricht), Weiterleiten und An Ida schicken
+  if (unsent(m)) {   // ging nicht raus: nochmal versuchen, bearbeiten, verwerfen
+    d.innerHTML = `<div class="ctx-back"></div><div class="ctx-stack me"><div class="ctx-msg"></div><div class="ctx-box">
+      ${outActs(m).map(([k, ic, t]) => `<button data-o="${k}"${k === "del" ? ' class="danger"' : ""}><span class="ms">${ic}</span>${t}</button>`).join("")}
+      ${m.text ? '<button data-c="copy" title="Gedrückt halten: Smart Copy"><span class="ms">content_copy</span>Text kopieren<span class="ms sc-hint" aria-hidden="true">touch_app</span></button>' : ""}</div></div>`;
+  } else if (ownChat(S.id) || m.story) {   // Ida / WebUntis / Instagram-Story: keine Reaktionen, kein Bearbeiten oder Löschen; bei Untis Antworten (auf genau diese Nachricht), Weiterleiten und An Ida schicken
     const un = isUntis(S.id) && !m.pending && !m.story;
     d.innerHTML = `<div class="ctx-back"></div><div class="ctx-stack ${m.mine ? "me" : ""}"><div class="ctx-msg"></div><div class="ctx-box">
       ${(un && !m.mine && m.can_reply !== false) || storyLive(m) ? '<button data-c="reply"><span class="ms">reply</span>Antworten</button>' : ""}
@@ -4794,13 +4823,15 @@ function menu(m) {
   clone.style.width = `${r.width}px`;
   d.querySelector(".ctx-msg").append(clone);
   d.querySelector(".ctx-msg").dataset.net = document.getElementById(`m-${m.id}`)?.dataset.net ?? netKey(cur()?.network);
-  if (sf && !sfKnown) Promise.all([stkLoad(), stkCheck(sf)]).then(() => {
+  if (sf && !sfKnown && !unsent(m)) Promise.all([stkLoad(), stkCheck(sf)]).then(() => {
     const b = d.querySelector('[data-c="stkwait"]');
     if (d.isConnected && b) b.outerHTML = stkBtnHtml(sf);
   });
   d.addEventListener("click", (e) => {
     const rb = e.target.closest("[data-r]");
     if (rb) { closeMenu(); return toggleReaction(m, rb.dataset.r); }
+    const o = e.target.closest("[data-o]")?.dataset.o;
+    if (o) { closeMenu(); return outDo(m, o); }
     const c = e.target.closest("[data-c]")?.dataset.c;
     if (c === "stkwait") return;
     if (c === "more") {   // alle Emojis: klappen auf, der Rest des Menüs gleitet an seinen neuen Platz
@@ -5015,21 +5046,66 @@ function msgInfo(m) {
   d.addEventListener("click", (e) => { if (e.target.closest("[data-x=close]") || e.target.classList.contains("ctx-back")) closeMenu(); });
   document.body.append(d);
 }
-async function toggleReaction(m, key) {
-  const had = (m.reactions || []).find((x) => x.key === key && x.mine);
-  const before = JSON.stringify(m.reactions || []);
-  m.reactions = m.reactions || [];
-  if (had) { had.n -= 1; had.mine = false; m.reactions = m.reactions.filter((x) => x.n > 0); }
-  else { const e = m.reactions.find((x) => x.key === key); if (e) { e.n += 1; e.mine = true; } else m.reactions.push({ key, n: 1, mine: true }); }
-  drawMsgs(); buzz(10);
-  try {
-    const path = `/chats/${encodeURIComponent(cid(m))}/messages/${encodeURIComponent(mid(m))}/react`;
-    if (had) await api(`${path}?key=${encodeURIComponent(key)}`, { method: "DELETE" });
-    else await api(path, { method: "POST", body: JSON.stringify({ key }) });
-    setTimeout(() => loadMsgs({ quiet: true }), 1200);
-  } catch (e) {
-    m.reactions = JSON.parse(before); drawMsgs(); toast(`Reaktion ging nicht: ${e.message}`);
-  }
+// ---------------- Sofort anzeigen: Reagieren, Löschen und Bearbeiten gelten in der Anzeige gleich, der Dienst arbeitet im Hintergrund ----------------
+// OPT merkt je Nachricht, was noch unterwegs ist. Lädt der Chat mittendrin neu, kommt es auf den frischen Stand wieder drauf (optApply), sonst würde
+// die Reaktion kurz verschwinden. Nach der Bestätigung gilt es noch OPT_MS weiter, weil Beeper den neuen Stand etwas später liefert. Fehler: zurücknehmen.
+const OPT = new Map(), OPT_MS = 8000;
+const liveMsg = (id) => S.msgs.find((x) => x.id === id);
+function optSet(id, kind, op) { if (!OPT.has(id)) OPT.set(id, new Map()); OPT.get(id).set(kind, op); return op; }
+function optDrop(id, kind, op) { const o = OPT.get(id); if (o?.get(kind) !== op) return false; o.delete(kind); if (!o.size) OPT.delete(id); return true; }
+function optApply(items) {
+  if (!OPT.size) return items;
+  return items.filter((m) => {
+    for (const [kind, op] of [...(OPT.get(m.id) || [])]) {
+      if (op.ok && Date.now() - op.ok > OPT_MS) optDrop(m.id, kind, op);
+      else if (op.apply(m) === false) return false;   // für mich gelöscht
+    }
+    return true;
+  });
+}
+// Element erst ausblenden, dann neu zeichnen
+function leaveThen(el, cls, done) {
+  if (!el || VT_CALM.matches) return done();
+  el.classList.add(cls); setTimeout(done, 160);
+}
+const RXA = new Map(), RX_MS = 420;   // Auftritt einer Reaktion: läuft nach einem Neuzeichnen an derselben Stelle weiter
+const rxAnim = (id, key) => { const t = performance.now() - (RXA.get(`${id}|${key}`) ?? -1e9); return t < RX_MS ? ` style="animation-delay:-${Math.round(t)}ms"` : ""; };
+const rxMine = (m, key) => (m.reactions || []).some((x) => x.key === key && x.mine);
+function rxSet(m, key, on) {
+  if (rxMine(m, key) === on) return;
+  const r = (m.reactions || []).map((x) => ({ ...x })), e = r.find((x) => x.key === key);
+  if (on) { if (e) { e.n += 1; e.mine = true; } else r.push({ key, n: 1, mine: true }); }
+  else { e.n -= 1; e.mine = false; }
+  m.reactions = r.filter((x) => x.n > 0);
+}
+function rxShow(id, key, on) {
+  const m = liveMsg(id); if (!m || rxMine(m, key) === on) return;
+  const el = on ? null : document.querySelector(`#m-${CSS.escape(id)} .rx [data-k="${CSS.escape(key)}"]`);
+  rxSet(m, key, on);
+  if (on) RXA.set(`${id}|${key}`, performance.now()); else RXA.delete(`${id}|${key}`);
+  leaveThen(el && !m.reactions.some((x) => x.key === key) ? (m.reactions.length ? el : el.parentElement) : null, "rxout", () => { if (liveMsg(id)) drawMsgs(); });
+}
+const RXQ = new Map();   // je Nachricht und Emoji nacheinander: schnelles An/Aus kommt in der richtigen Reihenfolge an
+function toggleReaction(m, key) {
+  const id = m.id, chat = S.id, kind = `rx:${key}`, qk = `${id}|${key}`, on = !rxMine(liveMsg(id) || m, key);
+  const path = `/chats/${encodeURIComponent(cid(m))}/messages/${encodeURIComponent(mid(m))}/react`;
+  const op = optSet(id, kind, { apply: (x) => rxSet(x, key, on) });
+  if (liveMsg(id)) rxShow(id, key, on); else rxSet(m, key, on);
+  buzz(10);
+  const q = RXQ.get(qk) || { run: Promise.resolve(), sent: !on, n: 0 };   // sent: was der Dienst zuletzt bekommen hat
+  RXQ.set(qk, q); q.n++;
+  q.run = q.run.then(async () => {
+    if (OPT.get(id)?.get(kind) !== op) return;   // inzwischen wieder umentschieden
+    try {
+      if (q.sent !== on) { await (on ? api(path, { method: "POST", body: JSON.stringify({ key }) }) : api(`${path}?key=${encodeURIComponent(key)}`, { method: "DELETE" })); q.sent = on; }
+      op.ok = Date.now();
+      setTimeout(() => { if (chat === S.id) loadMsgs({ quiet: true }); }, 1200);
+    } catch (e) {
+      if (!optDrop(id, kind, op)) return;
+      if (liveMsg(id)) { rxShow(id, key, q.sent); cacheMsgs(); } else rxSet(m, key, q.sent);
+      toast(`${on ? `Reaktion ${key}` : "Reaktion entfernen"} ging nicht: ${e.message}`);
+    }
+  }).finally(() => { if (!--q.n) RXQ.delete(qk); });
 }
 // Löschen: ein Knopf im Menü, dann ein Blatt mit eigener Adresse (…/loeschen/<Nachricht>, Zurück schließt es): für alle (nur eigene) oder nur für mich
 function delSheet(m) {
@@ -5065,17 +5141,29 @@ function listAfterDelete(m) {
 }
 async function deleteMsg(m, everyone, ask = true) {
   if (ask && !await sure(everyone ? "Für alle löschen?" : "Nur bei dir löschen?", everyone ? "Das lässt sich nicht rückgängig machen." : "", "Löschen", true)) return;
-  const id = S.id;
+  const id = S.id, path = `/chats/${encodeURIComponent(cid(m))}/messages/${encodeURIComponent(mid(m))}${everyone ? "?everyone=true" : ""}`;
+  m = liveMsg(m.id) || m;
+  const orig = { ...m };
+  const gone = (x) => { if (x.deleted) return; if (x.text || x.files.length) x.was = { text: x.text, files: x.files }; x.deleted = true; x.text = ""; x.files = []; x.reactions = []; };
+  const op = optSet(m.id, "del", { apply: everyone ? gone : () => false });
+  const el = document.getElementById(`m-${m.id}`);
+  if (everyone) gone(m); else S.msgs = S.msgs.filter((x) => x.id !== m.id);
+  leaveThen(everyone ? null : el, "out", () => { if (id === S.id) drawMsgs({ keepTop: true }); });
   try {
-    await api(`/chats/${encodeURIComponent(cid(m))}/messages/${encodeURIComponent(mid(m))}${everyone ? "?everyone=true" : ""}`, { method: "DELETE" });
-    if (id !== S.id) return;
-    if (everyone) { if (m.text || m.files.length) m.was = { text: m.text, files: m.files }; m.deleted = true; m.text = ""; m.files = []; m.reactions = []; }
-    else S.msgs = S.msgs.filter((x) => x !== m);
-    drawMsgs({ keepTop: true });
+    await api(path, { method: "DELETE" });
+    op.ok = Date.now();
     toast(everyone ? "Für alle gelöscht" : "Bei dir gelöscht");
-    listAfterDelete(m);
-    setTimeout(() => loadMsgs({ quiet: true }), 1500);
-  } catch (e) { toast(`Löschen ging nicht: ${e.message}`); }
+    if (id !== S.id) return;
+    cacheMsgs(); listAfterDelete(m);
+    setTimeout(() => { if (id === S.id) loadMsgs({ quiet: true }); }, 1500);
+  } catch (e) {
+    optDrop(m.id, "del", op);
+    if (id === S.id) {   // wieder hinstellen, wie sie war
+      S.msgs = [...S.msgs.filter((x) => x.id !== orig.id), orig].sort((a, b) => (a.at || "").localeCompare(b.at || ""));
+      drawMsgs(); cacheMsgs();
+    }
+    toast(`Löschen ging nicht: ${e.message}`);
+  }
 }
 const closeMenu = () => { const c = document.getElementById("ctx"); if (c?.dataset.ov && OV) ovClosed(); c?.remove(); document.querySelectorAll(".bw.lifted").forEach((x) => x.classList.remove("lifted")); };
 // Jedes Menü/Sheet (#ctx, z. B. das Long-Press-Menü) bekommt eine eigene Adresse (…/menue): die Zurück-Taste am Handy schließt es.
@@ -5216,7 +5304,7 @@ document.addEventListener("contextmenu", (e) => {   // Rechtsklick am PC, langes
   if (!w || e.target.closest("video")) return;
   if (e.target.closest(".wave")) return e.preventDefault();   // Halten und Ziehen im Wellenbild: kein Menü
   const m = bubbleMsg(w);
-  if (m && !m.pending) { e.preventDefault(); menu(m); }
+  if (m && (!m.pending || unsent(m))) { e.preventDefault(); menu(m); }
 });
 
 // Bearbeiten: der Text steht im Eingabefeld, Senden speichert die Änderung (nur eigene Textnachrichten; ob es geht, entscheidet das Netzwerk)
@@ -5238,12 +5326,15 @@ async function saveEdit() {
   const old = m.text, was = m.edited;
   S.sending = true;
   m.text = text; m.edited = true; m.prev = [...(m.prev || []), old]; setEdit(null); drawMsgs();
+  const prev = m.prev, op = optSet(m.id, "edit", { apply: (x) => { if (x.text !== text) { x.text = text; x.edited = true; x.prev = prev; } } });
   try {
     await api(`/chats/${encodeURIComponent(cid(m))}/messages/${encodeURIComponent(mid(m))}`, { method: "PUT", body: JSON.stringify({ text }) });
-    cacheMsgs();
+    optDrop(m.id, "edit", op); if (id === S.id) cacheMsgs();
   } catch (e) {
-    m.text = old; m.edited = was; m.prev = (m.prev || []).slice(0, -1);
-    if (id === S.id) { drawMsgs(); setEdit(m); $("#txt").value = text; $("#txt").dispatchEvent(new Event("input")); }
+    optDrop(m.id, "edit", op);
+    const x = (id === S.id && liveMsg(m.id)) || m;   // inzwischen neu geladen: die jetzige Nachricht zurücksetzen
+    x.text = old; x.edited = was; x.prev = prev.slice(0, -1);
+    if (id === S.id) { drawMsgs(); setEdit(x); $("#txt").value = text; $("#txt").dispatchEvent(new Event("input")); }
     toast(`Bearbeiten ging nicht: ${e.message}`);
   }
   S.sending = false;
@@ -5470,7 +5561,7 @@ async function send(override) {
   hideFix();
   if (S.edit) return saveEdit();
   if (!text) return;
-  const tmp = { id: `tmp${Date.now()}${Math.random()}`, text, reply_to: S.reply?.id || null, reactions: [], mine: true, pending: true, at: new Date().toISOString(), files: [], type: "TEXT", sender: "" };
+  const tmp = { id: `tmp${Date.now()}${Math.random()}`, text, reply_to: S.reply?.id || null, reactions: [], mine: true, pending: true, at: new Date().toISOString(), files: [], type: "TEXT", sender: "", known: knownNow() };
   const id = S.id, rep = S.reply, to = rep?.chat || target();
   const body = JSON.stringify({ text, reply_to: rep ? mid(rep) : null, mentions: (S.ments || []).filter((x) => text.includes(`@${x.name}`)) });
   S.ments = [];
@@ -5482,17 +5573,19 @@ async function send(override) {
     if (!(await go)) return;
     if (navigator.onLine === false || oqWaiting()) return oqAdd(tmp, to, body, false);   // offline oder schon etwas in der Warteschlange: hinten anstellen
     try {
+      tmp.fly = true;
       await api(`/chats/${encodeURIComponent(to)}/send`, { method: "POST", body });
-      tmp.sentAt = Date.now();
+      sentNow(tmp);
       STATS.delete(id); STATS.delete(to); STATS_OVERVIEW = null;
       setTimeout(() => { if (id === S.id) loadMsgs({ quiet: true }); }, 600);
       const c = id === S.id ? cur() : null; if (c) { c.at = new Date().toISOString(); c.unread = 0; unSeen(c); refreshReadBar(); drawList(); }
       loadChats({ quiet: true });
     } catch (e) {
+      if (tmp.landed) return;   // steht schon im Chat, nur die Antwort ging verloren
+      tmp.fly = false;
       if (oqNet(e)) return oqAdd(tmp, to, body, true);   // kein Netz: Blase bleibt und geht raus, sobald wieder Internet da ist
-      unhold(tmp); S.msgs = S.msgs.filter((m) => m !== tmp);
-      if (id === S.id) { drawMsgs(); if (!ta.value.trim()) { ta.value = text; ta.dispatchEvent(new Event("input")); setReply(rep); } }
-      toast(`Nicht gesendet: ${e.message}`);
+      tmp.oq = { to, body, tried: true, failed: e.message || "Fehler" };   // Blase bleibt mit dem Fehler stehen: antippen → nochmal, bearbeiten, verwerfen
+      sendFail(tmp, tmp.oq.failed); oqSave();
     }
   })();
   outQ = run.catch(() => {});
@@ -5509,6 +5602,20 @@ function hold(tmp, chatId, after, onUndo) {   // → Promise: true = jetzt sende
     // erst nach der Wartezeit UND wenn die Nachrichten davor raus sind, ist es zu spät (bis dahin bleibt Rückgängig)
     setTimeout(() => after.then(() => { if (tmp.cancelled) return; tmp.abort = null; if (chatId === S.id) drawMsgs(); ok(true); }), HOLD);
   });
+}
+const failed = (m) => !!(m.upfail || m.oq?.failed);
+function sentNow(tmp) {   // der Dienst hat sie: Uhr und Blässe weg, ohne neu zu zeichnen
+  tmp.sentAt = Date.now();
+  const el = document.getElementById(`m-${tmp.id}`); if (!el) return;
+  el.querySelector(".b.pending")?.classList.remove("pending"); el.querySelector(".tick")?.remove(); el.querySelector(".prog")?.remove();
+}
+function sendFail(tmp, msg) {   // bleibt in ihrem Chat stehen, auch wenn du gerade woanders bist
+  tmp.abort = null; tmp.failAt = Date.now();
+  if (!OUTBOX.includes(tmp)) OUTBOX.push(tmp);
+  const id = tmp.chatId, here = id === S.id;
+  if (here) { if (!S.msgs.includes(tmp)) S.msgs.push(tmp); drawMsgs({ stick: atBottom }); }
+  buzz(30);
+  toast(`Nicht gesendet: ${msg}`, here ? undefined : () => go(id));
 }
 function unhold(tmp) { const i = OUTBOX.indexOf(tmp); if (i >= 0) OUTBOX.splice(i, 1); }
 // Offline senden: Texte, die ohne Internet abgeschickt werden, warten in OUTBOX (m.oq) und in localStorage (übersteht Neuladen und
@@ -5557,29 +5664,45 @@ function oqFlush() {
         } catch (e) {
           if (oqNet(e)) return oqLater();
           if (e.login) { toast("Anmeldung abgelaufen – deine Nachrichten warten weiter. Antippen zum Neuladen", () => location.reload()); return; }
-          m.oq.failed = e.message || "Fehler"; oqSave(); oqDraw(m); continue;
+          m.oq.failed = e.message || "Fehler"; oqSave(); sendFail(m, m.oq.failed); continue;
         }
         const to = m.oq.to; OQ_GONE.add(m.id); delete m.oq; m.sentAt = Date.now(); oqSave();
         STATS.delete(m.chatId); STATS.delete(to); STATS_OVERVIEW = null;
         if (m.chatId === S.id) { drawMsgs(); setTimeout(() => { if (m.chatId === S.id) loadMsgs({ quiet: true }); }, 600); }
       }
       if (OUTBOX.some((m) => m.sentAt && !m.oq)) loadChats({ quiet: true });
+      if (oqWaiting()) oqLater(300);   // währenddessen dazugekommen (z. B. „Erneut versuchen“)
     } finally { oqBusy = false; }
   };
   return navigator.locks ? navigator.locks.request(OQ_KEY, run) : run();   // zwei Tabs schicken nicht gleichzeitig
 }
-function oqMenu(id) {
-  const m = OUTBOX.find((x) => x.id === id && x.oq); if (!m) return;
-  sheetPick([["now", "send", "Jetzt senden", m.oq.failed ? `Ging nicht: ${m.oq.failed}` : "Wartet auf Internet"],
-    ["edit", "edit", "Zurück ins Eingabefeld", "Wird nicht gesendet, du bearbeitest den Text"], ["del", "delete", "Nicht senden", ""]], "", (a) => {
-    if (!m.oq) return;
-    if (a === "now") { m.oq.failed = ""; oqSave(); oqDraw(m); return oqFlush(); }
-    const ta = $("#txt"), here = m.chatId === S.id;
-    oqDrop(m);
-    if (a === "edit") { if (here && ta) { ta.value = ta.value.trim() ? `${m.text}\n${ta.value}` : m.text; ta.dispatchEvent(new Event("input")); ta.focus(); } else setDraft(m.chatId, m.text); }
-  });
+// Nicht gesendete (oder auf Internet wartende) Nachricht: Antippen des Hinweises öffnet oqMenu, langes Drücken das normale Menü – beide mit diesen Aktionen.
+// Dateien, Sprachnachrichten und Sticker (upfail) sind nur bis zum Schließen der App gemerkt, Texte (oq) auch danach.
+const unsent = (m) => !!(m.upfail || m.oq);
+function outActs(m) {
+  const why = m.upfail?.msg || m.oq?.failed;
+  return [["now", "refresh", why ? "Erneut versuchen" : "Jetzt senden", why ? `Ging nicht: ${why}` : "Wartet auf Internet"],
+    ...(m.oq ? [["edit", "edit", "Zurück ins Eingabefeld", "Wird nicht gesendet, du bearbeitest den Text"]] : []), ["del", "delete", "Nicht senden", ""]];
 }
-const oqLine = (m) => !m.oq ? "" : m.oq.failed ? `<div class="efail"><span class="ms">error</span><span>Nicht gesendet: ${esc(m.oq.failed)} – antippen</span></div>`
+function outDo(m, a) {
+  const f = m.upfail;
+  if (f) {
+    delete m.upfail;
+    if (a === "now") { m.progress = 0; return f.retry(); }
+    unhold(m); S.msgs = S.msgs.filter((x) => x !== m); f.drop(); if (m.chatId === S.id) drawMsgs();
+    return;
+  }
+  if (!m.oq) return;   // inzwischen doch rausgegangen
+  if (a === "now") { m.oq.failed = ""; oqSave(); oqDraw(m); return oqFlush(); }
+  const ta = $("#txt"), here = m.chatId === S.id;
+  oqDrop(m);
+  if (a === "edit") { if (here && ta) { ta.value = ta.value.trim() ? `${m.text}\n${ta.value}` : m.text; ta.dispatchEvent(new Event("input")); ta.focus(); } else setDraft(m.chatId, m.text); }
+}
+function oqMenu(id) {
+  const m = OUTBOX.find((x) => x.id === id && unsent(x));
+  if (m) sheetPick(outActs(m), "", (a) => outDo(m, a));
+}
+const oqLine = (m) => failed(m) ? `<button type="button" class="efail" data-a="oq" data-id="${esc(m.id)}"><span class="ms">error</span><span>Nicht gesendet: ${esc(m.upfail?.msg || m.oq.failed)} – antippen</span></button>` : !m.oq ? ""
   : '<div class="efail oqw"><span class="ms">cloud_off</span><span>Wird gesendet, sobald du online bist</span></div>';
 for (const x of oqRead()) {   // nach Neuladen: wartende Nachrichten wieder in ihren Chat
   if (!x?.id || !x.to || !x.body || OUTBOX.some((m) => m.id === x.id)) continue;
@@ -5643,11 +5766,12 @@ function aiSheet(tab) {
   const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
   d.innerHTML = kaiShell("rewrite", true, name ? `Deine Nachricht an ${name}` : "Deine Nachricht umschreiben", KAI_REWRITE_CHIPS, "Wie soll ich es ändern? z. B. „etwas höflicher“");
   const body = d.querySelector(".kai-body"), inp = d.querySelector(".kai-in input");
-  body.innerHTML = `<div class="kai-ctx"><small>Dein Text</small><p>${esc(text)}</p></div>
+  body.innerHTML = `<div class="kai-ctx mine"><small>Dein Text</small><p>${esc(text)}</p><button type="button" class="kai-mini" data-x="more" aria-expanded="false" hidden>Ganz anzeigen</button></div>
     <div class="kai-styles"></div>
     <div class="kai-prev"><textarea class="kai-edit" rows="3" aria-label="Vorschau – du kannst sie noch ändern"></textarea><div class="kai-wait"></div></div>`;
   const out = body.querySelector(".kai-edit"), wait = body.querySelector(".kai-wait"), styles = body.querySelector(".kai-styles");
-  const fit = () => { out.style.height = "auto"; out.style.height = `${Math.min(out.scrollHeight + 2, innerHeight * 0.4)}px`; };
+  // Das Feld ist so hoch wie sein Text, gescrollt wird nur das Fenster (beim Messen fällt es kurz zusammen: Stelle halten)
+  const fit = () => { const y = body.scrollTop; out.style.height = "auto"; out.style.height = `${out.scrollHeight}px`; body.scrollTo({ top: y, behavior: "instant" }); };
   const draw = () => {
     styles.innerHTML = STILE.map(([k, ic, t]) => `<button type="button" class="kai-style ${pick === k ? "on" : ""}" data-st="${k}"><span class="ms">${ic}</span>${t}</button>`).join("")
       + own.map((w, i) => `<button type="button" class="kai-style own ${pick === `w${i}` ? "on" : ""}" data-st="w${i}" title="${esc(w)}"><span class="ms">bookmark</span>${esc(kaiShort(w, 22))}</button>`).join("");
@@ -5676,9 +5800,14 @@ function aiSheet(tab) {
     const w = e.target.closest("[data-w]")?.dataset.w; if (w) return wish(w);
     const x = e.target.closest("[data-x]")?.dataset.x;
     if (x === "close" || e.target.classList.contains("ctx-back")) return closeMenu();
+    if (x === "more") { const all = mine.classList.toggle("all"); more.textContent = all ? "Weniger" : "Ganz anzeigen"; more.setAttribute("aria-expanded", all); return; }
     if (x === "take" || x === "send") return kaiFinish(d, ta, chatId, out.value.trim(), x);
   });
   document.body.append(d); draw();
+  const mine = body.querySelector(".kai-ctx.mine"), more = mine.querySelector("[data-x=more]"), p = mine.querySelector("p");
+  more.hidden = p.scrollHeight <= p.clientHeight + 2;   // nur, wenn der eigene Text wirklich gekürzt ist
+  let w = out.clientWidth;   // andere Breite (Drehen, Fenstergröße): der Text bricht anders um
+  new ResizeObserver(() => { if (out.clientWidth && out.clientWidth !== w) { w = out.clientWidth; fit(); } }).observe(out);
 }
 
 // Antwort vorschlagen: Verlauf (mit Sprachnachrichten als Text, Hinweisen auf Fotos) → drei Vorschläge. Jeder Wunsch ist eine neue Runde,
@@ -5899,35 +6028,96 @@ function schedHtml() {
     return `<div class="schedrow st-${st}" id="s-${esc(x.id)}" data-a="sched" data-id="${esc(x.id)}" role="button"><div class="b me sched"><span class="sh">${head}</span><span class="tx">${esc(x.text)}</span>${cond}</div></div>`;
   }).join("");
 }
-// Zeit wählen: Schnellwahl, eigene Zeit, „nur wenn ich nichts schreibe“. done({ at, silent })
-function pickWhen({ silent = false, title = "Später senden" }, done) {
+// Drehrad zum Wischen (statt der Auswahl von Android): opts = Beschriftungen, i = gewählte Stelle. Mit loop läuft es endlos herum (59 → 00).
+// Antippen, Mausrad und Pfeiltasten gehen auch. change() kommt, sobald eine andere Stelle in der Mitte steht.
+const WHEEL_H = 44;
+function wheel(label, opts, i, { loop = false, change }) {
+  const el = document.createElement("div"); el.className = "whl"; el.tabIndex = 0;
+  el.setAttribute("role", "spinbutton"); el.setAttribute("aria-label", label);
+  let n = 0, reps = 1, pos = 0, idle = 0;
+  const mark = () => { el.querySelector(".on")?.classList.remove("on"); el.children[pos + 1]?.classList.add("on"); el.setAttribute("aria-valuetext", w.opts[w.i]); el.setAttribute("aria-valuenow", w.i); };
+  const jump = (p) => { pos = p; el.scrollTop = p * WHEEL_H; mark(); };
+  const mid = () => Math.floor(reps / 2) * n + w.i;
+  const w = { el, i, opts,
+    set(list, at) {   // neue Liste (z. B. Monat mit weniger Tagen)
+      w.opts = list; w.i = Math.min(at, list.length - 1); n = list.length; reps = loop ? Math.max(3, Math.ceil(180 / n) | 1) : 1;
+      el.innerHTML = `<i></i>${list.map((t) => `<span>${esc(t)}</span>`).join("").repeat(reps)}<i></i>`;
+      jump(mid());
+    },
+    go(p, smooth = true) { el.scrollTo({ top: Math.max(0, Math.min(n * reps - 1, p)) * WHEEL_H, behavior: smooth && !VT_CALM.matches ? "smooth" : "instant" }); },
+  };
+  el.addEventListener("scroll", () => {
+    const p = Math.max(0, Math.min(n * reps - 1, Math.round(el.scrollTop / WHEEL_H)));
+    if (p !== pos) { pos = p; w.i = p % n; mark(); buzz(3); change(w); }
+    clearTimeout(idle); idle = setTimeout(() => { if (loop && el.isConnected && !el.dataset.down && pos !== mid()) jump(mid()); }, 160);   // steht still: unbemerkt zurück in die Mitte
+  }, { passive: true });
+  el.addEventListener("touchstart", () => { el.dataset.down = "1"; }, { passive: true });
+  for (const ev of ["touchend", "touchcancel"]) el.addEventListener(ev, () => { delete el.dataset.down; }, { passive: true });
+  el.addEventListener("click", (e) => { const k = [...el.children].indexOf(e.target.closest("span")); if (k > 0) w.go(k - 1); });
+  el.addEventListener("keydown", (e) => { const k = { ArrowUp: -1, ArrowDown: 1, PageUp: -5, PageDown: 5 }[e.key]; if (k) { e.preventDefault(); w.go(pos + k, false); } });
+  w.start = () => w.set(w.opts, w.i);   // erst wenn es im Dokument steht und sichtbar ist
+  return w;
+}
+// Datum und Uhrzeit mit Drehrädern in box; changed(Date) bei jeder Änderung
+function whenWheels(box, start, changed) {
+  const p2 = (n) => String(n).padStart(2, "0"), seq = (n, f) => Array.from({ length: n }, (_, k) => f(k)), y0 = new Date().getFullYear();   // höchstens ein Jahr im Voraus (schedule.rs)
+  const days = () => new Date(y0 + Y.i, M.i + 1, 0).getDate(), dayList = (n) => seq(n, (k) => p2(k + 1));
+  const tell = () => changed(new Date(y0 + Y.i, M.i, D.i + 1, H.i, Mi.i));
+  let want = start.getDate() - 1;   // gewünschter Tag: 31. → Februar → März bleibt der 31.
+  const fit = () => { const n = days(); if (n !== D.opts.length) D.set(dayList(n), want); tell(); };
+  const M = wheel("Monat", seq(12, (k) => new Date(2026, k, 1).toLocaleDateString("de-DE", { month: "short" })), start.getMonth(), { loop: true, change: fit });
+  const Y = wheel("Jahr", seq(2, (k) => String(y0 + k)), start.getFullYear() - y0, { change: fit });
+  const D = wheel("Tag", dayList(days()), want, { loop: true, change: () => { want = D.i; tell(); } });
+  const H = wheel("Stunde", seq(24, p2), start.getHours(), { loop: true, change: tell });
+  const Mi = wheel("Minute", seq(60, p2), start.getMinutes(), { loop: true, change: tell });
+  const row = (...els) => { const r = document.createElement("div"); r.className = "whls"; r.append(...els); box.append(r); };
+  const sep = document.createElement("b"); sep.textContent = ":";
+  row(D.el, M.el, Y.el); row(H.el, sep, Mi.el);
+  for (const w of [D, M, Y, H, Mi]) w.start();
+  tell();
+}
+// Zeit wählen: Schnellwahl, eigene Zeit (Drehräder), „nur wenn ich nichts schreibe“. done({ at, silent }); start = bisherige Zeit beim Ändern
+function pickWhen({ silent = false, title = "Später senden", start = "" }, done) {
   closeMenu();
-  const now = new Date(), pad = (n) => String(n).padStart(2, "0");
-  const local = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const now = new Date();
   const at = (days, h) => { const d = new Date(now); d.setDate(d.getDate() + days); d.setHours(h, 0, 0, 0); return d; };
   const opts = [["hourglass_top", "In 1 Stunde", new Date(now.getTime() + 3600e3)]];
   if (at(0, 20) - now > 30 * 60e3) opts.push(["wb_twilight", "Heute Abend", at(0, 20)]);
   opts.push(["light_mode", "Morgen früh", at(1, 8)]);
   if (now.getDay() === 5 || now.getDay() === 6) opts.push(["event", "Montag früh", at(now.getDay() === 5 ? 3 : 2, 8)]);
   const nextHour = new Date(now); nextHour.setMinutes(0, 0, 0); nextHour.setHours(nextHour.getHours() + 1);
-  let sil = silent;
+  const was = new Date(start), first = was > now ? was : nextHour;
+  let sil = silent, own = null;
   const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
-  d.innerHTML = `<div class="ctx-back"></div><div class="sheet sched-sheet">
+  d.innerHTML = `<div class="ctx-back"></div><div class="sheet sched-sheet"><div class="sh-quick">
     <div class="sh-title"><span class="ms">schedule_send</span>${esc(title)}</div>
     <button type="button" class="sw-row" data-w="silent"><span class="ms">person_off</span><span class="it"><b>Nur, wenn ich nichts schreibe</b><small>Nicht senden, falls du bis dahin selbst in den Chat schreibst</small></span><span class="sw${sil ? " on" : ""}" aria-hidden="true"></span></button>
     ${opts.map(([ic, t, dt], i) => `<button type="button" data-w="q" data-i="${i}"><span class="ms">${ic}</span>${esc(t)}<small>${esc(fmtWhen.format(dt))}</small></button>`).join("")}
     <button type="button" data-w="custom"><span class="ms">edit_calendar</span>Datum und Uhrzeit wählen …</button>
-    <div class="sh-custom" hidden><input type="datetime-local" min="${local(new Date(now.getTime() + 60e3))}" value="${local(nextHour)}"><button type="button" class="chip" data-w="ok">Planen</button></div></div>`;
+    </div><div class="sh-own" hidden><div class="sh-title"><span class="ms">edit_calendar</span>Datum und Uhrzeit festlegen</div>
+    <div class="whl-box"></div><div class="whl-sum" aria-live="polite"></div>
+    <div class="sugg-btns"><button type="button" class="btn ghost" data-w="back">Zurück</button><button type="button" class="btn whl-ok" data-w="ok">Planen</button></div></div></div>`;
+  const swap = (toOwn) => {   // Schnellwahl ↔ Drehräder im selben Blatt
+    const sh = d.querySelector(".sheet"), q = d.querySelector(".sh-quick"), o = d.querySelector(".sh-own"), h0 = sh.offsetHeight;
+    q.hidden = toOwn; o.hidden = !toOwn;
+    if (toOwn && !own) whenWheels(d.querySelector(".whl-box"), first, (t) => { own = t; check(); });
+    ani(sh, [{ height: `${h0}px`, overflow: "hidden" }, { height: `${sh.offsetHeight}px`, overflow: "hidden" }], 240);
+    ani(toOwn ? o : q, [{ opacity: 0, transform: `translateX(${toOwn ? 32 : -32}px)` }, { opacity: 1, transform: "none" }], 240);
+  };
+  const check = () => {
+    const ms = own.getTime() - Date.now(), far = ms > 365 * 864e5, ok = ms > 5000 && !far, s = d.querySelector(".whl-sum");
+    s.textContent = ok ? `${own.toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}, ${own.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })} Uhr` : far ? "Höchstens ein Jahr im Voraus" : "Diese Zeit ist schon vorbei";
+    s.classList.toggle("bad", !ok); d.querySelector(".whl-ok").disabled = !ok;
+    return ok;
+  };
   d.addEventListener("click", (e) => {
     if (e.target.closest(".ctx-back")) return closeMenu();
     const b = e.target.closest("[data-w]"), w = b?.dataset.w; if (!w) return;
     if (w === "silent") { sil = !sil; d.querySelector(".sw").classList.toggle("on", sil); return; }
-    if (w === "custom") { const sh = d.querySelector(".sheet"), cu = d.querySelector(".sh-custom"), h0 = sh.offsetHeight; cu.hidden = false;
-      if (sh.offsetHeight > h0) { ani(sh, [{ height: `${h0}px`, overflow: "hidden" }, { height: `${sh.offsetHeight}px`, overflow: "hidden" }]); ani(cu, [{ opacity: 0 }, { opacity: 1 }]); }
-      d.querySelector("input").focus(); return; }
+    if (w === "custom" || w === "back") return swap(w === "custom");
     let t;
     if (w === "q") t = opts[+b.dataset.i][2];
-    else { const v = d.querySelector("input").value; t = v ? new Date(v) : null; if (!t || isNaN(t) || t.getTime() < Date.now() + 5000) return toast("Bitte eine Zeit in der Zukunft wählen"); }
+    else { if (!check()) return; t = own; }
     try { localStorage.setItem(SILENT_KEY, sil ? "1" : "0"); } catch { /* egal */ }
     closeMenu(); done({ at: t.toISOString(), silent: sil });
   });
@@ -5953,7 +6143,7 @@ function schedMenu(id) {   // Antippen einer geplanten Nachricht
     ["edit", "edit", "Zurück ins Eingabefeld", "Der Plan wird gelöscht, du bearbeitest den Text"], ["del", "delete", pending ? "Abbrechen" : "Verwerfen", pending ? "Wird nicht gesendet" : ""]], "", async (a) => {
     const call = (path, opt) => api(path, opt).then(() => loadSched()).catch((e) => toast(`Ging nicht: ${e.message}`));
     if (a === "now") { await call(`/scheduled/${encodeURIComponent(id)}/send`, { method: "POST" }); setTimeout(() => loadMsgs({ quiet: true }), 600); }
-    else if (a === "when") pickWhen({ silent: x.silent, title: pending ? "Zeit ändern" : "Neu planen" }, (w) => call(`/scheduled/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(w) }).then(() => toast(`Geplant für ${whenText(w.at)}`)));
+    else if (a === "when") pickWhen({ silent: x.silent, title: pending ? "Zeit ändern" : "Neu planen", start: x.at }, (w) => call(`/scheduled/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(w) }).then(() => toast(`Geplant für ${whenText(w.at)}`)));
     else if (a === "silent") call(`/scheduled/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ silent: !x.silent }) });
     else if (a === "del") call(`/scheduled/${encodeURIComponent(id)}`, { method: "DELETE" });
     else if (a === "edit") {
@@ -6327,7 +6517,7 @@ function prepFile(file, { text = "", voice = false, duration = 0, sticker = fals
   const id = S.id, rep = S.reply; setReply(null);
   const local = URL.createObjectURL(file);
   const tmp = { id: `tmp${Date.now()}${Math.random()}`, text, reply_to: rep?.id || null, reactions: [], mine: true, pending: true, pendingFile: true, at: new Date().toISOString(),
-    type: voice ? "VOICE" : "MEDIA", sender: "", progress: 0, files: [{ local, kind: voice ? "audio" : kindOf(file.type), mime: file.type, name: file.name, size: file.size, duration, sticker }] };
+    type: voice ? "VOICE" : "MEDIA", sender: "", progress: 0, files: [{ local, kind: voice ? "audio" : kindOf(file.type), mime: file.type, name: file.name, size: file.size, duration, sticker }], known: knownNow() };
   const to = rep?.chat || target(), go = hold(tmp, id, Promise.resolve(), () => URL.revokeObjectURL(local));
   S.msgs.push(tmp); drawMsgs({ stick: true });
   return () => go.then((ok) => { if (voice) recLog("rec-warten-fertig", { ok, to, cancelled: !!tmp.cancelled }); return ok && upload(file, { text, voice, duration, sticker, keepMeta, id, rep, to, local, tmp }); },
@@ -6346,13 +6536,13 @@ function upload(file, { text, voice, duration, sticker, keepMeta, id, rep, to, l
     // auch beim Hochladen lässt sie sich noch abbrechen – bis die Datei ganz beim Server ist
     tmp.abort = () => { tmp.abort = null; tmp.cancelled = true; x.abort(); unhold(tmp); S.msgs = S.msgs.filter((m) => m !== tmp); URL.revokeObjectURL(local); if (id === S.id) drawMsgs(); ok(); };
     tmp.holdAt = Date.now() - HOLD; if (id === S.id) drawMsgs();   // Knopf bleibt (ohne ablaufenden Strich), bis hochgeladen ist
-    x.upload.onload = () => { if (tmp.abort) { tmp.abort = null; if (id === S.id) drawMsgs(); } };
+    x.upload.onload = () => { tmp.fly = true; if (tmp.abort) { tmp.abort = null; if (id === S.id) drawMsgs(); } };
     x.open("POST", `${API}/chats/${encodeURIComponent(to)}/upload`);
     x.upload.onprogress = (e) => { if (e.lengthComputable) { tmp.progress = e.loaded / e.total; const bar = document.querySelector(`#m-${CSS.escape(tmp.id)} .prog i`); if (bar) bar.style.width = `${Math.round(tmp.progress * 100)}%`; } };
     x.onload = () => {
       if (x.status >= 200 && x.status < 300) {
         if (voice) recLog("rec-upload-ok", { status: x.status });
-        tmp.sentAt = Date.now();
+        sentNow(tmp);
         STATS.delete(id); STATS.delete(to); STATS_OVERVIEW = null;
         setTimeout(() => loadMsgs({ quiet: true }), 1500); setTimeout(() => loadMsgs({ quiet: true }), 5000);
         loadChats({ quiet: true });
@@ -6366,7 +6556,12 @@ function upload(file, { text, voice, duration, sticker, keepMeta, id, rep, to, l
     x.onerror = () => { if (voice) recLog("rec-upload-fehler", { size: file.size }); fail("Keine Verbindung"); ok(); };
     if (voice) recLog("rec-upload-start", { size: file.size, type: file.type, to });
     x.send(fd);
-    function fail(msg) { unhold(tmp); S.msgs = S.msgs.filter((m) => m !== tmp); URL.revokeObjectURL(local); if (id === S.id) drawMsgs(); toast(`Nicht gesendet: ${msg}`); }
+    function fail(msg) {
+      if (tmp.landed) return;
+      tmp.fly = false;
+      tmp.upfail = { msg, retry: () => upload(file, { text, voice, duration, sticker, keepMeta, id, rep, to, local, tmp }), drop: () => URL.revokeObjectURL(local) };
+      sendFail(tmp, msg);
+    }
   });
 }
 
@@ -6505,6 +6700,11 @@ function live(on) {
     if (d.type === "names") { STATS.clear(); STATS_OVERVIEW = null; loadNames(); if ($("#sett")) loadStatsOverview(); return; }
     if (d.type === "org") { loadOrg(); return; }
     if (d.type === "flags") { loadFlags(); return; }
+    if (d.type === "waitread") {   // „Warte auf Antwort“: letzte eigene Nachricht wurde gelesen (flags.rs)
+      const t = clean(rowChat(d.id)?.title || d.title);
+      if (d.id !== S.id) toast(d.group ? `${clean(d.who) || "Jemand"} hat deine Nachricht in ${t} gelesen` : `${t} hat deine Nachricht gelesen`, () => go(d.id));
+      return;
+    }
     if (d.type === "ui") { uiLoad(); return; }   // Privat-Modus / Hintergrund auf anderem Gerät geändert
     if (d.type === "presence" && d.items) { waApplyPres(d.items); return; }   // WhatsApp „online“/offline live nachziehen
     if (d.type === "delivered" && d.items) { waDlvSet(d.items); return; }   // WhatsApp: Nachricht angekommen → Kreis neben der Uhrzeit

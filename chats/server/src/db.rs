@@ -136,7 +136,14 @@ fn org_schema(c: &Connection) -> Result<(), rusqlite::Error> {
     c.execute_batch("CREATE TABLE IF NOT EXISTS label_chats (label TEXT, chat TEXT, title TEXT, network TEXT, PRIMARY KEY (label, chat))")?;
     c.execute_batch("CREATE TABLE IF NOT EXISTS merge_nope (a TEXT, b TEXT, PRIMARY KEY (a, b))")?;
     // flags.rs (neu in Rust): „Später antworten“ / „Warte auf Antwort“
-    c.execute_batch("CREATE TABLE IF NOT EXISTS chat_flags (chat TEXT PRIMARY KEY, kind TEXT, at REAL, title TEXT, network TEXT, text TEXT)")
+    c.execute_batch("CREATE TABLE IF NOT EXISTS chat_flags (chat TEXT PRIMARY KEY, kind TEXT, at REAL, title TEXT, network TEXT, text TEXT)")?;
+    // Gelesen-Meldung bei „Warte auf Antwort“: read_msg = Zeit der eigenen Nachricht, deren Lesen schon erledigt ist (NULL = nie geprüft, 0 = keine)
+    for col in ["read_msg", "read_at"] {
+        if !columns(c, "chat_flags")?.iter().any(|x| x == col) {
+            c.execute_batch(&format!("ALTER TABLE chat_flags ADD COLUMN {col} REAL"))?;
+        }
+    }
+    Ok(())
 }
 
 /// push.py

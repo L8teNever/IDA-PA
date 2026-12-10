@@ -7,6 +7,7 @@ cached list stays. Without any list the configured MODELS are used.
 import asyncio
 import json
 import logging
+import re
 import time
 
 import httpx
@@ -36,6 +37,19 @@ def ids() -> list[str]:
     found = [m["id"] for m in catalog()]
     # configured models first (default on top), then everything else the API lists, newest first as delivered
     return list(dict.fromkeys([m for m in s.model_list if m in found or not found] + found))
+
+
+FAMILIES = ("haiku", "sonnet", "opus", "fable")  # schwach -> stark
+
+
+def _rank(model: str) -> tuple[int, tuple[int, ...]]:
+    family = next((i for i, f in enumerate(FAMILIES) if f in model), -1)
+    return family, tuple(int(n) for n in re.findall(r"(?<!\d)\d{1,2}(?!\d)", model.split("[")[0]))  # ohne Datum und [1m]
+
+
+def stronger(advisor: str, model: str) -> bool:
+    """Lohnt sich der Advisor? Er liest bei jeder Frage den ganzen Verlauf ohne Cache-Rabatt – ein gleich starkes Modell kostet nur."""
+    return _rank(advisor) > _rank(model)
 
 
 def names() -> dict[str, str]:

@@ -9,9 +9,18 @@ Der Code-Bereich (Projekte, Threads, Änderungen, Dateien, Vorschau) läuft als 
 
 ## Advisor, Subagents und benutzte Modelle
 
-* **Advisor**: Im Modell-Menü unter „Advisor“ lässt sich ein stärkeres Claude-Modell wählen. Claude darf es während der Aufgabe um Rat fragen (CLI-Flag `--advisor`). Die Wahl gilt für alle weiteren Nachrichten, auch die in der Warteschlange, bis du „Aus“ wählst. Bei Antigravity-Accounts bleibt der Advisor aus. Ist das Advisor-Modell nicht stärker als das Hauptmodell, hängt die CLI es von selbst nicht an.
+* **Advisor**: Im Modell-Menü unter „Advisor“ lässt sich ein stärkeres Claude-Modell wählen. Claude darf es während der Aufgabe um Rat fragen (CLI-Flag `--advisor`). Die Wahl gilt für alle weiteren Nachrichten, auch die in der Warteschlange, bis du „Aus“ wählst. Bei Antigravity-Accounts bleibt der Advisor aus. Zur Wahl stehen nur Modelle, die stärker sind als das Hauptmodell; der Server prüft das noch einmal (`stronger` in `services/claude/models.py`), auch bei „Auto“. Grund: Jede Frage liest den ganzen Verlauf ohne Cache-Rabatt.
 * **Im Thread**: Jeder Advisor-Aufruf erscheint als Karte „Advisor · <Modell> um Rat gefragt“. Seinen Rat schickt die API verschlüsselt nur an Claude, deshalb ist er nicht lesbar. Subagents (`Agent`/`Task`) erscheinen als Karte „Subagent · <Typ> · <Modell>“. Ohne eigenes Modell steht dort „wie Hauptmodell“.
 * **Unter der Antwort** stehen alle Modelle, die mitgearbeitet haben (aus `modelUsage` der CLI). Die Liste erscheint, sobald es mehr als eins war oder ein Advisor gewählt ist. Sie wird in `meta.models` bzw. `meta.advisor` der Nachricht gespeichert.
+
+## Token-Verbrauch
+
+* **Feste Grenze:** Ab 150.000 Tokens fasst Claude den Verlauf zusammen, egal wie groß das Fenster des Modells ist (`CODE_COMPACT_TOKENS`, mindestens 67.000, 0 = Standard der CLI). Jeder Schritt liest den ganzen Verlauf neu, deshalb kosten lange Threads so viel. Die Anzeige „Kontext“ zählt bis zu dieser Grenze.
+* **Sparsam lesen:** Der System-Prompt verlangt erst suchen, dann nur den passenden Abschnitt lesen (`code_section`).
+
+## Umgebung der Shell
+
+Claude bekommt nur die Variablen aus `ENV_KEEP` (`services/claude/runner.py`) und die Git-/GitHub-Werte des Projekts, nicht die Zugänge aus IDAs `.env`. Das verhindert, dass sie aus Versehen im Thread landen. Es ist keine harte Trennung: Die Shell läuft im selben Container und mit demselben Benutzer wie IDA.
 
 ## Einrichtung
 

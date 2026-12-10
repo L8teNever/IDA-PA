@@ -116,6 +116,7 @@ async fn main() {
     let wa_task = tokio::spawn(ida_chats::whatsapp::run(state.clone())); // WhatsApp-Status und „online“ (nur mit WHATSAPP_URL)
     let wa_typing = tokio::spawn(ida_chats::whatsapp::typing_run(state.clone())); // „schreibt …“ live
     let snap_task = tokio::spawn(ida_chats::snapkeep::run(state.clone())); // gelesene Snaps nach 30 Tagen entfernen (gespeicherte bleiben)
+    let flags_task = tokio::spawn(ida_chats::flags::run(state.clone())); // „Warte auf Antwort“: melden, wenn die eigene Nachricht gelesen wurde
 
     let listener = match tokio::net::TcpListener::bind((host.as_str(), port)).await {
         Ok(l) => l,
@@ -139,4 +140,5 @@ async fn main() {
     wa_task.abort();
     wa_typing.abort();
     snap_task.abort();
+    flags_task.abort();
 }

@@ -167,7 +167,7 @@ object Push {
         val pv = if (d["test"] == "1" || d["quiet"] == "1") null else privacy(ctx, chat)
         val realTitle = d["title"]?.takeIf { it.isNotEmpty() } ?: "Chats"
         val title = if (pv == true) "Chats" else realTitle
-        val body = when (pv) { null -> d["body"].orEmpty(); true -> "Neue Nachricht"; false -> "Neue Nachricht von $realTitle" }
+        val body = if (pv != null && d["type"] == "read") "Deine Nachricht wurde gelesen" else when (pv) { null -> d["body"].orEmpty(); true -> "Neue Nachricht"; false -> "Neue Nachricht von $realTitle" }
         val b = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle(title).setContentText(body)

@@ -33,6 +33,7 @@ from . import files as file_svc
 from . import autoroute, chat_queue, context_links, providers, runs
 from .code import approvals, git, github
 from .claude import runner
+from .claude.models import stronger
 from .errors import Invalid, NotFound
 from .mcp import identity
 
@@ -380,6 +381,8 @@ async def _code_run(db, project: CodeProject, chat: Chat, permission_mode: str |
 async def _answer(state: dict, order: list[Account], text: str, skill_id: str | None, effort: str | None,
                   stopped: asyncio.Event, attachments: list[dict] | None = None, advisor: str | None = None) -> AsyncIterator[dict]:
     prompt_text = text or "(Wende den Skill auf das bisherige Gespräch bzw. deine letzte Antwort an.)"
+    if advisor and not stronger(advisor, state["model"]):  # auch bei „Auto“ und Nachrichten aus der Warteschlange
+        advisor = None
     t0 = time.monotonic()  # how long the answer took (shown under it)
     parts: list[dict] = []
     tools: dict[str, dict] = {}
@@ -428,7 +431,7 @@ async def _answer(state: dict, order: list[Account], text: str, skill_id: str | 
                     yield {"tool_result": {"id": ev["id"], "error": ev["error"], "content": ev["content"][:2000]}}
                 elif t == "context":
                     ctx = {"used": ev["used"], "window": (ctx or {}).get("window") or ev["window"],
-                           **({"at": get_settings().code_compact_pct} if state.get("code") and getattr(acc, "provider", "claude") == "claude" else {})}
+                           **({"limit": runner.compact_at()} if state.get("code") and runner.compact_at() and getattr(acc, "provider", "claude") == "claude" else {})}
                     yield {"context": ctx}
                 elif t == "compact":
                     compacted.append({"pre_tokens": ev.get("pre_tokens"), "trigger": ev.get("trigger")})

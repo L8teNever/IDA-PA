@@ -100,7 +100,8 @@ if arg("--permission-mode"):  # code thread: works in the project folder (cwd) w
     mode = arg("--permission-mode")
     if "PWD" in prompt:
         text = (f"[code] cwd={os.getcwd()} mode={mode} tools={'--tools' in args} prompt_tool={arg('--permission-prompt-tool')} "
-                f"git_name={os.environ.get('GIT_AUTHOR_NAME')} gh={'GH_TOKEN' in os.environ} timeout={os.environ.get('MCP_TOOL_TIMEOUT')}")
+                f"git_name={os.environ.get('GIT_AUTHOR_NAME')} gh={'GH_TOKEN' in os.environ} timeout={os.environ.get('MCP_TOOL_TIMEOUT')} "
+                f"compact={os.environ.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW')} secret={'IG_PASSWORD' in os.environ or 'DATABASE_URL' in os.environ}")
         for i in range(0, len(text), 40):
             out({"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": text[i:i + 40]}}})
         out({"type": "result", "is_error": False, "result": text, "session_id": session})
