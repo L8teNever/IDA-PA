@@ -194,12 +194,10 @@ impl App {
             }
             typed_changed.then(|| g.typed.clone())
         };
-        if let Some(snap) = typed_snap {
-            if let Ok(b) = serde_json::to_vec(&snap) {
-                let tmp = self.data.join("typed.json.tmp");
-                if std::fs::write(&tmp, b).is_ok() {
-                    let _ = std::fs::rename(tmp, self.data.join("typed.json"));
-                }
+        if let Some(b) = typed_snap.and_then(|snap| serde_json::to_vec(&snap).ok()) {
+            let tmp = self.data.join("typed.json.tmp");
+            if std::fs::write(&tmp, b).is_ok() {
+                let _ = std::fs::rename(tmp, self.data.join("typed.json"));
             }
         }
         if changed {

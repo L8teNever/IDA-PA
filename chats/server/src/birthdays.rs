@@ -172,7 +172,10 @@ fn contact_name(k: &Value) -> Value {
     [k.get("name"), k.get("vorname")].into_iter().flatten().find(|v| truthy(v)).cloned().unwrap_or_else(|| json!(""))
 }
 
-fn find_hits(contacts: &[Value], chats: &[Value]) -> (Vec<(usize, Vec<String>)>, Vec<(String, String)>) {
+/// Treffer je Kontakt (Index → Chat-IDs) und Signatur (Name, Datum)
+type Hits = (Vec<(usize, Vec<String>)>, Vec<(String, String)>);
+
+fn find_hits(contacts: &[Value], chats: &[Value]) -> Hits {
     let mut by_phone: HashMap<String, BTreeSet<usize>> = HashMap::new();
     let mut by_tail: HashMap<String, BTreeSet<usize>> = HashMap::new();
     let mut by_mail: HashMap<String, BTreeSet<usize>> = HashMap::new();
