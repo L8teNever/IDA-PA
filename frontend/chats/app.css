@@ -113,7 +113,7 @@ button { cursor: pointer; font: inherit; }
 .b .tx img.emo.big { height: 48px; max-width: 100%; margin: 2px; }
 .older { align-self: center; height: 36px; padding: 0 16px; border: 0; border-radius: 18px; background: var(--surface-high); color: var(--on-surface); font-size: 14px; margin-bottom: 8px; }
 .composer { display: flex; align-items: flex-end; gap: 8px; padding: 8px 12px calc(env(safe-area-inset-bottom) + 10px); border-top: 1px solid var(--line); }
-.composer textarea { flex: 1; min-width: 0; resize: none; max-height: 140px; border: 0; outline: 0; border-radius: 22px; background: var(--surface-high); color: var(--on-surface); font: inherit; font-size: 16px; padding: 12px 16px; line-height: 1.35; }
+.composer textarea { flex: 1; min-width: 0; resize: none; border: 0; outline: 0; border-radius: 22px; background: var(--surface-high); color: var(--on-surface); font: inherit; font-size: 16px; padding: 12px 16px; line-height: 1.35; }
 .send { width: 48px; height: 48px; border: 0; border-radius: 50%; background: var(--accent); color: var(--on-accent); display: grid; place-items: center; flex: none; }
 .send:disabled { opacity: .4; }
 .send { position: relative; }
@@ -537,7 +537,7 @@ body.kb .composer, body.kb .recbar { padding-bottom: 8px; }
 .ist-err { color: #ff8a80 !important; }
 
 /* ---------------- Schwebender Kopf und schwebende Eingabe: der Chat läuft dahinter durch ---------------- */
-.conv .float, .conv .composer .attach, .conv .composer .inwrap, .conv .composer .send.mic, .conv .recbar {
+.conv .float, .conv .sendcol .aibtn, .conv .composer .attach, .conv .composer .inwrap, .conv .composer .send.mic, .conv .recbar {
   background: color-mix(in srgb, var(--surface-high) 82%, transparent); -webkit-backdrop-filter: blur(16px) saturate(1.2); backdrop-filter: blur(16px) saturate(1.2);
   box-shadow: 0 4px 18px rgba(0,0,0,.35), inset 0 0 0 1px color-mix(in srgb, var(--on-surface) 7%, transparent); }
 .chead { position: absolute; top: 0; left: 0; right: 0; z-index: 5; border-bottom: 0; padding: calc(env(safe-area-inset-top) + 8px) 10px 8px; gap: 8px; pointer-events: none;
@@ -1366,6 +1366,10 @@ button.snapph { padding: 0; border: 0; background: none; font: inherit; font-wei
 .composer .aibtn[hidden] { display: none; }
 .composer .aibtn:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .composer .aibtn .ms { font-size: 22px; }
+/* Langer Text (fitTxt): Plus weg, KI-Knopf über Senden – das Feld bekommt die Breite */
+.conv .composer.long .attach:not(.open) { display: none; }
+.conv .composer .sendcol .aibtn { width: 48px; height: 48px; margin: 0; }
+.conv .composer.long .inwrap textarea { padding-right: 14px; }
 .sheet.aish { gap: 10px; }
 .aichips { display: flex; gap: 8px; flex-wrap: wrap; padding: 0 4px; }
 .aichip { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 14px 0 10px; border: 0; border-radius: 18px; background: var(--surface-high); color: var(--on-surface); font-size: 14px; }
@@ -1699,7 +1703,7 @@ body.pv-media .pvc .bw:not(.peek) img { -webkit-user-drag: none; }
 .bgthumb { flex: none; width: 40px; height: 56px; border-radius: 8px; background: var(--surface-highest) center / cover no-repeat; box-shadow: inset 0 0 0 1px var(--line); }
 
 /* Handy-Übergang Übersicht ⇄ Chat: backdrop-filter auf View-Transition-Elementen macht in Chromium/WebView Pixelrauschen an den runden Knöpfen */
-html.vt-run .conv .float, html.vt-run .conv .composer .attach, html.vt-run .conv .composer .inwrap, html.vt-run .conv .composer .send.mic, html.vt-run .conv .recbar {
+html.vt-run .conv .float, html.vt-run .conv .sendcol .aibtn, html.vt-run .conv .composer .attach, html.vt-run .conv .composer .inwrap, html.vt-run .conv .composer .send.mic, html.vt-run .conv .recbar {
   -webkit-backdrop-filter: none; backdrop-filter: none; background: color-mix(in srgb, var(--surface-high) 94%, transparent);
 }
 
@@ -1897,7 +1901,7 @@ body.light .sheet { box-shadow: 0 -6px 30px rgba(0,0,0,.18); }
 body.light .dfab, body.light .dbar { background: #ffffff; box-shadow: 0 4px 16px rgba(0,0,0,.16); }
 body.light .dbar button.on, body.light .dbar button:active, body.light .dbar a:active { background: rgba(0,0,0,.07); }
 body.light #idabtn.unread::after { box-shadow: 0 0 0 2px #ffffff; }
-body.light .conv .float, body.light .conv .composer .attach, body.light .conv .composer .inwrap, body.light .conv .composer .send.mic, body.light .conv .recbar {
+body.light .conv .float, body.light .conv .sendcol .aibtn, body.light .conv .composer .attach, body.light .conv .composer .inwrap, body.light .conv .composer .send.mic, body.light .conv .recbar {
   background: color-mix(in srgb, #ffffff 86%, transparent); box-shadow: 0 3px 14px rgba(0,0,0,.14), inset 0 0 0 1px rgba(0,0,0,.06); }
 body.light .chead { background: linear-gradient(to bottom, color-mix(in srgb, #ffffff 75%, transparent), transparent); }
 body.light .dock .to-h { text-shadow: none; }

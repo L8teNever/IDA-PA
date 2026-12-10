@@ -827,7 +827,30 @@ async function loadBmFull(c) {   // Info-Seite: die gemerkten Nachrichten dieses
   if (!c || !bmCount(c)) { BMP.delete(c?.id); return; }
   try { BMP.set(c.id, (await api(`/chats/${encodeURIComponent(c.id)}/bookmarks`)).items || []); if ($("#info") && cur()?.id === c.id) redrawInfo(); } catch { /* ohne Vorschau */ }
 }
-function fitTxt(ta) { ta.style.height = "auto"; if (ta.value) ta.style.height = `${Math.min(ta.scrollHeight, 140)}px`; }
+// Eingabefeld so hoch wie der Text, höchstens gut die Hälfte des sichtbaren Chats. Ab 3 Zeilen das breite Feld (.long): ohne Plus, der KI-Knopf steht über Senden.
+// Zurück erst, wenn der Text deutlich kürzer ist als beim Umschalten: im breiten Feld braucht er weniger Zeilen, sonst spränge es hin und her.
+const TXT_LINE = 22, TXT_PAD = 26;
+let longAt = 0;
+function fitTxt(ta) {
+  const form = ta.closest("#form"), top = ta.scrollTop, end = ta.selectionEnd === ta.value.length;
+  const size = () => { ta.style.height = "auto"; return ta.value ? ta.scrollHeight : 0; };
+  let h = size();
+  if (form) {
+    const was = form.classList.contains("long"), n = ta.value.length, on = was ? n > longAt * .75 : h >= TXT_PAD + 3 * TXT_LINE - 4;
+    if (on !== was) {
+      longAt = on ? n : 0; form.classList.toggle("long", on);
+      const ai = $("#aiBtn"), col = form.querySelector(".sendcol");
+      if (ai && col) { if (on) col.prepend(ai); else form.querySelector(".inwrap").append(ai); ani(ai, [{ opacity: 0, transform: "scale(.6)" }, { opacity: 1, transform: "none" }]); }
+      if (!on) ani($("#attachBtn"), [{ opacity: 0, transform: "scale(.6)" }, { opacity: 1, transform: "none" }]);
+      h = size();
+    }
+  }
+  if (!h) return;
+  const max = Math.max(140, Math.round(($("#conv")?.clientHeight || innerHeight) * .55));
+  ta.style.height = `${Math.min(h, max)}px`;
+  ta.scrollTop = end ? ta.scrollHeight : top;   // „auto“ setzt die Stelle zurück: wer mitten im Text schreibt, bleibt dort
+}
+addEventListener("resize", () => { const ta = $("#txt"); if (ta?.value) fitTxt(ta); });   // Tastatur auf/zu, Handy gedreht: andere Höhe frei
 let UNTIS = (() => { try { return { on: false, items: [], teachers: [], ...JSON.parse(localStorage.getItem("chats-untis") || "{}") }; } catch { return { on: false, items: [], teachers: [] }; } })();
 const isUntis = (id) => String(id || "").startsWith("untis:");
 const saveUntis = () => { try { localStorage.setItem("chats-untis", JSON.stringify(UNTIS)); } catch { /* egal */ } };
@@ -2438,7 +2461,7 @@ async function openChat() {
   const ro = new ResizeObserver(() => { const cv = $("#conv"), d = $("#dock"); if (cv && d) { cv.style.setProperty("--dockh", `${d.offsetHeight}px`); const b = $("#msgs"); if (b && atBottom) b.scrollTop = b.scrollHeight; } });
   ro.observe($("#dock"));
   const ta = $("#txt");
-  ta.addEventListener("input", () => { ta.style.height = "auto"; ta.style.height = `${Math.min(ta.scrollHeight, 140)}px`; sendMode(); fixLater(); mentionPick(); if (!S.edit) setDraft(S.id, ta.value); });
+  ta.addEventListener("input", () => { fitTxt(ta); sendMode(); fixLater(); mentionPick(); if (!S.edit) setDraft(S.id, ta.value); });
   { const dt = draftOf(S.id); if (dt) { ta.value = dt; requestAnimationFrame(() => fitTxt(ta)); } }   // Entwurf wieder da
   ta.addEventListener("paste", (e) => { const f = [...(e.clipboardData?.files || [])]; if (f.length) { e.preventDefault(); pickFiles(f); } });
   $("#fixbar").addEventListener("click", (e) => {
@@ -5359,7 +5382,7 @@ async function send(override) {
   S.ments = [];
   const go = hold(tmp, id, outQ, () => { if (!ta.value.trim() && id === S.id) { ta.value = text; ta.dispatchEvent(new Event("input")); setReply(rep); ta.focus(); } });
   S.msgs.push(tmp); drawMsgs({ stick: true });
-  ta.value = ""; ta.style.height = "auto"; sendMode(); if ($("#mentbox")) $("#mentbox").hidden = true; setDraft(id, "");
+  ta.value = ""; fitTxt(ta); sendMode(); if ($("#mentbox")) $("#mentbox").hidden = true; setDraft(id, "");
   setReply(null); ta.focus();
   const run = (async () => {   // go wartet auch auf die Texte davor: so gehen sie in der Reihenfolge raus, in der du sie abgeschickt hast
     if (!(await go)) return;
@@ -5823,7 +5846,7 @@ async function scheduleText(w) {   // den Text im Eingabefeld für später vorme
     const x = await api(`/chats/${encodeURIComponent(S.id)}/schedule`, { method: "POST", body: JSON.stringify({ text, at: w.at, silent: w.silent, target: rep?.chat || target(), reply_to: rep ? mid(rep) : null,
       mentions: (S.ments || []).filter((m) => text.includes(`@${m.name}`)) }) });
     SCHED = [...SCHED.filter((s) => s.id !== x.id), x];
-    ta.value = ""; ta.style.height = "auto"; sendMode(); hideFix(); if ($("#mentbox")) $("#mentbox").hidden = true; S.ments = []; setReply(null); setDraft(S.id, "");
+    ta.value = ""; fitTxt(ta); sendMode(); hideFix(); if ($("#mentbox")) $("#mentbox").hidden = true; S.ments = []; setReply(null); setDraft(S.id, "");
     drawMsgs({ stick: true }); drawList();
     toast(`Geplant für ${whenText(x.at)}${x.silent ? " – falls du nichts schreibst" : ""}`);
   } catch (e) { toast(`Planen ging nicht: ${e.message}`); }
@@ -7776,6 +7799,7 @@ if (window.visualViewport && matchMedia("(pointer: coarse)").matches) {
     document.body.style.setProperty("--vvt", `${vv.offsetTop}px`);
     const was = document.body.classList.contains("kb");
     document.body.classList.toggle("kb", open);
+    { const ta = $("#txt"); if (ta?.value) fitTxt(ta); }   // iPhone: nur der sichtbare Bereich ändert sich, kein „resize“ am Fenster
     if (open) { scrollTo(0, 0); if (!was && atBottom) { const b = $("#msgs"); if (b) requestAnimationFrame(() => { b.scrollTop = b.scrollHeight; }); } }
   };
   vv.addEventListener("resize", fit); vv.addEventListener("scroll", fit);
