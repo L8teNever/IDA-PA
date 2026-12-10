@@ -705,7 +705,8 @@ body.kb .dock .recbar { margin-bottom: 8px; }
 
 /* ---------------- Vollbild-Galerie ---------------- */
 .lightbox { display: block; padding: 0; background: rgba(0,0,0,var(--lbo, .96)); animation: fade .18s ease-out; }
-.lightbox.out { animation: infoout .18s ease-in forwards; }
+.lightbox.out { animation: ovout .22s ease-in forwards; pointer-events: none; }
+.lightbox.out.toThumb { animation-name: ctxBackOut; animation-timing-function: cubic-bezier(.6, 0, 1, 1); }
 .lb-top { position: absolute; top: 0; left: 0; right: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: calc(env(safe-area-inset-top) + 8px) 8px 8px; background: linear-gradient(rgba(0,0,0,.6), transparent); }
 .lb-bot { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; background: linear-gradient(transparent, rgba(0,0,0,.7)); }
 .lightbox .lb-bot button, .lightbox .lb-bot a { position: static; }
@@ -822,7 +823,7 @@ body.kb .dock .recbar { margin-bottom: 8px; }
 
 /* ---------------- Video-Player ---------------- */
 .vp { position: fixed; inset: 0; z-index: 95; background: #000; color: #fff; display: flex; flex-direction: column; animation: fade .18s ease-out; }
-.vp.out { animation: infoout .18s ease-in forwards; }
+.vp.out { animation: ovout .18s ease-in forwards; pointer-events: none; }
 .vp-top { display: flex; align-items: center; gap: 12px; padding: calc(env(safe-area-inset-top) + 10px) 12px 10px 8px; }
 .vp-top .icon-btn { color: #fff; }
 .vp-top b { display: block; font-weight: 500; font-size: 18px; }
@@ -1798,7 +1799,7 @@ body.light .ig-btn.danger { color: #b91c1c; background: color-mix(in srgb, #ef44
 .ptile .pav .igring > .avw > .av { width: 100%; height: 100%; box-shadow: 0 0 0 3px var(--surface, #000); }
 .sview { position: fixed; inset: 0; z-index: 95; background: #000; color: #fff; display: grid; place-items: center; animation: fade .18s ease-out;
   touch-action: none; user-select: none; -webkit-user-select: none; }
-.sview.out { animation: infoout .18s ease-in forwards; }
+.sview.out { animation: ovout .18s ease-in forwards; pointer-events: none; }
 /* Rahmen der Story: am Handy der ganze Bildschirm, am PC hochkant in der Mitte (wie instagram.com) */
 .sv-frame { position: relative; width: 100%; height: 100%; display: grid; grid-template-rows: minmax(0, 1fr) auto; overflow: hidden; background: #000;
   padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); box-sizing: border-box; }
@@ -2201,3 +2202,41 @@ body.minitop.lsrch .list { padding-top: calc(var(--minih, 52px) + 12px); }
 .vid.gif.nogo .gifplay { display: grid; }   /* Abspielen ging nicht von selbst: Play-Knopf wie bei Videos */
 /* Gesicherte Bilder gelöschter Nachrichten (Snaps): feste Breite, damit die Höhe schon vor dem Laden stimmt (sonst springt der Verlauf) */
 .b .was .pl, .b .was .vid { width: min(280px, 72vw); }
+
+/* ---------------- Öffnen, Schließen, Wechseln: was bisher schlagartig kam oder ging ---------------- */
+@keyframes ovin { from { opacity: 0; transform: scale(.95); } }
+@keyframes ovout { to { opacity: 0; transform: translateY(24px) scale(.95); } }
+.vp, .sview { animation-name: ovin; animation-duration: .22s; animation-timing-function: var(--ease-out); }
+.info.out, .album.out { pointer-events: none; }
+/* Leisten und Meldungen mit hidden: display wartet, bis sie ausgeblendet sind (ältere Browser: verschwinden wie bisher) */
+.toast, .replybar, .fixbar, .mentbox, .vp-rx, .sv-tags { transition: opacity .15s ease-in, translate .15s ease-in, display .15s allow-discrete; }
+.toast[hidden], .replybar[hidden], .fixbar[hidden], .mentbox[hidden], .vp-rx[hidden], .sv-tags[hidden] { opacity: 0; translate: 0 8px; pointer-events: none; }
+.tools:not([hidden]) { animation: toolsin .22s var(--ease-out); }
+@keyframes toolsin { from { opacity: 0; transform: translateY(-12px); } }
+/* leave() in app.js: geht gerade weg */
+.leave { pointer-events: none !important; animation: leaveDown .16s ease-in forwards !important; }
+@keyframes leaveDown { to { opacity: 0; transform: translateY(8px); } }
+.pinbar.leave, .codebar.leave { animation-name: leaveUp !important; }
+@keyframes leaveUp { to { opacity: 0; transform: translateY(-8px); } }
+.dock .attpanel.leave { position: absolute; left: 0; right: 0; bottom: 0; animation: attdown .2s ease-in forwards !important; }
+@keyframes attdown { to { opacity: 0; transform: translateY(70%); } }
+.ctx.leaving > .sheet { animation-name: sheetOut; }
+@keyframes sheetOut { to { opacity: 0; transform: translateY(40px); } }
+.ctx.leaving.swapped > .sheet { animation-name: ctxOut; }
+/* Plus-Menü: Fotos ⇄ Sticker, Plus ⇄ Kreuz, Mikrofon ⇄ Senden */
+.stkgrid, .attgrid:not([hidden]), .mini .msub:not([hidden]) { animation: fade .2s ease-out; }
+#attachBtn .ms { transition: rotate .24s var(--ease-out); }
+#attachBtn.open .ms { rotate: 90deg; }
+#sendBtn .ms { animation: icnA .18s var(--ease-out); }
+#sendBtn.mic .ms { animation-name: icnB; }
+@keyframes icnA { from { opacity: 0; transform: scale(.6); } }
+@keyframes icnB { from { opacity: 0; transform: scale(.6); } }
+/* Unterseiten (Einstellungen, Kontaktinfo): pageTop() schiebt die ganze Seite, die Karten kommen dann nicht noch einzeln */
+.info.nav .icard, .info.nav .ihero > .av, .info.nav .ihero > .igring { animation: none; }
+/* Kleine Menüs an einem Knopf (Filter, drei Punkte): gehen dorthin zurück, wo sie herkamen */
+.ctx.leaving > .idrop, .ctx.leaving > .fmenu { animation: dropOut .15s ease-in forwards; }
+@keyframes dropOut { to { opacity: 0; transform: scale(.88); } }
+/* Aufklappbares in Blättern und Einstellungen (ältere Browser: klappt wie bisher sofort) */
+details { interpolate-size: allow-keywords; }
+details::details-content { height: 0; opacity: 0; overflow: clip; transition: height .24s var(--ease-out), opacity .2s, content-visibility .24s allow-discrete; }
+details[open]::details-content { height: auto; opacity: 1; }

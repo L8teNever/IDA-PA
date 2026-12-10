@@ -188,6 +188,32 @@ function openFromUrl() {
 // Übergang Übersicht ⇄ Chat (nur am Handy, wo immer nur eins von beiden zu sehen ist): Das Profilbild wandert aus der Zeile in den
 // Kopf, die Leiste unten wird zur Eingabe (links → Plus, Mitte → Textfeld, rechts → Senden) – und zurück. Die Namen dafür stehen in app.css.
 const VT_OK = !!document.startViewTransition, VT_PHONE = matchMedia("(max-width: 860px)"), VT_CALM = matchMedia("(prefers-reduced-motion: reduce)");
+// Kleine Bewegungen per Skript (nur transform/opacity); wer im System „weniger Bewegung“ gewählt hat, bekommt keine
+const EASE = "cubic-bezier(.2, .9, .3, 1)";
+const ani = (el, frames, ms = 220, opt = {}) => el?.animate && !VT_CALM.matches && !document.hidden ? el.animate(frames, { duration: ms, easing: EASE, ...opt }) : null;
+// Element sanft weggehen lassen: gilt sofort als weg (ohne id, nicht mehr antippbar) und verschwindet nach der Animation (.leave in app.css)
+function leave(el, ms = 160) {
+  if (!el) return;
+  if (VT_CALM.matches) return el.remove();
+  for (const x of [el, ...el.querySelectorAll("[id]")]) x.removeAttribute("id");
+  el.inert = true; el.classList.add("leave"); setTimeout(() => el.remove(), ms);
+}
+// Eingabezeile gleitet mit, wenn darunter das Plus-Menü auf- oder zugeht (statt zu springen)
+function dockGlide(change) {
+  const f = $("#form"), y = f?.offsetHeight ? f.getBoundingClientRect().top : null;
+  change();
+  if (y === null || !f.isConnected || !f.offsetHeight) return;
+  const dy = y - f.getBoundingClientRect().top;
+  if (Math.abs(dy) > 1) for (const el of $("#dock")?.children || []) if (!el.matches(".attpanel")) ani(el, [{ transform: `translateY(${dy}px)` }, { transform: "none" }], 240);
+}
+// Blase wächst oder schrumpft weich, wenn in ihr etwas auf- oder zugeklappt wird (Text der Sprachnachricht, frühere Fassungen, Beschreibung)
+function bubbleGlide(id, change) {
+  const box = () => document.getElementById(id)?.querySelector(".b:not(.media)") || document.getElementById(id)?.querySelector(".b"), h0 = box()?.offsetHeight;
+  change();
+  const b = box(), h1 = b?.offsetHeight; if (!h0 || !h1 || Math.abs(h1 - h0) < 4) return;
+  const clip = h1 > h0 && !b.querySelector(":scope > .rx") ? { overflow: "clip" } : {};   // Reaktionen ragen unten über den Rand: dann nicht abschneiden
+  ani(b, [{ height: `${h0}px`, ...clip }, { height: `${h1}px`, ...clip }], 240);
+}
 let vtReady = false;   // erst nach dem ersten Aufbau: beim Laden der Seite gibt es keinen Übergang
 function route() {
   const to = readUrl(), from = S.id, plain = /^(chat\/[^/]+|filter\/[^/]+)?$/.test(location.pathname.slice(BASE.length));
@@ -225,7 +251,7 @@ function routeNow() {
   document.querySelectorAll("#list .row").forEach((r) => r.classList.toggle("sel", r.dataset.id === id));
   if (!$("#list .row") || hadDraft) drawList();
   if (!id) discardRec();   // Chat verlassen: laufende Aufnahme verwerfen, Mikrofon frei
-  if (id) { openChat(); clearNotes(id); } else { $("#conv").innerHTML = `<div class="conv-empty"><span class="ms">forum</span><p>Wähle einen Chat aus.</p></div>`; bgApply(); }
+  if (id) { openChat(); clearNotes(id); if (was) ani($(".chead .cinfo"), [{ opacity: 0, transform: "translateY(-6px)" }, { opacity: 1, transform: "none" }]); } else { $("#conv").innerHTML = `<div class="conv-empty"><span class="ms">forum</span><p>Wähle einen Chat aus.</p></div>`; bgApply(); }
   if (cur$) miniSoon();
 }
 
@@ -1850,8 +1876,15 @@ function listHtml(L, html) {
     // gemessen mit offsetTop: unabhängig von Animationen und vom Eindrücken (transform) einer Zeile
     const y = (el) => el.offsetTop - (el.offsetParent === L ? 0 : L.offsetTop);
     const st = L.scrollTop, at = st > 0 ? [...L.children].filter((el) => el.dataset.id && y(el) + el.offsetHeight > st).slice(0, 6).map((el) => [el.dataset.id, y(el)]) : [];
+    // Ganz oben und dieselbe Ansicht: Rückt ein Chat hoch, gleiten die Zeilen an ihren neuen Platz
+    const ctx = `${S.f}|${S.q}`, H = L.clientHeight, glide = st === 0 && H && L._ctx === ctx && L.firstChild === L._first && !S.q && !document.documentElement.classList.contains("vt-run");
+    const from = glide ? new Map(old.filter((el) => el.dataset.id).map((el) => [el.dataset.id, y(el)])) : null;
     for (const el of nu) el._src = el.outerHTML;
     L.replaceChildren(...nu);
+    if (from) {
+      const mv = []; for (const el of nu) { const y0 = from.get(el.dataset.id), y1 = y(el); if (y1 > H) break; if (y0 !== undefined && y0 !== y1) mv.push([el, Math.min(y0, H) - y1]); }
+      for (const [el, d] of mv) ani(el, [{ transform: `translateY(${d}px)` }, { transform: "none" }], 280);
+    }
     L.scrollTop = st;   // beim Austauschen ist die Liste kurz leer – der Browser setzt die Position dabei zurück
     if (at.length) {   // nur verschieben, wenn sich mehr als die Hälfte der gemessenen Zeilen einig ist
       const n = new Map(), by = new Map([...L.children].filter((el) => el.dataset.id).map((el) => [el.dataset.id, el]));
@@ -1860,7 +1893,7 @@ function listHtml(L, html) {
       if (best && best[0] && best[1] * 2 > at.length) L.scrollTop += best[0];
     }
   }
-  L._html = html; L._first = L.firstChild;
+  L._html = html; L._first = L.firstChild; L._ctx = `${S.f}|${S.q}`;
 }
 function drawList() {
   autoTimer();
@@ -1969,7 +2002,7 @@ function setFilter(f, push = true) {
   if (f === "wast") waChats();
   if (f === "igst" || f === "all") igTrayLoad();
   if (reuse) { drawList(); listIn(); $("#list").scrollTop = 0; if (f === "unread") loadChats({ quiet: true, merge: true }); }
-  else { S.chats = []; loadChats(); }
+  else { S.chats = []; loadChats().then(() => { if (S.f === f && !S.q) listIn(); }); }
 }
 $("#fbtn").onclick = (e) => {
   e.preventDefault(); closeMenu();
@@ -1998,7 +2031,9 @@ $("#q").addEventListener("input", () => {
 // Chat-Suche: hinter dem Such-Knopf rechts unten, mit eigener Adresse (…/suche), damit die Zurück-Taste sie wieder schließt
 const readLsrch = () => location.pathname.slice(BASE.length) === "suche";
 function showLsrch(on) {
+  const L = $("#list"), top = () => L.getBoundingClientRect().top + parseFloat(getComputedStyle(L).paddingTop), y = top();
   $("#tools").hidden = !on; document.body.classList.toggle("lsrch", on); $("#sbtn").classList.toggle("on", on);
+  const dy = y - top(); if (dy && L.offsetHeight) ani(L, [{ transform: `translateY(${dy}px)` }, { transform: "none" }]);   // die Liste gleitet mit
   if (on) { $("#q").focus(); return; }
   clearTimeout(qT); $("#q").blur();
   if ($("#q").value || S.q) { $("#q").value = ""; restoreList(); }
@@ -2133,7 +2168,7 @@ function toChip() {
   if ($("#topanel")) drawTo();
 }
 // "Senden an …": klappt über dem Eingabefeld auf, eine Karte pro Chat
-const closeTo = () => { $("#topanel")?.remove(); $("#toBtn")?.classList.remove("open"); };
+const closeTo = () => { leave($("#topanel")); $("#toBtn")?.classList.remove("open"); };
 function drawTo() {
   const c = cur(), p = $("#topanel"); if (!c?.merged || !p) return;
   const on = target();
@@ -2176,11 +2211,12 @@ async function loadMsgPins() {
 function pinBar() {
   const old = $("#pinbar"), conv = $("#conv"), pins = S.pins || [];
   if (conv) conv.classList.toggle("haspin", !!pins.length);
-  if (!pins.length) return old?.remove();
+  if (!pins.length) return leave(old);
   const p = pins[S.pinI % pins.length], n = pins.length;
   const html = `<button class="pinbar float" id="pinbar" type="button" data-a="pin" aria-label="Angepinnte Nachricht anzeigen"><span class="ms">push_pin</span><span class="pt">${esc(pinText(p).slice(0, 140))}</span>${n > 1 ? `<span class="pn">${S.pinI % n + 1}/${n}</span>` : ""}</button>`;
-  if (old) old.outerHTML = html; else $(".chead")?.insertAdjacentHTML("afterend", html);
+  if (old) old.outerHTML = html; else { $(".chead")?.insertAdjacentHTML("afterend", html); barIn($("#pinbar")); }
 }
+const barIn = (el) => ani(el, [{ opacity: 0, transform: "translateY(-8px)" }, { opacity: 1, transform: "none" }]);   // Leiste unter dem Kopf kommt
 // Code-Banner: kam in den letzten 3 Minuten eine Nachricht mit Bestätigungscode, steht der Code oben zum Kopieren da. Reine Regel-Erkennung (wie chats/app/smartcopy.py), keine KI.
 const CODE_KEY = "(?:\\w*code|\\w*kode|pin|tan|otp|kennwort|passwort|password|token|verifizierung\\w*|bestätigung\\w*|verification|confirmation)", CODE_VAL = "(?:[A-Z]-\\d{4,8}|\\d{3}[ -]\\d{3}|\\d{4,8})";
 const CODE_AFTER = new RegExp(`\\b${CODE_KEY}\\b[^\\d\\n]{0,30}?(?<![\\w-])(${CODE_VAL})(?![\\w])`, "i"), CODE_BEFORE = new RegExp(`(?<![\\w-])(${CODE_VAL})(?![\\w])[^\\n\\d]{0,40}?\\b${CODE_KEY}\\b`, "i");
@@ -2201,9 +2237,9 @@ function codeBar() {
   clearTimeout(codeTimer);
   const old = $("#codebar"), conv = $("#conv"), f = S.id && S.id !== "ida" && !ownChat(S.id) ? findCode() : null;
   if (conv) conv.classList.toggle("hascode", !!f);
-  if (!f) return old?.remove();
+  if (!f) return leave(old);
   const html = `<button class="codebar float" id="codebar" type="button" data-a="code" data-v="${esc(f.code)}" aria-label="Code kopieren"><span class="ms">key</span><span class="cl">Code</span><b class="pt">${esc(f.code)}</b><span class="cc">Antippen zum Kopieren</span><span class="ms">content_copy</span></button>`;
-  if (old && old.dataset.v === f.code) { /* bleibt */ } else if (old) old.outerHTML = html; else $(".chead")?.insertAdjacentHTML("afterend", html);
+  if (old && old.dataset.v === f.code) { /* bleibt */ } else if (old) old.outerHTML = html; else { $(".chead")?.insertAdjacentHTML("afterend", html); barIn($("#codebar")); }
   codeTimer = setTimeout(codeBar, Math.min(f.left + 200, 30000));
 }
 const codeIn = (t) => { const x = CODE_AFTER.exec(t || "") || CODE_BEFORE.exec(t || ""); return x ? x[1].trim() : ""; };
@@ -2342,6 +2378,7 @@ function setOnly(id) {
   if (S.id && filterKeep()) { if (S.only) FILT[S.id] = S.only; else delete FILT[S.id]; saveFilt(); }   // ohne „Filter merken“ gilt er nur, bis man den Chat verlässt
   const h = $(".chead"); if (h) h.outerHTML = head();
   drawMsgs({ stick: true }); toChip(); bgApply();   // Hintergrund kann dem Filter folgen
+  ani($("#msgs"), [{ opacity: 0 }, { opacity: 1 }], 240);
 }
 function filterMenu() {
   const c = cur(); if (!c?.merged) return;
@@ -3179,7 +3216,8 @@ $("#conv").addEventListener("click", (e) => {
   if (a.dataset.a === "sched") return schedMenu(a.dataset.id);
   if (a.dataset.a === "older") return loadMsgs({ older: true });
   if (a.dataset.a === "snapopen") return openSnaps();
-  if (a.dataset.a === "dupopen") { (DUPS.get(a.dataset.id)?.ids || []).forEach((id) => DUP_OPEN.add(id)); return drawMsgs({ keepTop: true }); }
+  if (a.dataset.a === "dupopen") { (DUPS.get(a.dataset.id)?.ids || []).forEach((id) => DUP_OPEN.add(id)); const ids = DUPS.get(a.dataset.id)?.ids || [], had = new Set(ids.filter((id) => document.getElementById(`m-${id}`)));
+    drawMsgs({ keepTop: true }); ids.forEach((id) => { if (!had.has(id)) document.getElementById(`m-${id}`)?.classList.add("in"); }); return; }
   if (a.dataset.a === "snapseen") return openSnaps(false, true);
   if (a.dataset.a === "openapp") return openApp(a.dataset.chat || null);
   if (a.dataset.a === "reply") return setReply(S.msgs.find((m) => m.id === a.dataset.id));
@@ -3202,7 +3240,7 @@ $("#conv").addEventListener("click", (e) => {
     if (el) { el.scrollIntoView({ block: "center", behavior: "smooth" }); el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1200); }
     return;
   }
-  if (a.dataset.a === "edits") { if (e.target.closest("a[href]") || getSelection()?.toString()) return; (S.openEdits ||= new Set()); const i = a.dataset.id; S.openEdits.has(i) ? S.openEdits.delete(i) : S.openEdits.add(i); drawMsgs(); return; }
+  if (a.dataset.a === "edits") { if (e.target.closest("a[href]") || getSelection()?.toString()) return; (S.openEdits ||= new Set()); const i = a.dataset.id; S.openEdits.has(i) ? S.openEdits.delete(i) : S.openEdits.add(i); bubbleGlide(`m-${i}`, () => drawMsgs()); return; }
   if (a.dataset.a === "jump") { const el = document.getElementById(`m-${a.dataset.id}`); if (el) { el.scrollIntoView({ block: "center", behavior: "smooth" }); el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1200); } return; }
   if (a.dataset.a === "play") return togglePlay(a.closest(".voice"));
   if (a.dataset.a === "igvideo") return playVideo(a);
@@ -3211,7 +3249,7 @@ $("#conv").addEventListener("click", (e) => {
   if (a.dataset.a === "vtext") return voiceText(a);
   if (a.dataset.a === "vword") return seekWord(a);
   if (a.dataset.a === "album") { const m = bubbleMsg(a); return m && albumView(m.id); }
-  if (a.dataset.a === "igcap") { if (e.target.closest("a")) return; const id = a.dataset.id; IGOPEN.has(id) ? IGOPEN.delete(id) : IGOPEN.add(id); return drawMsgs(); }   // Tipp auf die Beschreibung: ganz/gekürzt (Links darin öffnen sich normal)
+  if (a.dataset.a === "igcap") { if (e.target.closest("a")) return; const id = a.dataset.id; IGOPEN.has(id) ? IGOPEN.delete(id) : IGOPEN.add(id); return bubbleGlide(`m-${id}`, () => drawMsgs()); }   // Tipp auf die Beschreibung: ganz/gekürzt (Links darin öffnen sich normal)
   if (a.dataset.a === "zoom") return a.dataset.src ? gallery(a.dataset.src) : lightbox(a.src);
   if (a.dataset.a === "video") return playVideo(a);
 });
@@ -3514,16 +3552,17 @@ async function transcript(src, mime, chat, redo = false) {
   }
 }
 async function voiceText(btn) {
+  const bw = btn.closest(".bw")?.id, draw = () => bubbleGlide(bw, () => drawMsgs());
   const src = btn.dataset.src, f = S.msgs.flatMap((m) => m.files).find((x) => x.src === src), have = f?.transcript || S.voice[src];
   S.vopen[src] = !(S.vopen[src] ?? (PREFS.stt_auto && !!have));
   if (S.vopen[src] && !have) {
     if (S.vbusy[src]) return;   // läuft schon
-    S.vbusy[src] = true; buzz(10); drawMsgs();   // sofort zeigen, dass der Tipp angekommen ist und gerade umgewandelt wird
+    S.vbusy[src] = true; buzz(10); draw();   // sofort zeigen, dass der Tipp angekommen ist und gerade umgewandelt wird
     toast(PREFS.stt_cf ? "Sprachnachricht wird mit Cloudflare umgewandelt …" : PREFS.stt_local ? "Sprachnachricht wird lokal umgewandelt …" : "Sprachnachricht wird umgewandelt …");
     try { const t = await transcript(src, f?.mime || "", S.id); if (t !== null) S.voice[src] = t || "(kein Text erkannt)"; } catch (e) { S.vopen[src] = false; toast(e.message); }
     finally { delete S.vbusy[src]; }
   }
-  drawMsgs();
+  draw();
 }
 // Text-Knopf lange drücken (am PC Rechtsklick): neu umwandeln – mit dem Modell, das gerade in den Einstellungen gewählt ist; der neue Text ersetzt den alten
 async function voiceRedo(src) {
@@ -3640,6 +3679,21 @@ function playEmbed(el) {
   document.body.append(d);
   ovOpen(m ? `video/${encodeURIComponent(m.id)}` : "bild", () => close(true));
 }
+// Wo das Bild gerade klein zu sehen ist (Kontaktinfo oder Verlauf) – von dort wächst es ins Vollbild und geht beim Schließen dorthin zurück
+function thumbRect(src) {
+  const box = $("#info") || $("#msgs"); if (!src || !box) return null;
+  const v = box.getBoundingClientRect();
+  for (const el of box.querySelectorAll("[data-src]")) {
+    if (el.dataset.src !== src) continue;
+    const r = (el.matches("img") ? el : el.querySelector("img") || el).getBoundingClientRect();
+    if (r.width > 8 && r.height > 8 && r.bottom > v.top + 40 && r.top < v.bottom - 40) return r;
+  }
+  return null;
+}
+function thumbShift(img, r) {   // transform, mit dem das große Bild genau über der Vorschau liegt
+  const b = img.getBoundingClientRect(); if (!r || !b.width || !b.height) return null;
+  return `translate(${r.left + r.width / 2 - b.left - b.width / 2}px, ${r.top + r.height / 2 - b.top - b.height / 2}px) scale(${Math.max(r.width / b.width, r.height / b.height)})`;
+}
 // Vollbild wie in Beeper: alle Bilder des Chats, durchwischen nach links/rechts, nach unten wischen schließt
 function lightbox(src, items = null, start = 0) {
   document.querySelector(".lightbox")?.remove();
@@ -3659,7 +3713,13 @@ function lightbox(src, items = null, start = 0) {
     for (const b of d.querySelectorAll("[data-lb=emo], [data-lb=reply], [data-lb=fwd]")) b.hidden = !x.m; rx.hidden = true; stkBtn();
     if (x.src && !x.av && !stkKnows(x)) Promise.all([stkLoad(), stkCheck(x)]).then(() => { if (d.isConnected && list[cur_] === x) stkBtn(); }); };
   track.addEventListener("scroll", () => { const i = Math.round(track.scrollLeft / track.clientWidth); if (i !== cur_) { zReset(); cur_ = i; show(); } }, { passive: true });
-  const close = (fromHistory) => { if (fromHistory !== true) ovClosed(); d.classList.add("out"); setTimeout(() => d.remove(), 180); };
+  const close = (fromHistory) => {
+    if (d.classList.contains("out")) return;
+    if (fromHistory !== true) ovClosed();
+    const img = track.children[cur_]?.querySelector("img"), to = img && Z.s === 1 ? thumbShift(img, thumbRect(list[cur_]?.src)) : null;
+    if (to && ani(img, [{ transform: "none", opacity: 1 }, { opacity: 1, offset: .7 }, { transform: to, opacity: 0 }], 220, { fill: "forwards" })) d.classList.add("toThumb");
+    d.classList.add("out"); setTimeout(() => d.remove(), 220);
+  };
   d.addEventListener("click", (e) => {
     const m = list[cur_]?.m, r = e.target.closest("[data-r]");
     if (r && m) { toggleReaction(m, r.dataset.r); rx.hidden = true; return toast(`${r.dataset.r} gesendet`); }
@@ -3729,9 +3789,12 @@ function lightbox(src, items = null, start = 0) {
   d.addEventListener("click", (e) => { if ((dragged || Z.s > 1) && e.target.classList.contains("lb-slide")) e.stopImmediatePropagation(); }, true);   // Ziehen/Zoom schließt nicht
   addEventListener("keydown", function k(e) { if (!d.isConnected) return removeEventListener("keydown", k);
     if (e.key === "Escape") close(); if (e.key === "ArrowRight" || e.key === "ArrowLeft") { zReset(); track.scrollBy({ left: (e.key === "ArrowRight" ? 1 : -1) * track.clientWidth, behavior: "smooth" }); } });
+  const r0 = thumbRect(list[start]?.src);
   document.body.append(d);
   ovOpen(list[start]?.sub || "bild", () => close(true));
   track.scrollLeft = start * track.clientWidth; show();
+  const big = track.children[start]?.querySelector("img");
+  if (r0 && big?.complete && big.naturalWidth) { big.style.animation = "none"; const t = thumbShift(big, r0); if (t) ani(big, [{ transform: t }, { transform: "none" }], 280); }   // noch nicht geladen: ploppt wie bisher auf
 }
 function gallery(src) {   // alle Bilder des geladenen Chats, beim angetippten anfangen
   const who = (m) => m.mine ? "Du" : clean(m.sender) || clean(cur()?.title || "");
@@ -4605,7 +4668,12 @@ function menu(m) {
     if (rb) { closeMenu(); return toggleReaction(m, rb.dataset.r); }
     const c = e.target.closest("[data-c]")?.dataset.c;
     if (c === "stkwait") return;
-    if (c === "more") { d.querySelector(".ctx-more").hidden = false; e.target.closest(".plus").remove(); return place(); }
+    if (c === "more") {   // alle Emojis: klappen auf, der Rest des Menüs gleitet an seinen neuen Platz
+      const more = d.querySelector(".ctx-more"), kids = [...d.querySelector(".ctx-stack").children].filter((x) => x !== more), y0 = kids.map((x) => x.getBoundingClientRect().top);
+      more.hidden = false; e.target.closest(".plus").remove(); place();
+      kids.forEach((x, i) => { const dy = y0[i] - x.getBoundingClientRect().top; if (Math.abs(dy) > 1) ani(x, [{ transform: `translateY(${dy}px)` }, { transform: "none" }]); });
+      return ani(more, [{ opacity: 0, transform: "scale(.92)" }, { opacity: 1, transform: "none" }]);
+    }
     if (e.target.closest(".ctx-msg")) return;
     closeMenu();
     if (c === "reply") setReply(m);
@@ -4881,10 +4949,23 @@ const closeMenu = () => { const c = document.getElementById("ctx"); if (c?.datas
 // Kommt gleich danach ein neues Menü (z. B. Menü → „Löschen“-Blatt), bleibt der abgedunkelte Hintergrund einfach stehen und nur der Inhalt
 // wechselt. Nach dem Auftritt laufen die Einblend-Animationen nicht mehr: zeichnet ein Blatt sich neu (Auswahl geändert), flackert nichts.
 const CTX_OUT = 170;
+// Untermenü: Folgt ein Blatt auf ein Blatt an derselben Stelle, bleibt das Blatt stehen, wächst oder schrumpft auf die neue Höhe, und der Inhalt
+// schiebt sich herein – tiefer von rechts, zurück von links. Liegen die beiden anders (andere Breite, Mitte statt unten), wird nur übergeblendet.
+function sheetTurn(from, to) {
+  const a = from.querySelector(":scope > .sheet"), b = to.querySelector(":scope > .sheet"); if (!a || !b || VT_CALM.matches) return;
+  b.style.animation = "none";
+  const ra = a.getBoundingClientRect(), h0 = a.offsetHeight, h1 = b.offsetHeight, rb = b.getBoundingClientRect();
+  if (!h0 || !h1 || Math.abs(ra.width - rb.width) > 2 || Math.abs(ra.bottom - rb.bottom) > 2) { b.style.animation = ""; return; }
+  const back = to._depth < from._depth || (to._depth === from._depth && to.dataset.rowm === "-" && !!from.dataset.rowm), x = back ? -32 : 32;
+  from.style.display = "none";
+  if (Math.abs(h1 - h0) > 1) ani(b, [{ height: `${h0}px`, minHeight: 0, overflow: "hidden" }, { height: `${h1}px`, minHeight: 0, overflow: "hidden" }], 240);
+  for (const el of b.children) ani(el, [{ opacity: 0, transform: `translateX(${x}px)` }, { opacity: 1, transform: "none" }], 240);
+}
 function ctxLeave(c) {
   if (c.classList.contains("leaving")) return;
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return Element.prototype.remove.call(c);
   if (c.id === "ctx") c.removeAttribute("id");
+  const sh = c.querySelector(":scope > .sheet"); if (sh) sh.style.animation = "";   // sheetTurn hat den Auftritt abgeschaltet – der Abgang soll laufen
   c.classList.add("leaving");
   setTimeout(() => Element.prototype.remove.call(c), CTX_OUT);
 }
@@ -4893,7 +4974,8 @@ new MutationObserver((rs) => {
     if (!n.classList?.contains("ctx") || n.classList.contains("leaving")) continue;
     n.remove = () => ctxLeave(n);
     const old = [...document.querySelectorAll(".ctx.leaving")];
-    if (old.length) { n.classList.add("swap"); old.forEach((o) => o.classList.add("swapped")); }   // Hintergrund bleibt, nur der Inhalt wechselt
+    n._depth = menuParts().length;
+    if (old.length) { n.classList.add("swap"); old.forEach((o) => o.classList.add("swapped")); sheetTurn(old.at(-1), n); }   // Hintergrund bleibt, nur der Inhalt wechselt
     setTimeout(() => n.classList.add("shown"), 320);
   }
 }).observe(document.body, { childList: true });
@@ -5611,7 +5693,9 @@ function pickWhen({ silent = false, title = "Später senden" }, done) {
     if (e.target.closest(".ctx-back")) return closeMenu();
     const b = e.target.closest("[data-w]"), w = b?.dataset.w; if (!w) return;
     if (w === "silent") { sil = !sil; d.querySelector(".sw").classList.toggle("on", sil); return; }
-    if (w === "custom") { d.querySelector(".sh-custom").hidden = false; d.querySelector("input").focus(); return; }
+    if (w === "custom") { const sh = d.querySelector(".sheet"), cu = d.querySelector(".sh-custom"), h0 = sh.offsetHeight; cu.hidden = false;
+      if (sh.offsetHeight > h0) { ani(sh, [{ height: `${h0}px`, overflow: "hidden" }, { height: `${sh.offsetHeight}px`, overflow: "hidden" }]); ani(cu, [{ opacity: 0 }, { opacity: 1 }]); }
+      d.querySelector("input").focus(); return; }
     let t;
     if (w === "q") t = opts[+b.dataset.i][2];
     else { const v = d.querySelector("input").value; t = v ? new Date(v) : null; if (!t || isNaN(t) || t.getTime() < Date.now() + 5000) return toast("Bitte eine Zeit in der Zukunft wählen"); }
@@ -5671,7 +5755,8 @@ function attachMenu() { return $("#attpanel") ? closeAtt() : openAtt(); }
 function closeAtt(fromHistory) {
   const was = !!$("#attpanel");
   if (was && fromHistory !== true && readAtt()) { if (history.state?.att) history.back(); else history.replaceState(history.state, "", urlFor(S.id)); }
-  $("#attpanel")?.remove(); attIO?.disconnect(); attQ.length = 0; NFILE.clear();
+  if (was) dockGlide(() => leave($("#attpanel"), 200));
+  attIO?.disconnect(); attQ.length = 0; NFILE.clear();
   const b = $("#attachBtn");
   if (b) { b.classList.remove("open"); const i = b.querySelector(".ms"); if (i) i.textContent = "add"; b.setAttribute("aria-label", "Anhängen"); }
 }
@@ -5686,7 +5771,7 @@ function openAtt() {
     <button type="button" class="attchip" data-p="camera"><span class="ms" style="color:var(--ev-pink, #ff9ecf)">photo_camera</span>Kamera</button>
     <button type="button" class="attchip" data-p="file"><span class="ms" style="color:var(--ev-blue, #8ab4ff)">folder_open</span>Dateien</button>
     ${ownChat(S.id) ? "" : '<button type="button" class="attchip" data-p="sticker"><span class="ms" style="color:var(--ev-yellow, #ffd479)">sentiment_satisfied</span>Sticker</button>'}</div>${native ? '<div class="attgrid" id="attgrid"></div>' : ""}`;
-  dock.append(p);
+  dockGlide(() => dock.append(p));
   if (!readAtt() && S.id) pushView({ ...(history.state || {}), att: true }, "", `${urlFor(S.id)}/anhang`);
   b.classList.add("open"); b.querySelector(".ms").textContent = "close"; b.setAttribute("aria-label", "Schließen");
   $("#txt")?.addEventListener("focus", closeAtt, { once: true });   // wer zu tippen anfängt, braucht das Menü nicht mehr
@@ -5874,8 +5959,9 @@ function trayPeek(list, i, { pick = false } = {}) {   // groß ansehen: Ablage (
   d.addEventListener("click", (e) => {
     const a = e.target.closest("[data-x]")?.dataset.x;
     if (a === "close" || e.target.classList.contains("ctx-back")) return close();
-    if (a === "prev" && i > 0) { i--; return draw(); }
-    if (a === "next" && i < list.length - 1) { i++; return draw(); }
+    const step = (n) => { i += n; draw(); ani(d.querySelector(".pitems"), [{ opacity: 0, transform: `translateX(${n * 32}px)` }, { opacity: 1, transform: "none" }]); };
+    if (a === "prev" && i > 0) return step(-1);
+    if (a === "next" && i < list.length - 1) return step(1);
     if (a === "add") { trayAdd([list[i].file], list[i].key); return close(); }
     if (a === "del") { trayRemove(list[i].key); if (pick || !TRAY.length) return close(); list = TRAY; i = Math.min(i, list.length - 1); return draw(); }
   });
@@ -6131,7 +6217,7 @@ function stopRec() {
   clearInterval(R.t);
   R.stream?.getTracks().forEach((t) => t.stop());
   R.ctx?.close().catch(() => {});
-  const f = $("#form"), b = $("#recbar"); if (f) f.hidden = false; if (b) b.hidden = true;
+  const f = $("#form"), b = $("#recbar"); if (f?.hidden) { f.hidden = false; ani(f, [{ opacity: 0 }, { opacity: 1 }], 180); } if (b) b.hidden = true;
 }
 function recAction(a) {
   const r = R.rec; if (!r) return;
@@ -6897,7 +6983,17 @@ function settBack() {
   history.replaceState(history.state, "", `${BASE}einstellungen`); redrawSett();
 }
 // Neue Seite (Unterseite auf oder zurück): nach oben, statt die Stelle der vorigen Seite zu halten
-function pageTop(el, pg) { if (el._pg === pg) return; el._pg = pg; const b = el.querySelector(".ibody"); if (b) b.scrollTop = 0; }
+// und in die passende Richtung hereinschieben: tiefer von rechts, zurück von links
+const pageDepth = (pg) => !pg ? 0 : $("#info") && infoPage() === pg && !["einstellungen", "online"].includes(pg) ? 2 : 1;
+function pageTop(el, pg) {
+  if (el._pg === pg) return;
+  const first = el._pg === undefined, d = pageDepth(pg), dir = d >= (el._pd || 0) ? 1 : -1;
+  el._pg = pg; el._pd = d;
+  const b = el.querySelector(".ibody"); if (b) b.scrollTop = 0;
+  if (first) return;
+  el.classList.add("nav");   // ab jetzt kommt die Seite als Ganzes, die Karten nicht noch einzeln
+  for (const x of [b, el.querySelector(".ihead > b")]) ani(x, [{ opacity: 0, transform: `translateX(${dir * 32}px)` }, { opacity: 1, transform: "none" }], 260);
+}
 function redrawSett() {
   const el = $("#sett"); if (!el) return;
   const row = (icon, main, small = "", attrs = "", end = "") => `<button class="irow" ${attrs}><span class="ms">${icon}</span><span class="it"><b>${main}</b>${small ? `<small>${small}</small>` : ""}</span>${end}</button>`;
