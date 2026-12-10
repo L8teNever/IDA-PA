@@ -147,7 +147,7 @@ def test_http_ring_online_seen(client, fake, wa_http):
     assert r.status_code == 200 and r.content.startswith(b"\xff\xd8") and r.headers["content-type"].startswith("image/jpeg")
     assert client.get(f"{API}/whatsapp/media/..%2Fx.jpg").status_code == 404
     assert client.get(f"{API}/whatsapp/media/weg.jpg").status_code == 404
-    assert client.get(f"{API}/chats/7/whatsapp").json() == {"items": [], "presence": None, "typing": None, "delivered": None}
+    assert client.get(f"{API}/chats/7/whatsapp").json() == {"items": [], "presence": None, "typing": None, "delivered": None, "typed": None}
 
     x = client.get(f"{API}/whatsapp/chats").json()["items"]
     assert [i["id"] for i in x] == ["1"] and x[0]["n"] == 1 and x[0]["seen"] is False and x[0]["at"] == wa_http.statuses[0]["at"]
