@@ -177,6 +177,18 @@ def test_senden_nur_mit_bestaetigung_und_ueber_die_richtige_app(client, chats):
     assert "kein signal" in out.lower()
 
 
+def test_nur_mitlesen_wird_nie_zum_antworten_gewaehlt(client, chats, monkeypatch):
+    g = {**MERGES["items"][0], "noreply": ["s1"]}   # Snapchat nur mitlesen
+    monkeypatch.setitem(MERGES, "items", [g])
+    r = result(chat(client, text='TOOL chats_senden {"chat": "w1", "text": "Bin gleich da"}'))
+    assert r["wuerde_senden"]["app"] == "WhatsApp" and r["wuerde_senden"]["chat"] == "w1"   # obwohl Luka zuletzt über Snapchat schrieb
+    out = said(chat(client, text='TOOL chats_senden {"chat": "w1", "text": "x", "app": "snapchat", "bestaetigt": true}'))
+    assert "nur mitgelesen" in out
+    out = said(chat(client, text='TOOL chats_senden {"chat": "w1", "text": "x", "antwort_auf": "s1~9", "bestaetigt": true}'))
+    assert "nur mitgelesen" in out
+    assert not any(x["path"].endswith("/send") for x in chats.requests)
+
+
 def test_ohne_chats_dienst_keine_tools_und_senden_nur_im_gespraech_oder_in_routinen(client, chats):
     from app.config import get_settings
     from app.services.mcp import chats_tools, hub

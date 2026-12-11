@@ -480,6 +480,7 @@ fn handler(module: &str, name: &str) -> Option<Handler> {
         ("neu", "zusammenfassung") => h!(korrektur::zusammenfassung),
         ("neu", "get_flags") => h!(crate::flags::get_flags),
         ("neu", "put_flag") => h!(crate::flags::put_flag),
+        ("neu", "contact_links") => h!(crate::birthdays::contact_links_route),
         ("org", "get_org") => h!(crate::org::get_org),
         ("org", "get_names") => h!(crate::org::get_names),
         ("org", "put_chat_name") => h!(crate::org::put_chat_name),

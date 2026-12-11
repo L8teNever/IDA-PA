@@ -39,6 +39,9 @@ pub struct ReplaceDead {
     pub ui: bool,
 }
 
+/// Bleibt in einer Gruppe kein Chat zum Antworten übrig (nach Herausnehmen/Ersetzen), wird wieder über alle geantwortet.
+const NOREPLY_FIX: &str = "UPDATE merges SET noreply=0 WHERE grp IN (SELECT grp FROM merges GROUP BY grp HAVING MIN(COALESCE(noreply, 0))=1)";
+
 fn opt_text(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<String> {
     Ok(r.get::<_, Option<String>>(i)?.unwrap_or_default())
 }
@@ -101,6 +104,36 @@ impl Store {
         let mut args: Vec<&str> = sets.iter().map(|(_, v)| v.as_str()).collect();
         args.push(grp);
         g.execute(&sql, params_from_iter(args))?;
+        Ok(())
+    }
+
+    /// Chats in Gruppen, über die nicht geantwortet wird (nur mitlesen).
+    pub fn noreply(&self) -> StoreResult<BTreeSet<String>> {
+        let g = self.db.lock();
+        let mut st = g.prepare("SELECT chat FROM merges WHERE noreply=1")?;
+        let it = st.query_map([], |r| r.get::<_, String>(0))?;
+        Ok(it.collect::<Result<_, _>>()?)
+    }
+
+    /// Wird über diesen Chat nicht geantwortet? (nur mitlesen in einer Gruppe)
+    pub fn is_noreply(&self, chat: &str) -> StoreResult<bool> {
+        let g = self.db.lock();
+        let v: Option<i64> = g.query_row("SELECT noreply FROM merges WHERE chat=?", [chat], |r| r.get(0)).optional()?.flatten();
+        Ok(v == Some(1))
+    }
+
+    /// Welche Chats einer Gruppe nur mitgelesen werden; die übrigen der Gruppe werden wieder zum Antworten frei.
+    /// War der Standard zum Senden darunter, geht Senden zurück auf automatisch.
+    pub fn set_noreply(&self, grp: &str, chats: &[String]) -> StoreResult<()> {
+        let mut g = self.db.lock();
+        let d = g.transaction()?;
+        d.execute("UPDATE merges SET noreply=0 WHERE grp=?", [grp])?;
+        for c in chats {
+            d.execute("UPDATE merges SET noreply=1 WHERE grp=? AND chat=?", params![grp, c])?;
+        }
+        d.execute("UPDATE merge_meta SET send='' WHERE grp=? AND send IN (SELECT chat FROM merges WHERE grp=? AND noreply=1)", params![grp, grp])?;
+        d.execute(NOREPLY_FIX, [])?;
+        d.commit()?;
         Ok(())
     }
 
@@ -193,6 +226,7 @@ grp=excluded.grp, title=excluded.title, network=excluded.network, pos=excluded.p
                 st.execute(params![m.id, grp, m.title, m.network, i as i64])?;
             }
         }
+        d.execute(NOREPLY_FIX, [])?;
         d.commit()?;
         Ok(grp)
     }
@@ -238,6 +272,7 @@ grp=excluded.grp, title=excluded.title, network=excluded.network, pos=excluded.p
             d.execute("DELETE FROM merges WHERE grp=?", [&grp])?;
             d.execute("DELETE FROM merge_meta WHERE grp=?", [&grp])?;
         }
+        d.execute(NOREPLY_FIX, [])?;
         d.commit()?;
         Ok(())
     }
@@ -269,6 +304,7 @@ grp=excluded.grp, title=excluded.title, network=excluded.network, pos=excluded.p
                     d.execute("UPDATE merge_meta SET grp=? WHERE grp=?", params![new, grp])?;
                     grp = new;
                 }
+                d.execute(NOREPLY_FIX, [])?;
                 d.commit()?;
                 return Ok(Some(grp));
             }
@@ -278,6 +314,7 @@ grp=excluded.grp, title=excluded.title, network=excluded.network, pos=excluded.p
         }
         d.execute("DELETE FROM merges WHERE grp=?", [&grp])?; // alles aufheben – oder es bliebe nur ein Chat übrig
         d.execute("DELETE FROM merge_meta WHERE grp=?", [&grp])?;
+        d.execute(NOREPLY_FIX, [])?;
         d.commit()?;
         Ok(None)
     }
@@ -376,9 +413,39 @@ grp=excluded.grp, title=excluded.title, network=excluded.network, pos=excluded.p
             }
         }
         let ui = migrate_ui_chat(&d, &ui_pairs)?;
+        d.execute(NOREPLY_FIX, [])?;
         d.commit()?;
         let mut seen = std::collections::HashSet::new();
         touched.retain(|t| seen.insert(t.clone()));
         Ok(ReplaceDead { touched, ui })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mc(id: &str, net: &str) -> MergeChat {
+        MergeChat { id: id.into(), title: "Luka".into(), network: net.into() }
+    }
+
+    #[test]
+    fn nur_mitlesen_pro_chat() {
+        let st = Store::memory();
+        let grp = st.merge(&[mc("w1", "whatsapp"), mc("s1", "snapchat"), mc("i1", "instagram")]).unwrap();
+        st.set_meta(&grp, &MetaPatch { send: Some("s1".into()), ..Default::default() }).unwrap();
+        st.set_noreply(&grp, &["s1".into()]).unwrap();
+        assert!(st.is_noreply("s1").unwrap() && !st.is_noreply("w1").unwrap());
+        assert_eq!(st.noreply().unwrap(), BTreeSet::from(["s1".to_string()]));
+        assert_eq!(st.metas().unwrap()[&grp].send, "", "Standard zum Senden war nur mitlesen → automatisch");
+        // bleibt nach Herausnehmen kein Chat zum Antworten übrig, wird wieder über alle geantwortet
+        st.set_noreply(&grp, &["s1".into(), "i1".into()]).unwrap();
+        st.split(&grp, Some("w1")).unwrap();
+        assert!(st.noreply().unwrap().is_empty());
+        // wieder auf frei stellen
+        let grp = st.merge(&[mc("w1", "whatsapp"), mc("s1", "snapchat")]).unwrap();
+        st.set_noreply(&grp, &["w1".into()]).unwrap();
+        st.set_noreply(&grp, &[]).unwrap();
+        assert!(st.noreply().unwrap().is_empty());
     }
 }

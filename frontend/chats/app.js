@@ -628,6 +628,9 @@ async function togglePin(c) {
 // Eine Gruppe heißt nach ihrem ersten Chat; ihre ID ist dessen ID. In der Liste steht sie als eine Zeile, im Chat als ein gemeinsamer Verlauf.
 let MERGES = (() => { try { return JSON.parse(localStorage.getItem("chats-merges") || "[]"); } catch { return []; } })();
 const grpOf = (id) => MERGES.find((g) => g.chats.some((c) => c.id === id));
+// In einer Zusammenführung auf „nur mitlesen“ gestellt: Nachrichten stehen im Verlauf, darüber wird aber nie geantwortet (auch nicht automatisch)
+const noReply = (id) => MERGES.some((g) => (g.noreply || []).includes(id));
+const replyable = (c) => (c?.merged || []).filter((x) => !noReply(x.id));
 const isGrp = (id) => MERGES.some((g) => g.id === id);
 // Vorschläge zum Zusammenführen (Einstellungen): dieselbe Person in mehreren Apps – der Dienst sucht, du entscheidest (org.py)
 let SUGG = null;
@@ -1272,6 +1275,7 @@ function renameSheet(c) {
         try { localStorage.setItem("chats-names", JSON.stringify(NAMES)); } catch {}
         refreshTitles();
       }
+      redrawInfo();   // Name & Profilbild in der Chat-Info sofort aktualisieren
       toast(name ? "Name gespeichert" : "Originalname wiederhergestellt");
     } catch (err) { toast(`Speichern ging nicht: ${err.message}`); }
   };
@@ -1282,6 +1286,63 @@ function renameSheet(c) {
   inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } });
   document.body.append(d);
   requestAnimationFrame(() => { inp.focus(); inp.select(); });
+}
+// Kurztexte für die Chat-Einstellungen eines zusammengeführten Chats: woher das Profilbild kommt, worüber gesendet wird
+function grpAvText(c) { const g = grpOf(c.id), id = g && (g.avatar || g.id), x = c.merged?.find((y) => y.id === id) || c.merged?.[0]; return x ? `${clean(x.orig_title || x.title)} (${netName(x.network)})` : ""; }
+function grpROText(c) { const ro = (c.merged || []).filter((x) => noReply(x.id)); return ro.length ? `${ro.map((x) => netName(x.network)).join(", ")} – darüber wird nicht geantwortet` : "Aus – über alle Chats antworten"; }
+function grpSendText(c) { const g = grpOf(c.id), x = g?.send && c.merged?.find((y) => y.id === g.send); return x ? `${netName(x.network)} · ${clean(x.orig_title || x.title)}` : "Automatisch – Chat der letzten Nachricht"; }
+// Ein Punkt der Gruppen-Einstellungen direkt aus der Chat-Info wählen (Profilbild von / Standardmäßig senden über), sofort gespeichert
+function grpPick(c, key) {
+  const g = grpOf(c.id); if (!g) return;
+  closeMenu();
+  const mem = grpRow(g).merged, now = key === "avatar" ? g.avatar || g.id : g.send || "";
+  const label = (x) => `${esc(clean(x.orig_title || x.title))}<small>${esc(netName(x.network))}</small>`;
+  const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
+  d.innerHTML = `<div class="ctx-back"></div><div class="sheet fwd gset"><div class="fwd-top"><b>${key === "avatar" ? "Profilbild von" : "Standardmäßig senden über"}</b><button class="icon-btn" data-x="close" aria-label="Schließen"><span class="ms">close</span></button></div>
+    <div class="fwd-list">
+      ${key === "send" ? `<button class="fwd-row ${now ? "" : "on"}" data-v=""><span class="av"><span class="ms">auto_mode</span></span><span class="fwd-t">Automatisch<small>Chat der letzten Nachricht</small></span>${tick(!now)}</button>` : ""}
+      ${mem.filter((x) => key === "avatar" || !noReply(x.id)).map((x) => `<button class="fwd-row ${x.id === now ? "on" : ""}" data-v="${esc(x.id)}">${netAv(x)}<span class="fwd-t">${label(x)}</span>${tick(x.id === now)}</button>`).join("")}
+    </div></div>`;
+  d.addEventListener("click", async (e) => {
+    if (e.target.closest("[data-x=close]") || e.target.classList.contains("ctx-back")) return closeMenu();
+    const b = e.target.closest("[data-v]"); if (!b) return;
+    const v = b.dataset.v; closeMenu(); if (v === now) return;
+    const body = { name: g.name || "", avatar: g.avatar && g.avatar !== g.id ? g.avatar : "", send: g.send || "" };
+    if (key === "avatar") body.avatar = v === g.id ? "" : v; else body.send = v;
+    try {
+      await api(`/merges/${encodeURIComponent(g.id)}`, { method: "PATCH", body: JSON.stringify(body) });
+      S.to = null; await loadMerges();
+      if (S.id === g.id && $(".chead")) { $(".chead").outerHTML = head(); refreshReadBar(); toChip(); }
+      redrawInfo(); toast("Gespeichert");
+    } catch (err) { toast(`Speichern ging nicht: ${err.message}`); }
+  });
+  document.body.append(d);
+}
+// „Nur mitlesen“: pro Chat der Zusammenführung ein Schalter, sofort gespeichert. Mindestens ein Chat bleibt zum Antworten.
+function grpROPick(c) {
+  const g = grpOf(c.id); if (!g) return;
+  closeMenu();
+  const mem = grpRow(g).merged, ro = new Set(g.noreply || []);
+  const d = document.createElement("div"); d.className = "ctx"; d.id = "ctx";
+  const draw = () => { d.innerHTML = `<div class="ctx-back"></div><div class="sheet fwd gset"><div class="fwd-top"><b>Nur mitlesen</b><button class="icon-btn" data-x="close" aria-label="Schließen"><span class="ms">close</span></button></div>
+    <p class="ihint">Nachrichten aus diesen Chats stehen weiter im Verlauf. Antworten geht nur über die anderen – von Hand, automatisch und bei Ida.</p>
+    <div class="fwd-list">${mem.map((x) => `<button class="fwd-row ${ro.has(x.id) ? "on" : ""}" data-v="${esc(x.id)}">${netAv(x)}<span class="fwd-t">${esc(clean(x.orig_title || x.title))}<small>${esc(netName(x.network))} · ${ro.has(x.id) ? "nur mitlesen" : "antworten möglich"}</small></span><span class="sw${ro.has(x.id) ? " on" : ""}" aria-hidden="true"></span></button>`).join("")}
+    </div></div>`; };
+  draw();
+  d.addEventListener("click", async (e) => {
+    if (e.target.closest("[data-x=close]") || e.target.classList.contains("ctx-back")) return closeMenu();
+    const b = e.target.closest("[data-v]"); if (!b) return;
+    const v = b.dataset.v, next = new Set(ro); if (next.has(v)) next.delete(v); else next.add(v);
+    if (mem.every((x) => next.has(x.id))) return toast("Über mindestens einen Chat musst du antworten können");
+    try {
+      await api(`/merges/${encodeURIComponent(g.id)}`, { method: "PATCH", body: JSON.stringify({ noreply: [...next] }) });
+      ro.clear(); next.forEach((x) => ro.add(x)); buzz(10); draw();
+      S.to = null; await loadMerges();
+      if (S.id === g.id) { if (S.reply?.chat && noReply(S.reply.chat)) setReply(null); toChip(); }
+      redrawInfo();
+    } catch (err) { toast(`Speichern ging nicht: ${err.message}`); }
+  });
+  document.body.append(d);
 }
 // Einstellungen einer Gruppe: eigener Name, von welchem Chat das Profilbild kommt, über welchen standardmäßig gesendet wird
 function groupSettings(c) {
@@ -1296,7 +1357,7 @@ function groupSettings(c) {
       <div class="gset-h">Profilbild</div>${mem.map((x) => `<button class="fwd-row ${x.id === av ? "on" : ""}" data-av="${esc(x.id)}">${netAv(x)}<span class="fwd-t">${label(x)}</span>${tick(x.id === av)}</button>`).join("")}
       <div class="gset-h">Standardmäßig senden über</div>
       <button class="fwd-row ${g.send ? "" : "on"}" data-send=""><span class="av"><span class="ms">auto_mode</span></span><span class="fwd-t">Automatisch<small>Chat der letzten Nachricht</small></span>${tick(!g.send)}</button>
-      ${mem.map((x) => `<button class="fwd-row ${x.id === g.send ? "on" : ""}" data-send="${esc(x.id)}" >${netAv(x)}<span class="fwd-t">${label(x)}</span>${tick(x.id === g.send)}</button>`).join("")}
+      ${mem.filter((x) => !noReply(x.id)).map((x) => `<button class="fwd-row ${x.id === g.send ? "on" : ""}" data-send="${esc(x.id)}" >${netAv(x)}<span class="fwd-t">${label(x)}</span>${tick(x.id === g.send)}</button>`).join("")}
     </div><button class="btn fwd-go">Speichern</button></div>`;
   let pAv = av, pSend = g.send || "";
   const mark = (attr, v) => d.querySelectorAll(`[${attr}]`).forEach((b) => { const on = b.getAttribute(attr) === v; b.classList.toggle("on", on); b.lastElementChild.classList.toggle("on", on); });
@@ -1402,6 +1463,8 @@ function dropInfo() {
   const el = $("#info"); if (!el) return;
   el.classList.add("out"); setTimeout(() => el.remove(), 200);
 }
+// Unterseiten, die direkt an der Info hängen (nicht unter „Einstellungen“)
+const INFO_TOP = ["einstellungen", "online", "statistik"];
 const readInfo = () => /^chat\/[^/]+\/info(?:\/(?!menue$)[a-z]+)?$/.test(location.pathname.slice(BASE.length));
 // Unterseiten der Info (…/info/<seite>): eigener Verlaufseintrag, die Zurück-Taste führt zur Info zurück
 const infoPage = () => { const m = /^chat\/[^/]+\/info\/([a-z]+)/.exec(location.pathname.slice(BASE.length)); return m && m[1] !== "menue" ? m[1] : ""; };
@@ -1409,21 +1472,43 @@ const infoPage = () => { const m = /^chat\/[^/]+\/info\/([a-z]+)/.exec(location.
 function infoOpen(p) { const { mdepth, ...st } = history.state || {}; pushView({ ...st, ip: (+st.ip || 0) + 1 }, "", `${urlFor(S.id)}/info/${p}`); redrawInfo(); }
 function infoBack() {
   if (history.state?.ip) return history.back();
-  history.replaceState(history.state, "", `${urlFor(S.id)}/info${["einstellungen", "online"].includes(infoPage()) ? "" : "/einstellungen"}`); redrawInfo();   // Online-Zeiten hängen direkt an der Info
+  history.replaceState(history.state, "", `${urlFor(S.id)}/info${INFO_TOP.includes(infoPage()) ? "" : "/einstellungen"}`); redrawInfo();   // Online-Zeiten hängen direkt an der Info
 }
 // Drei Punkte oben rechts in der Kontaktinfo: Anpinnen und Einstellungen. Das Menü hat wie alle Menüs die Adresse …/info/menue,
 // „Einstellungen“ ersetzt diesen Eintrag durch …/info/einstellungen – Zurück führt von dort zur Info, nicht ins Menü.
+// Google-Kontakt je Chat (für ⋮ → „Kontakt bearbeiten“) – beim Öffnen der Kontaktinfo vorgeladen, damit der Klick das Fenster direkt öffnen darf
+let CLINKS = null, clinksT = 0, clinksOn = true;
+async function loadClinks() {
+  if (CLINKS && Date.now() - clinksT < 600e3) return;
+  try { const d = await api("/contacts/links"); CLINKS = d.items || []; clinksOn = d.on !== false; clinksT = Date.now(); } catch { /* ohne Google: nur Suche */ }
+}
+const contactOk = (c) => !!c && c.type !== "group" && !isIda(c.id) && !isUntis(c.id);
+function contactOf(c) {   // wie bdayOf: ein Treffer in einem Chat der Gruppe gilt für die Gruppe
+  if (!c || !CLINKS) return null;
+  const ids = new Set([c.id, ...(c.merged || []).map((x) => x.id), ...(grpOf(c.id)?.chats || []).map((x) => x.id)]);
+  return CLINKS.find((k) => k.chats.some((id) => ids.has(id))) || null;
+}
+function contactUrl(c) {
+  const k = contactOf(c);
+  if (k) return "https://contacts.google.com/person/" + encodeURIComponent(k.resource.replace(/^people\//, ""));
+  return "https://contacts.google.com/search/" + encodeURIComponent(c.orig_title || c.title || "");
+}
 function infoMore(c, btn) {
   closeMenu();
+  const ct = contactOk(c) && clinksOn, ck = ct && contactOf(c);
   const r = btn.getBoundingClientRect(), pinned = PINS.some((p) => p.id === c.id), d = document.createElement("div");
   d.className = "ctx"; d.id = "ctx";
   d.innerHTML = `<div class="ctx-back clear"></div><div class="idrop" role="menu" style="top:${Math.round(r.bottom + 4)}px;right:${Math.max(8, Math.round(innerWidth - r.right))}px">
     <button data-v="pin" role="menuitem"><span class="ms">push_pin</span>${pinned ? "Lösen" : "Anpinnen"}</button>
+    ${statsSupported(c) && STATS.get(c.id)?.d?.supported !== false ? '<button data-v="stats" role="menuitem"><span class="ms">bar_chart</span>Statistiken</button>' : ""}
     ${waOnlId(c) ? '<button data-v="onl" role="menuitem"><span class="ms">schedule</span>Online-Zeiten</button>' : ""}
+    ${ct ? `<button data-v="contact" role="menuitem"><span class="ms">${ck ? "contact_page" : "person_search"}</span>${ck ? "Kontakt bearbeiten" : "In Google Kontakte suchen"}</button>` : ""}
     <button data-v="sett" role="menuitem"><span class="ms">settings</span>Einstellungen</button></div>`;
   d.addEventListener("click", (e) => {
     const v = e.target.closest("[data-v]")?.dataset.v;
     if (v === "sett") { infoOpen("einstellungen"); return closeMenu(); }
+    if (v === "contact") { window.open(contactUrl(c), "_blank", "noopener"); return closeMenu(); }
+    if (v === "stats") { infoOpen("statistik"); return closeMenu(); }
     if (v === "onl") { infoOpen("online"); waOnlLoad(c); return closeMenu(); }   // eigene Seite (stand früher direkt in der Kontaktinfo)   // erst die neue Adresse (ersetzt …/menue), dann zu: sonst nimmt das Schließen sie zurück
     closeMenu();
     if (v === "pin") { togglePin(c); setTimeout(redrawInfo, 50); }
@@ -1439,12 +1524,13 @@ async function openInfo() {
   const el = document.createElement("div");
   el.className = "info"; el.id = "info";
   $("#conv").append(el);
+  if (contactOk(c)) loadClinks();
   const path = `${urlFor(c.id)}/info`, sub = infoPage();
   if (location.pathname === path || sub) history.replaceState(history.state, "", urlFor(c.id));   // per Link geöffnet: davor liegt der Chat
   pushView({ ...(history.state || {}), info: true }, "", path);
   // Link auf eine Unterseite: davor liegen Info und Einstellungen, Zurück führt Ebene für Ebene zurück
-  if (sub && sub !== "online") pushView({ ...(history.state || {}), ip: 1 }, "", `${path}/einstellungen`);
-  if (sub && sub !== "einstellungen") pushView({ ...(history.state || {}), ip: sub === "online" ? 1 : 2 }, "", `${path}/${sub}`);
+  if (sub && !INFO_TOP.includes(sub)) pushView({ ...(history.state || {}), ip: 1 }, "", `${path}/einstellungen`);
+  if (sub && sub !== "einstellungen") pushView({ ...(history.state || {}), ip: INFO_TOP.includes(sub) ? 1 : 2 }, "", `${path}/${sub}`);
   const draw = (d) => { if (el.isConnected) { morphHtml(el, infoHtml(c, d)); pageTop(el, infoPage()); bgInfoApply(); } };   // nur ändern, was anders ist: kein Flackern, Bilder laden nicht neu, Stelle bleibt
   const hit = ABOUT.get(c.id);
   draw(hit?.d || null);
@@ -1455,6 +1541,30 @@ async function openInfo() {
   if (hit && Date.now() - hit.t < 60000) return;
   try { const d = await api(`/chats/${encodeURIComponent(c.id)}/about`); ABOUT.set(c.id, { t: Date.now(), d }); draw(d); }
   catch (e) { if (!hit) draw({ error: e.message }); }
+}
+// Kurzfassung auf der Kontaktinfo: Anteil und die wichtigsten Zahlen, Tipp öffnet alles (…/info/statistik, auch über ⋮)
+function statsMini(c, st) {
+  if (!statsSupported(c) || st?.supported === false) return "";
+  const head = (r) => `<div class="ich"><small>Statistiken</small><span class="ist-head-r">${r}<span class="ms ichev" aria-hidden="true">chevron_right</span></span></div>`;
+  const wrap = (inner) => `<button type="button" class="icard istat ist-mini" data-i="stats-open" aria-label="Statistiken öffnen">${inner}</button>`;
+  if (!st) return wrap(head('<small class="ist-sync"><span class="ms spin">progress_activity</span>Lädt …</small>'));
+  if (st.error) return wrap(`${head("")}<p class="ihint">${esc(st.error)}</p>`);
+  const total = st.total || 0, syncing = !!st.sync?.syncing;
+  const r = syncing ? `<small class="ist-sync"><span class="ms spin">progress_activity</span>${fmtNum(total)} …</small>` : `<small>${fmtNum(total)} Nachrichten</small>`;
+  if (!total) return wrap(`${head(r)}<p class="ihint">${syncing ? "Verlauf wird geladen …" : "Noch keine Nachrichten gespeichert."}</p>`);
+  const partner = c.type === "group" ? "Andere" : (clean(c.title || "").split(/\s+/)[0] || "Kontakt");
+  const sg = st.starters || {}, grp = c.type === "group", me1 = (sg.mine || 0) >= (sg.other || 0);
+  const cell = (val, label) => `<span class="ist-cell"><b>${val}</b><small>${esc(label)}</small></span>`;
+  return wrap(`${head(r)}
+    <div class="ist-sec">
+      <div class="ist-split-h"><span><b>Du</b> ${fmtPct(st.mine_pct)}</span><span><b>${esc(partner)}</b> ${fmtPct(st.other_pct)}</span></div>
+      <div class="ist-bar sm"><span class="ist-me" style="width:${st.mine_pct}%"></span><span class="ist-ot" style="width:${st.other_pct}%"></span></div>
+    </div>
+    <div class="ist-cells">
+      ${cell(st.reply_mine ? `Ø ${fmtDur(st.reply_mine.avg_s)}` : "—", "Deine Antwortzeit")}
+      ${cell(st.reply_other ? `Ø ${fmtDur(st.reply_other.avg_s)}` : "—", grp ? "Antwortzeit der anderen" : `Antwortzeit ${partner}`)}
+      ${sg.mine || sg.other ? cell(fmtPct((me1 ? sg.mine_pct : sg.other_pct) || 0), me1 ? "Du schreibst zuerst" : grp ? "Andere schreiben zuerst" : `${partner} schreibt zuerst`) : ""}
+    </div>`);
 }
 function statsCard(c, st) {
   if (!statsSupported(c)) return "";
@@ -1486,7 +1596,7 @@ function statsCard(c, st) {
     </div>
     <div class="ist-grid">
       <div class="ist-box"><small>Du antwortest</small><b>${rMe ? `Ø ${fmtDur(rMe.avg_s)}` : "—"}</b><span>${esc(replySub(rMe))}</span></div>
-      <div class="ist-box"><small>${esc(partner)} antwortet</small><b>${rOt ? `Ø ${fmtDur(rOt.avg_s)}` : "—"}</b><span>${esc(replySub(rOt))}</span></div>
+      <div class="ist-box"><small>${c.type === "group" ? "Andere antworten" : `${esc(partner)} antwortet`}</small><b>${rOt ? `Ø ${fmtDur(rOt.avg_s)}` : "—"}</b><span>${esc(replySub(rOt))}</span></div>
     </div>
     <div class="ist-box wide">
       <div class="ist-wh"><small>Gespräche gestartet</small><small class="ist-sub">nach ≥ ${sg.gap_hours || 6} Std. Pause</small></div>
@@ -1513,7 +1623,22 @@ function infoHtml(c, d) {
   const expiry = chats.map((x) => x.expiry).find(Boolean);
   const per = (sec) => sec >= 86400 ? `${Math.round(sec / 86400)} Tag${sec >= 172800 ? "e" : ""}` : sec >= 3600 ? `${Math.round(sec / 3600)} Std.` : `${Math.round(sec / 60)} Min.`;
   // Einstellungen des Chats: auf der Hauptseite nur Kategorien mit kurzer Zusammenfassung, jede öffnet eine Unterseite (…/info/<seite>)
+  const g = c.merged ? grpOf(c.id) : null, nameNow = g ? g.name : !ida && (nameOf(c.id) || (isKept(c.id) ? nameOf(c.id.slice(5)) : ""));
   const pages = [
+    ["profil", "badge", "Name & Profilbild", [ida ? "" : nameNow ? `Eigener Name: ${nameNow}` : "Originalname", OWN_AV[c.id] || one?.custom_avatar ? "Eigenes Profilbild" : c.merged && `Bild von ${grpAvText(c)}`].filter(Boolean).join(" · "),
+      `${!ida ? `<div class="icard"><small>Name</small>
+      ${row("edit", "Namen ändern", esc(nameNow ? `${nameNow} · Original: ${clean(c.orig_title || (g ? g.chats[0]?.title : "") || c.title)}` : "Originalname aus der App"), 'data-i="rename"')}
+      </div>` : ""}
+      ${!ownChat(c.id) ? `<div class="iitem" style="--o:5"><div class="icard"><small>Profilbild</small>
+      ${c.merged ? row("account_circle", "Profilbild von", esc(grpAvText(c)), 'data-i="gav"') : ""}
+      ${row("add_a_photo", "Eigenes Profilbild wählen", OWN_AV[c.id] ? "Eigenes Bild aktiv – antippen zum Ändern" : `Nur hier in IDA Chats – ${c.merged ? "ersetzt das Bild des zusammengeführten Chats" : c.type === "group" ? "ersetzt das Gruppenbild" : "ersetzt das Profilbild"}`, 'data-i="own-av-up"')}
+      ${OWN_AV[c.id] ? row("delete", "Eigenes Bild entfernen", c.merged ? "Zurück zum gewählten Bild" : "Zurück zum Bild aus der App", 'data-i="own-av-del"') : ""}
+    </div></div>` : ""}
+    ${ida ? `<div class="iitem" style="--o:5"><div class="icard"><small>Profilbild</small>
+      ${row("add_a_photo", "Eigenes Profilbild wählen", one?.custom_avatar ? "Eigenes Bild aktiv – antippen zum Ändern" : "Standard-Symbol durch ein eigenes Bild ersetzen", 'data-i="av-up"')}
+      ${one?.custom_avatar ? row("delete", "Eigenes Bild entfernen", "Zurück zum Standard-Symbol", 'data-i="av-del"') : ""}
+    </div></div>` : ""}
+`],
     ["benach", "notifications", "Benachrichtigungen & Lesen", [isMuted(c.id) ? `Stumm – ${muteText(c.id)}` : "Benachrichtigungen an", !ownChat(c.id) && AR_TEXT[arOf(c.id)]].filter(Boolean).join(" · "),
       `<div class="icard">
       ${expiry ? row("timer", "Selbstlöschende Nachrichten", `Nach ${per(expiry)}`) : ""}
@@ -1522,16 +1647,8 @@ function infoHtml(c, d) {
       ${chats.some((x) => x.muted) ? row("notifications_off", "In Beeper stummgeschaltet", "Auch hier keine Benachrichtigungen") : ""}
       ${left(c) ? row("done_all", "Als gelesen markieren", "", 'data-i="read"') : !ownChat(c.id) ? row("mark_chat_unread", "Als ungelesen markieren", "", 'data-i="unread"') : ""}
       </div>`],
-    ["look", "palette", "Aussehen", [OWN_AV[c.id] && "Eigenes Profilbild", `Hintergrund: ${bgText(c.id)}`, pvChat(c.id) && pvChatText(c.id)].filter(Boolean).join(" · "),
-      `    ${!ownChat(c.id) ? `<div class="iitem" style="--o:5"><div class="icard"><small>Profilbild</small>
-      ${row("add_a_photo", "Eigenes Profilbild wählen", OWN_AV[c.id] ? "Eigenes Bild aktiv – antippen zum Ändern" : `Nur hier in IDA Chats – ${c.merged ? "ersetzt das Bild des zusammengeführten Chats" : c.type === "group" ? "ersetzt das Gruppenbild" : "ersetzt das Profilbild"}`, 'data-i="own-av-up"')}
-      ${OWN_AV[c.id] ? row("delete", "Eigenes Bild entfernen", c.merged ? "Zurück zum gewählten Bild" : "Zurück zum Bild aus der App", 'data-i="own-av-del"') : ""}
-    </div></div>` : ""}
-    ${ida ? `<div class="iitem" style="--o:5"><div class="icard"><small>Profilbild</small>
-      ${row("add_a_photo", "Eigenes Profilbild wählen", one?.custom_avatar ? "Eigenes Bild aktiv – antippen zum Ändern" : "Standard-Symbol durch ein eigenes Bild ersetzen", 'data-i="av-up"')}
-      ${one?.custom_avatar ? row("delete", "Eigenes Bild entfernen", "Zurück zum Standard-Symbol", 'data-i="av-del"') : ""}
-    </div></div>` : ""}
-      <div class="icard"><small>Hintergrund</small>
+    ["look", "wallpaper", "Hintergrund & Privat-Modus", [`Hintergrund: ${bgText(c.id)}`, pvChat(c.id) && pvChatText(c.id)].filter(Boolean).join(" · "),
+      `      <div class="icard"><small>Hintergrund</small>
       ${row("wallpaper", "Hintergrund", esc(bgText(c.id)), 'data-i="bg"')}
       ${bgOf(c) || c.id in BG_DIMS_OF ? row("contrast", "Hintergrund abdunkeln", esc((c.id in BG_DIMS_OF ? dimName(BG_DIMS_OF[c.id]) : `Wie alle Chats (${dimName(BG_DIM)})`) + (bgDimOf(c.id) < 0 && bgOf(c) ? ` – gerade ${bgAutoDim(bgDimOf(c.id), bgOf(c).url)} %` : "")), 'data-i="bgdim"') : ""}
       ${bgOf(c) || c.id in BG_BLURS_OF ? row("blur_on", "Hintergrund weichzeichnen", esc(c.id in BG_BLURS_OF ? blurName(BG_BLURS_OF[c.id]) : `Wie alle Chats (${blurName(BG_BLUR)})`), 'data-i="bgblur"') : ""}
@@ -1543,19 +1660,21 @@ function infoHtml(c, d) {
       <div class="icard"><small>Privat-Modus</small>
       ${row(pvChat(c.id) ? "visibility_off" : "visibility", "Privat-Modus", esc(pvChatText(c.id)), 'data-i="pv"')}
       </div>`],
-    ["ordnen", "folder_open", "Startseite, Listen & Zusammenführen", [VIS_TEXT[visOf(c)], ORG.labels.filter((l) => inLabel(l, c)).map((l) => l.name).join(", ")].filter(Boolean).join(" · "),
+    ["ordnen", "folder_open", "Startseite & Listen", [`Startseite: ${VIS_TEXT[visOf(c)]}`, ORG.labels.filter((l) => inLabel(l, c)).map((l) => l.name).join(", ")].filter(Boolean).join(" · "),
       `<div class="icard">
       ${row(visOf(c) ? "visibility_off" : "visibility", "Auf der Startseite", esc(VIS_TEXT[visOf(c)] + (!ownVis(c) && netVis(c) ? ` (wie alle ${netName(c.network)}-Chats)` : "")), 'data-i="vis"')}
       ${row("label", "Listen", esc(ORG.labels.filter((l) => inLabel(l, c)).map((l) => l.name).join(", ") || "In keiner Liste"), 'data-i="lists"')}
       ${!ownChat(c.id) ? row("archive", "Archivieren", "In Beeper archivieren – taucht bei einer neuen Nachricht wieder auf", 'data-i="arch"') : ""}
-      ${!ida && !isKept(c.id) ? row("call_merge", "Mit anderem Chat zusammenführen", "", 'data-i="merge"') : ""}
       </div>`],
-    ["zusammen", "call_merge", "Zusammengeführte Chats", c.merged ? c.merged.map((x) => netName(x.network)).join(" · ") : "",
-      c.merged ? `<div class="icard"><small>Chats darin</small>${c.merged.map((x) => { const a = chats.find((y) => y.id === x.id), p = other(a);
-        return `<div class="iperson">${netAv(x, true)}<span class="it"><b>${esc(clean(x.orig_title || x.title))}</b><small>${esc([netName(x.network), a?.untis && (a.subjects || []).join(", "), p?.phone, p?.username && "@" + p.username].filter(Boolean).join(" · "))}</small></span><button class="icon-btn iout" data-i="unone" data-chat="${esc(x.id)}" aria-label="${esc(netName(x.network))} herausnehmen" title="Herausnehmen"><span class="ms">link_off</span></button></div>`; }).join("")}
+    ["zusammen", "call_merge", "Zusammenführen", c.merged ? c.merged.map((x) => netName(x.network)).join(" · ") : "Dieselbe Person aus mehreren Apps in einem Chat",
+      ida || isKept(c.id) ? "" : `${c.merged ? `<div class="icard"><small>Chats darin</small>${c.merged.map((x) => { const a = chats.find((y) => y.id === x.id), p = other(a);
+        return `<div class="iperson">${netAv(x, true)}<span class="it"><b>${esc(clean(x.orig_title || x.title))}</b><small>${esc([netName(x.network), noReply(x.id) && "nur mitlesen", a?.untis && (a.subjects || []).join(", "), p?.phone, p?.username && "@" + p.username].filter(Boolean).join(" · "))}</small></span><button class="icon-btn iout" data-i="unone" data-chat="${esc(x.id)}" aria-label="${esc(netName(x.network))} herausnehmen" title="Herausnehmen"><span class="ms">link_off</span></button></div>`; }).join("")}
+
       </div>
-      <div class="icard"><small>Gemeinsam</small>${row("tune", "Name, Profilbild, Standard", "Name und Profilbild des Chats, über welche App du standardmäßig sendest", 'data-i="gset"')}
-      <button class="irow danger" data-i="split"><span class="ms">call_split</span><span class="it"><b>Zusammenführung aufheben</b></span></button></div>` : ""],
+      <div class="icard"><small>Senden</small>${row("send", "Standardmäßig senden über", esc(grpSendText(c)), 'data-i="gsend"')}
+      ${row("visibility", "Nur mitlesen", esc(grpROText(c)), 'data-i="gro"')}</div>` : ""}
+      <div class="icard">${row(c.merged ? "add_link" : "call_merge", c.merged ? "Weiteren Chat dazunehmen" : "Mit anderem Chat zusammenführen", c.merged ? "" : "Zum Beispiel dieselbe Person bei WhatsApp und Instagram", 'data-i="merge"')}
+      ${c.merged ? '<button class="irow danger" data-i="split"><span class="ms">call_split</span><span class="it"><b>Zusammenführung aufheben</b></span></button>' : ""}</div>`],
   ].filter((x) => x[4].replace(/<[^>]*>|\s/g, ""));   // leere Seiten (z. B. keine Storys) gar nicht anbieten
   const pg = infoPage(), P = pages.find((x) => x[0] === pg);
   const setCard = `<div class="icard"><small>Einstellungen</small>${pages.map(([k, ic, t, sm]) => `<button class="irow" data-i="ipage" data-p="${k}"><span class="ms">${ic}</span><span class="it"><b>${t}</b>${sm ? `<small>${esc(sm)}</small>` : ""}</span><span class="ms ichev" aria-hidden="true">chevron_right</span></button>`).join("")}</div>`;
@@ -1563,6 +1682,8 @@ function infoHtml(c, d) {
   <div class="ibody"><div class="isub"><div class="icard">
       <button class="irow" data-i="nopres"><span class="ms">${presHidden(c) ? "visibility_off" : "visibility"}</span><span class="it"><b>Online-Status im Chat zeigen</b><small>${presHidden(c) ? "Aus – kein grüner Punkt, kein „online“ oder „zuletzt …“. Die Zeiten hier werden weiter mitgeschrieben" : "An – grüner Punkt und „zuletzt online“ in Liste und Chat"}</small></span><span class="sw${presHidden(c) ? "" : " on"}" aria-hidden="true"></span></button>
     </div>${waOnlCard(c)}</div></div>`;
+  if (pg === "statistik" && statsSupported(c)) return `<div class="ihead"><button class="icon-btn" data-i="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>Statistiken</b></div>
+  <div class="ibody"><div class="isub">${statsCard(c, STATS.get(c.id)?.d)}</div></div>`;
   if (pg === "einstellungen") return `<div class="ihead"><button class="icon-btn" data-i="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>Einstellungen</b></div>
   <div class="ibody"><div class="isub">${setCard}</div></div>`;
   if (P) return `<div class="ihead"><button class="icon-btn" data-i="close" aria-label="Zurück"><span class="ms">arrow_back</span></button><b>${esc(P[2])}</b></div>
@@ -1597,7 +1718,7 @@ function infoHtml(c, d) {
     <div class="iitem" style="--o:6">${media.length || nLinks || nFiles ? `<div class="icard"><div class="ich"><small>Medien, Links und Dateien</small><small>${media.length} · ${nLinks} · ${nFiles}</small></div>
       ${media.length ? `<div class="igrid">${mediaGroups(media).slice(0, 9).map(({ f, n }) => `<button class="ithumb" data-i="media" data-src="${esc(f.src || "")}" data-kind="${f.kind}"${n > 1 ? ` title="${n}-mal hintereinander geschickt"` : ""}>${f.kind === "image" ? `<img loading="lazy" alt="" src="${mediaUrl(f)}">` : f.poster ? `<img loading="lazy" alt="" src="${mediaUrl({ src: f.poster })}">` : ""}${f.kind === "video" ? '<span class="ms">play_circle</span>' : ""}${n > 1 ? `<span class="ithn">${n}×</span>` : ""}</button>`).join("")}</div>` : ""}
       <p class="ihint">Aus den geladenen Nachrichten</p></div>` : ""}</div>
-    <div class="iitem" style="--o:7">${statsCard(c, STATS.get(c.id)?.d)}</div>
+    <div class="iitem" style="--o:7">${statsMini(c, STATS.get(c.id)?.d)}</div>
     <div class="iitem" style="--o:8">${bmCard(c)}</div>
     ${!isGroup && !c.merged && other(one) && (other(one).username || other(one).email) ? `<div class="iitem" style="--o:11"><div class="icard">${other(one).username ? row("alternate_email", esc(other(one).username), "Benutzername") : ""}${other(one).email ? row("mail", esc(other(one).email), "E-Mail") : ""}</div></div>` : ""}
   </div></div></div>`;
@@ -1674,6 +1795,7 @@ document.addEventListener("click", (e) => {
   if (a === "ipage") return infoOpen(e.target.closest("[data-p]").dataset.p);
   if (a === "rename") return renameSheet(c);
   if (a === "stats-sync") return loadStats(c, true);
+  if (a === "stats-open") return infoOpen("statistik");
   if (a === "nopres") return presHide(c, !presHidden(c));
   if (a === "onl") { const st = waOnlSt(c); st.r = e.target.closest("[data-r]").dataset.r; if (st.r === "custom" && !st.a) { st.a = waOnlDay(-6); st.b = waOnlDay(0); } return waOnlLoad(c); }
   if (a === "dm") { const t = e.target.closest("[data-i=dm]"); return openDm(t.dataset.from, t.dataset.user, t.dataset.name); }
@@ -1689,6 +1811,9 @@ document.addEventListener("click", (e) => {
   if (a === "av-del") return deleteIdaAvatar();
   if (a === "media") { const t = e.target.closest("[data-src]"); if (t.dataset.kind === "image") return gallery(t.dataset.src); closeInfo(); const el = [...document.querySelectorAll("#msgs .vid")].find((v) => v.dataset.src === t.dataset.src); el?.scrollIntoView({ block: "center" }); return; }
   if (a === "gset") return groupSettings(c);
+  if (a === "gav") return grpPick(c, "avatar");
+  if (a === "gsend") return grpPick(c, "send");
+  if (a === "gro") return grpROPick(c);
   if (a === "mute") return muteMenu(c);
   if (a === "autoread") return autoReadMenu(c);
   if (a === "wast") return waView(c.id, +e.target.closest("[data-k]").dataset.k);
@@ -2389,11 +2514,12 @@ const cur = () => S.id && rowChat(S.id);
 const cid = (m) => m?.chat || S.id, mid = (m) => m?.mid || m?.id;
 function target() {
   const c = cur(); if (!c?.merged) return S.id;
-  if (S.to && c.merged.some((x) => x.id === S.to)) return S.to;
-  if (activeOnly()) return S.only;   // nur WhatsApp gezeigt → auch darüber schreiben
-  const g = grpOf(c.id); if (g?.send && c.merged.some((x) => x.id === g.send)) return g.send;
-  const last = [...S.msgs].reverse().find((m) => m.chat && !m.mine) || [...S.msgs].reverse().find((m) => m.chat);
-  return last?.chat || c.merged[0].id;
+  const ok = (id) => !!id && c.merged.some((x) => x.id === id) && !noReply(id);   // „nur mitlesen“ kommt nie in Frage
+  if (ok(S.to)) return S.to;
+  if (activeOnly() && ok(S.only)) return S.only;   // nur WhatsApp gezeigt → auch darüber schreiben
+  const g = grpOf(c.id); if (ok(g?.send)) return g.send;
+  const last = [...S.msgs].reverse().find((m) => ok(m.chat) && !m.mine) || [...S.msgs].reverse().find((m) => ok(m.chat));
+  return last?.chat || (replyable(c)[0] || c.merged[0]).id;
 }
 const NET_NAME = { snapchat: "Snapchat", instagram: "Instagram", whatsapp: "WhatsApp", signal: "Signal", telegram: "Telegram", discord: "Discord", messenger: "Messenger",
   ida: "Ida", untis: "WebUntis", gmessages: "SMS", googlechat: "Google Chat", slack: "Slack", linkedin: "LinkedIn", x: "X", imessage: "iMessage" };
@@ -2472,8 +2598,10 @@ const closeTo = () => { leave($("#topanel")); $("#toBtn")?.classList.remove("ope
 function drawTo() {
   const c = cur(), p = $("#topanel"); if (!c?.merged || !p) return;
   const on = target();
-  p.innerHTML = `<div class="to-h">Senden an …</div>${c.merged.map((x) => `<button class="to-card ${x.id === on ? "on" : ""}" data-to="${esc(x.id)}">${netAv(x, true)}
+  const ro = c.merged.filter((x) => noReply(x.id));
+  p.innerHTML = `<div class="to-h">Senden an …</div>${replyable(c).map((x) => `<button class="to-card ${x.id === on ? "on" : ""}" data-to="${esc(x.id)}">${netAv(x, true)}
     <span class="to-t"><b>${esc(clean(x.title))}</b><small>über ${esc(netName(x.network))}</small></span>${x.id === on ? '<span class="ms to-ok">check_circle</span>' : ""}</button>`).join("")}
+    ${ro.length ? `<div class="to-h to-ro"><span class="ms">visibility</span>Nur mitlesen: ${esc(ro.map((x) => netName(x.network)).join(", "))}</div>` : ""}
     <button class="to-set" data-set="1"><span class="ms">tune</span>Name, Profilbild, Standard</button>`;
 }
 function toMenu() {
@@ -5700,7 +5828,7 @@ function forwardPick(m) {
   chatPick({ title: "Weiterleiten an", verb: "An", tail: " senden" }, async (to) => {
     toast(`Wird an ${clean(to.title)} weitergeleitet …`);
     try {
-      await api(`/chats/${encodeURIComponent(to.merged ? to.merged[0].id : to.id)}/forward`, { method: "POST", body: JSON.stringify({ text: m.text || "",
+      await api(`/chats/${encodeURIComponent(to.merged ? (replyable(to)[0] || to.merged[0]).id : to.id)}/forward`, { method: "POST", body: JSON.stringify({ text: m.text || "",
         files: m.files.filter((f) => f.src).map((f) => ({ src: f.src, mime: f.mime || "", name: f.name || "", kind: f.kind, duration: f.duration || 0, sticker: !!f.sticker, gif: !!f.gif })) }) });
       toast(`Weitergeleitet an ${clean(to.title)}`, () => go(to.id));
       loadChats({ quiet: true }); if (S.id === to.id) loadMsgs({ quiet: true });
@@ -5783,6 +5911,7 @@ const storyLive = (m) => !!m?.story && !m.pending && (m.story.state || "live") =
 function setReply(m) {
   if (m && isRO()) return;   // Kanal / nur lesen: Antworten geht nicht
   if (m?.story && !storyLive(m)) return;   // gelöscht/abgelaufen: Instagram nimmt keine Antwort mehr an
+  if (m?.chat && noReply(m.chat)) return toast(`Über ${netName((cur()?.merged || []).find((x) => x.id === m.chat)?.network)} wird hier nur mitgelesen`);
   if (m && S.edit) setEdit(null);
   S.reply = m || null;
   if (m?.chat && cur()?.merged?.some((x) => x.id === m.chat) && S.to !== m.chat) { S.to = m.chat; toChip(); }
@@ -7771,7 +7900,7 @@ function settBack() {
 }
 // Neue Seite (Unterseite auf oder zurück): nach oben, statt die Stelle der vorigen Seite zu halten
 // und in die passende Richtung hereinschieben: tiefer von rechts, zurück von links
-const pageDepth = (pg) => !pg ? 0 : $("#info") && infoPage() === pg && !["einstellungen", "online"].includes(pg) ? 2 : 1;
+const pageDepth = (pg) => !pg ? 0 : $("#info") && infoPage() === pg && !INFO_TOP.includes(pg) ? 2 : 1;
 function pageTop(el, pg) {
   if (el._pg === pg) return;
   const first = el._pg === undefined, d = pageDepth(pg), dir = d >= (el._pd || 0) ? 1 : -1;
@@ -7811,7 +7940,7 @@ function redrawSett() {
       ${row("contrast", "Kontaktinfo abdunkeln", (BG_INFO_DIM == null ? "Wie im Chat" : esc(dimName(BG_INFO_DIM))) + (Object.keys(BG_INFO_DIMS_OF).length ? ` – ${Object.keys(BG_INFO_DIMS_OF).length} Chat(s) mit eigener Stufe` : " – Lesbarkeit auf der Info-Seite"), 'data-s="bginfodim"', '<span class="ms" aria-hidden="true">chevron_right</span>')}
       ${Object.keys(BG_INFO_DIMS_OF).length ? row("restart_alt", "Eigene Info-Abdunklung überall zurücksetzen", "Dann gilt für alle Info-Seiten dieselbe Stufe", 'data-s="bginfodimreset"') : ""}
       ${(() => { const ids = bgChats(); return ids.length ? row("tune", "Einzelne Chats", `${ids.length} mit eigener Einstellung`, 'data-s="bgchats"', '<span class="ms" aria-hidden="true">chevron_right</span>') : ""; })()}
-      <p class="ihint">Pro Chat (eigenes Bild, Profilbild, keins, eigene Abdunklung, Info-Hintergrund, bei Zusammenführungen „folgt dem Filter“): oben im Chat auf den Namen → Aussehen → „Hintergrund“. Eigene Bilder und Einstellungen werden über alle Geräte abgeglichen und auf diesem Gerät für den Schnellstart gepuffert.</p></div>`,
+      <p class="ihint">Pro Chat (eigenes Bild, Profilbild, keins, eigene Abdunklung, Info-Hintergrund, bei Zusammenführungen „folgt dem Filter“): oben im Chat auf den Namen → ⋮ → Einstellungen → „Hintergrund &amp; Privat-Modus“. Eigene Bilder und Einstellungen werden über alle Geräte abgeglichen und auf diesem Gerät für den Schnellstart gepuffert.</p></div>`,
     pv: `<div class="icard"><small>Privat-Modus</small>
       ${row(PV.on ? "visibility_off" : "visibility", "Nachrichten unscharf", PV.on ? `An – auch über Strg+Umschalt+P${PV.btn ? " oder das Auge unten" : ""}` : "Aus", 'data-s="pvon"', `<span class="sw${PV.on ? " on" : ""}" aria-hidden="true"></span>`)}
       ${row(PV.btn ? "visibility" : "visibility_off", "Auge in der Leiste unten", PV.btn ? "An – Schnellschalter in der Leiste unten sichtbar" : "Aus – schaltest du hier oder mit Strg+Umschalt+P um", 'data-s="pvbtn"', `<span class="sw${PV.btn ? " on" : ""}" aria-hidden="true"></span>`)}
@@ -7820,7 +7949,7 @@ function redrawSett() {
       ${row("account_circle", "Namen und Bilder unscharf", PV.names ? "An – auch Namen und Profilbilder" : "Aus", 'data-s="pvnames"', `<span class="sw${PV.names ? " on" : ""}" aria-hidden="true"></span>`)}
       ${row("power_settings_new", "Beim Öffnen an", PV.start ? "An – nach jedem Start und Neuladen ist der Modus an" : "Aus", 'data-s="pvstart"', `<span class="sw${PV.start ? " on" : ""}" aria-hidden="true"></span>`)}
       ${(() => { const ids = Object.keys(PV.chats || {}), on = ids.filter((id) => PV.chats[id]).length; return ids.length ? row("tune", "Einzelne Chats", esc([on && `${on} immer unscharf`, ids.length - on && `${ids.length - on} nie unscharf`].filter(Boolean).join(" · ")), 'data-s="pvchats"', '<span class="ms" aria-hidden="true">chevron_right</span>') : ""; })()}
-      <p class="ihint">Antippen zeigt eine Nachricht kurz (öffnet dabei nichts), am PC reicht die Maus drüber. Wechselst du die App oder den Tab, ist sofort alles wieder unscharf. Benachrichtigungen zeigen dann nur „Neue Nachricht von …“. Eingabefeld und Entwürfe bleiben lesbar. Einzelne Chats stellst du über den Namen oben im Chat → Aussehen → „Privat-Modus“ auf immer oder nie unscharf. Gilt auf allen deinen Geräten, in der App wie auf der Webseite.</p></div>`,
+      <p class="ihint">Antippen zeigt eine Nachricht kurz (öffnet dabei nichts), am PC reicht die Maus drüber. Wechselst du die App oder den Tab, ist sofort alles wieder unscharf. Benachrichtigungen zeigen dann nur „Neue Nachricht von …“. Eingabefeld und Entwürfe bleiben lesbar. Einzelne Chats stellst du über den Namen oben im Chat → ⋮ → Einstellungen → „Hintergrund &amp; Privat-Modus“ auf immer oder nie unscharf. Gilt auf allen deinen Geräten, in der App wie auf der Webseite.</p></div>`,
     untis: `<div class="icard"><small>WebUntis</small>
       ${UNTIS.on ? row("school", `Verbunden als ${esc(UNTIS.user || "")}`, esc([UNTIS.school, UNTIS.error ? `Gerade nicht erreichbar: ${UNTIS.error}` : `${UNTIS.items.length} ${UNTIS.items.length === 1 ? "Chat" : "Chats"}, ${UNTIS.teachers.length} Lehrkräfte`].filter(Boolean).join(" · ")), 'data-s="untis"')
         + row("logout", "Abmelden", "Die Lehrer-Chats verschwinden aus der Liste", 'data-s="untisoff"')

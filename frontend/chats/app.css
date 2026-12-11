@@ -447,6 +447,8 @@ body.kb .composer, body.kb .recbar { padding-bottom: 8px; }
 .avw.big .nbadge { width: 22px; height: 22px; font-size: 11px; right: -2px; bottom: -2px; box-shadow: 0 0 0 3px var(--surface-highest); }
 .topanel { padding: 4px 12px 2px; display: flex; flex-direction: column; gap: 8px; animation: slideup .22s var(--ease-out, ease); }
 .to-h { font-size: 15px; padding: 6px 6px 2px; color: var(--on-surface); }
+.to-h.to-ro { display: flex; align-items: center; gap: 6px; font-size: 12.5px; opacity: .7; padding-top: 8px; }
+.to-h.to-ro .ms { font-size: 16px; }
 .to-card { display: flex; align-items: center; gap: 16px; width: 100%; padding: 12px 16px; border: 0; border-radius: 22px; background: var(--surface-highest); color: var(--on-surface); font: inherit; text-align: left; cursor: pointer;
   transition: background-color .15s, transform .12s var(--ease-out, ease); }
 .to-card:active { transform: scale(.98); }
@@ -2407,3 +2409,12 @@ details[open]::details-content { height: auto; opacity: 1; }
 .sheet.rowm .rmq.rmfl button { height: 52px; flex-direction: row; gap: 8px; font-size: 13.5px; }
 .sheet.rowm .rmq.rmfl button.on { background: var(--container); color: var(--on-container); }
 @media (prefers-reduced-motion: reduce) { .row.swend > *, .row.swp::before { transition: none; } }
+/* Kurzfassung der Statistiken auf der Kontaktinfo (ganze Karte öffnet …/info/statistik) */
+.ist-mini { display: block; width: 100%; text-align: left; font: inherit; color: inherit; border: 0; cursor: pointer; }
+.ist-mini .ichev { color: var(--muted); font-size: 20px; }
+.ist-mini .ist-sec { padding-bottom: 8px; }
+.ist-cells { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; padding: 0 4px 4px; }
+.ist-cell { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 2px; padding: 10px 6px; border-radius: 14px; background: var(--surface-highest); min-width: 0; }
+.ist-cell b { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ist-cell small { color: var(--muted); font-size: 11px; line-height: 1.25; overflow-wrap: anywhere; }
+.info.hasbg .ist-cell { background: color-mix(in srgb, var(--surface-highest) 72%, transparent); }

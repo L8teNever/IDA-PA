@@ -109,6 +109,10 @@ fn store_schema(c: &Connection) -> Result<(), rusqlite::Error> {
     c.execute_batch("CREATE TABLE IF NOT EXISTS chat_names (chat TEXT PRIMARY KEY, name TEXT NOT NULL)")?;
     c.execute_batch("CREATE TABLE IF NOT EXISTS chat_avatars (chat TEXT PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL, v INTEGER NOT NULL)")?;
     c.execute_batch("CREATE TABLE IF NOT EXISTS merges (chat TEXT PRIMARY KEY, grp TEXT, title TEXT, network TEXT, pos INTEGER)")?;
+    // noreply = 1: Chat wird im gemeinsamen Verlauf nur mitgelesen, darüber wird nicht geantwortet (weder von Hand noch automatisch)
+    if !columns(c, "merges")?.iter().any(|x| x == "noreply") {
+        c.execute_batch("ALTER TABLE merges ADD COLUMN noreply INTEGER DEFAULT 0")?;
+    }
     c.execute_batch("CREATE TABLE IF NOT EXISTS merge_meta (grp TEXT PRIMARY KEY, name TEXT DEFAULT '', avatar TEXT DEFAULT '', send TEXT DEFAULT '')")?;
     c.execute_batch("CREATE TABLE IF NOT EXISTS drafts (chat TEXT PRIMARY KEY, text TEXT NOT NULL, at REAL NOT NULL)")?;
     c.execute_batch("CREATE TABLE IF NOT EXISTS bookmarks (chat TEXT, id TEXT, at TEXT DEFAULT '', saved REAL, note TEXT DEFAULT '', msg TEXT DEFAULT '{}', PRIMARY KEY (chat, id))")?;
