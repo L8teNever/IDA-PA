@@ -61,8 +61,8 @@ class PipelineSession:
         self._filler_said = False
         self.quiet = False  # Lautsprecher: keine Floskeln („Moment.“, „Mach ich.“), Stille bis die Antwort da ist
         self.vad = None if client_vad else EnergyVad(config_from_settings(settings))
-        self.model = f"{engine.get('stt')} → {engine.get('llm')} → piper:{engine.get('piper_voice')}"
-        self.voice = str(engine.get("piper_voice") or "de_DE-thorsten-high")
+        self.voice = speech.voice_id(engine)
+        self.model = f"{engine.get('stt')} → {engine.get('llm')} → {self._tts_name()}"
         self.speed = float(engine.get("piper_speed") or 1.0)
         self.closed = False
         self.transcript: list[dict] = []
@@ -98,16 +98,22 @@ class PipelineSession:
         self._tts_ms = 0
 
     # ---------- setup ----------
+    def _tts_name(self) -> str:
+        return self.voice.replace("nvidia:Magpie-Multilingual.", "nvidia:") if self.voice.startswith("nvidia:") else f"piper:{self.voice}"
+
     async def open(self) -> None:
         if self.engine.get("stt") == speech.GOOGLE_STT:
             if not self.s.google_stt_key:
                 raise speech.SpeechError("Für die Erkennung über Google fehlt GOOGLE_STT_API_KEY in .env")
         elif not (self.s.cf_ai_account and self.s.cf_ai_token):
             raise speech.SpeechError("Für die eigene Kette fehlt der Cloudflare-Zugang (CLOUDFLARE_AI_ACCOUNT_ID und CLOUDFLARE_AI_TOKEN in .env)")
-        if not self.s.piper_url:
+        if self.voice.startswith("nvidia:"):
+            if not self.s.nvidia_api_key:
+                raise speech.SpeechError("Für die Nvidia-Stimme fehlt NVIDIA_API_KEY in .env")
+        elif not self.s.piper_url:
             raise speech.SpeechError("Für die eigene Kette fehlt Piper (PIPER_URL)")
         info = await self.brain.open(self.instructions, warm=self.oneshot or self.warm)
-        self.model = f"{self.engine.get('stt')} → {info.get('model')} → piper:{self.voice}"
+        self.model = f"{self.engine.get('stt')} → {info.get('model')} → {self._tts_name()}"
         log.info("Eigene Kette %s: %s", self.call_id, self.model)
         self._spawn(self._stt_worker())
         self._spawn(self._turn_worker())

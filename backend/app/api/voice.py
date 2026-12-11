@@ -1,5 +1,6 @@
 """Stella / live voice. Internal routes for the voice container (header x-voice-secret) and two for the web app:
 a short-lived ticket for the live conversation in the browser and the list of recent calls."""
+import asyncio
 import hashlib
 import hmac
 import json
@@ -201,6 +202,7 @@ class VoiceUpdate(BaseModel):
     fast_llm: str | None = None  # Workers-AI-Modell der schnellen Kette
     tts: str | None = None
     piper_voice: str | None = None
+    nvidia_voice: str | None = None
     piper_speed: float | None = None
 
 
@@ -307,6 +309,44 @@ async def piper_sample(voice: str, speed: float = 1.0):
     if r.status_code != 200:
         raise Invalid(f"Piper: {r.text[:200]}")
     return Response(r.content, media_type="audio/wav", headers={"cache-control": "private, max-age=86400"})
+
+
+@router.get("/api/v1/voice/nvidia/voices")
+async def nvidia_voices():
+    """Deutsche Stimmen von Nvidias Magpie TTS (gehosteter kostenloser Zugang)."""
+    from ..voice import speech  # noqa: PLC0415
+    s = get_settings()
+    if not s.nvidia_api_key:
+        raise Invalid("Nvidia ist nicht eingerichtet (NVIDIA_API_KEY)")
+    try:
+        names = await asyncio.to_thread(speech.nvidia_voices, s)
+    except speech.SpeechError as e:
+        raise Invalid(str(e)) from e
+    return {"voices": [{"key": n, "name": n.replace("Magpie-Multilingual.DE-DE.", "").replace(".", " · ")} for n in names
+                       if voice_engine.NVIDIA_KEY.match(n)], "default": voice_engine.DEFAULT_NVIDIA_VOICE}
+
+
+@router.get("/api/v1/voice/nvidia/sample/{voice}")
+async def nvidia_sample(voice: str):
+    """Hörprobe einer Nvidia-Stimme (WAV) – misst nebenbei, wie lange der Server braucht (Header x-tts-ms)."""
+    import io  # noqa: PLC0415
+    import wave  # noqa: PLC0415
+    from ..voice import speech  # noqa: PLC0415
+    s = get_settings()
+    if not s.nvidia_api_key:
+        raise Invalid("Nvidia ist nicht eingerichtet (NVIDIA_API_KEY)")
+    if not voice_engine.NVIDIA_KEY.match(voice):
+        raise Invalid(f"Ungültige Nvidia-Stimme: {voice}")
+    t0 = time.monotonic()
+    try:
+        pcm = await asyncio.to_thread(speech._nvidia_call, s, PIPER_SAMPLE, voice)
+    except speech.SpeechError as e:
+        raise Invalid(str(e)) from e
+    ms = int((time.monotonic() - t0) * 1000)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(speech.NVIDIA_RATE); w.writeframes(pcm)
+    return Response(buf.getvalue(), media_type="audio/wav", headers={"x-tts-ms": str(ms), "cache-control": "private, max-age=86400"})
 
 
 @router.get("/api/v1/voice/samples/{voice_name}")

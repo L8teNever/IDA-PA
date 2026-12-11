@@ -56,6 +56,27 @@ export async function render(el) {
     } catch (err) { toast(`Nicht gespeichert: ${err.message}`); }
   };
 
+  let nvVoices = null;
+  const loadNvidia = async () => {
+    if (nvVoices || !eng.status.nvidia) return;
+    try { nvVoices = (await api.get("/voice/nvidia/voices")).voices || []; }
+    catch (err) { nvVoices = []; toast(err.message); }
+    draw();
+  };
+  const nvidiaHtml = () => {
+    const intro = `<p class="sub-intro" style="margin:10px 0 0">Magpie TTS von Nvidia (Cloud). Mit ▶ hörst du eine Stimme an, „Wählen“ übernimmt sie. Die Stimme gilt für alle Gespräche, auch am Lautsprecher und am Telefon.</p>`;
+    if (!eng.status.nvidia) return intro;
+    if (nvVoices === null) return `${intro}<div class="sub-intro">Lade Nvidia-Stimmen …</div>`;
+    const list = nvVoices.length ? nvVoices : [{ key: eng.nvidia_voice, name: eng.nvidia_voice.split(".").slice(2).join(" · ") }];
+    return `${intro}<div class="voice-grid">${list.map((v) => {
+      const on = v.key === eng.nvidia_voice, playing = currentPlayingId === v.key;
+      return `<div class="voice-card ${on ? "active" : ""}"><div class="voice-info"><div class="voice-head"><span class="voice-name">${esc(v.name)}</span><span class="voice-gender">Deutsch</span></div>
+        <span class="voice-desc">${esc(v.key)}</span></div><div class="voice-actions">
+        <button class="voice-play-btn ${playing ? "playing" : ""}" data-play="${esc(v.key)}" data-url="/api/v1/voice/nvidia/sample/${encodeURIComponent(v.key)}" aria-label="Anhören"><span class="ms">${playing ? "stop" : "play_arrow"}</span></button>
+        <button class="voice-select-btn" data-nvpick="${esc(v.key)}"><span class="ms">${on ? "check" : "radio_button_unchecked"}</span><span>${on ? "Gewählt" : "Wählen"}</span></button></div></div>`;
+    }).join("")}</div>`;
+  };
+
   const loadPiper = async () => {
     if (piperVoices || !eng.status.piper) return;
     try { piperVoices = (await api.get("/voice/piper/voices?lang=de")).voices || []; }
@@ -67,11 +88,13 @@ export async function render(el) {
     const box = $("stellaEngine");
     if (!box) return;
     const fast = eng.engine === "fast";
+    const nv = eng.tts === "nvidia";
     const pipe = eng.engine === "pipeline" || fast;
     const sttProv = fast ? "cloudflare" : eng.stt_models.find((m) => m.id === eng.stt)?.provider || "cloudflare";
     const missing = [sttProv === "google" && !eng.status.google && "Google-Zugang: <code>GOOGLE_STT_API_KEY</code> (API-Schlüssel eines Google-Cloud-Projekts mit aktivierter „Cloud Speech-to-Text API“) in der .env",
       (sttProv === "cloudflare" || fast) && !eng.status.cloudflare && "Cloudflare-Zugang: <code>CLOUDFLARE_AI_ACCOUNT_ID</code> und <code>CLOUDFLARE_AI_TOKEN</code> (API-Token mit dem Recht „Workers AI“) in der .env",
-      !eng.status.piper && "Piper-Dienst: <code>PIPER_URL</code> (im Stack <code>http://piper:8000</code>)"].filter(Boolean);
+      eng.tts === "nvidia" && !eng.status.nvidia && "Nvidia-Zugang: <code>NVIDIA_API_KEY</code> (kostenloser Schlüssel von build.nvidia.com, beginnt mit nvapi-) in der .env",
+      eng.tts !== "nvidia" && !eng.status.piper && "Piper-Dienst: <code>PIPER_URL</code> (im Stack <code>http://piper:8000</code>)"].filter(Boolean);
     box.innerHTML = `
       <p class="sub-intro">Wie Stella zuhört, denkt und spricht – im Live-Gespräch, am Lautsprecher und am Telefon.</p>
       <div class="seg" id="sEng">${eng.engines.map((e) => `<button type="button" data-e="${e.id}" class="${e.id === eng.engine ? "on" : ""}">${esc(e.name)}</button>`).join("")}</div>
@@ -98,7 +121,7 @@ export async function render(el) {
       <label class="fld"><span>Modell (Standard: Haiku – schnell und sparsam)</span><select id="sLlm">${eng.llm_models.map((m) => `<option value="${esc(m.id)}" ${m.id === eng.llm ? "selected" : ""}>${esc(m.name)}</option>`).join("")}</select></label>`}
       <div class="sgrp" style="margin-top:18px">3 · Sprechen</div>
       <div class="seg" id="sTts">${eng.tts_engines.map((t) => `<button type="button" data-t="${t.id}" class="${t.id === eng.tts ? "on" : ""}">${esc(t.name)}</button>`).join("")}</div>
-      <div class="srow"><span class="smain"><b>Tempo</b><small>1,0 = normal</small></span><div class="seg" id="sSpeed" style="margin:0">${SPEEDS.map((v) => `<button type="button" data-v="${v}" class="${v === eng.piper_speed ? "on" : ""}">${String(v.toFixed(1)).replace(".", ",")}</button>`).join("")}</div></div>
+      ${nv ? nvidiaHtml() : `<div class="srow"><span class="smain"><b>Tempo</b><small>1,0 = normal</small></span><div class="seg" id="sSpeed" style="margin:0">${SPEEDS.map((v) => `<button type="button" data-v="${v}" class="${v === eng.piper_speed ? "on" : ""}">${String(v.toFixed(1)).replace(".", ",")}</button>`).join("")}</div></div>
       <p class="sub-intro" style="margin:10px 0 0">Mit ▶ hörst du jede Stimme vorher an, „Wählen“ übernimmt sie.${fast ? " Bei „Schnell“ zählt auch das Tempo: Stimmen mit „schnell“ sind nach rund 0,7 s zu hören, „langsam“ (hohe Qualität) braucht bis zu 4 s pro Satz." : ""}</p>
       <div id="piperList" class="voice-grid">${!eng.status.piper ? "" : piperVoices === null ? `<div class="sub-intro">Lade Piper-Stimmen …</div>` : sortVoices(piperVoices, fast).map((v) => {
         const on = v.key === eng.piper_voice, playing = currentPlayingId === v.key;
@@ -114,7 +137,7 @@ export async function render(el) {
             <button class="voice-select-btn" data-pick="${esc(v.key)}"><span class="ms">${on ? "check" : "radio_button_unchecked"}</span><span>${on ? "Gewählt" : "Wählen"}</span></button>
           </div>
         </div>`;
-      }).join("")}</div>` : ""}`;
+      }).join("")}</div>`}` : ""}`;
     $("sEng").onclick = (e) => { const b = e.target.closest("[data-e]"); if (b && b.dataset.e !== eng.engine) save({ engine: b.dataset.e }); };
     $("stellaContent").style.display = pipe ? "none" : "block";
     if (!pipe) return;
@@ -122,10 +145,11 @@ export async function render(el) {
     if ($("sLlm")) $("sLlm").onchange = (e) => save({ llm: e.target.value });
     box.querySelectorAll("[data-fl]").forEach((c) => (c.onclick = () => c.dataset.fl !== eng.fast_llm && save({ fast_llm: c.dataset.fl })));
     $("sTts").onclick = (e) => { const b = e.target.closest("[data-t]"); if (b && b.dataset.t !== eng.tts) save({ tts: b.dataset.t }); };
-    $("sSpeed").onclick = (e) => { const b = e.target.closest("[data-v]"); if (b && +b.dataset.v !== eng.piper_speed) save({ piper_speed: +b.dataset.v }); };
+    if ($("sSpeed")) $("sSpeed").onclick = (e) => { const b = e.target.closest("[data-v]"); if (b && +b.dataset.v !== eng.piper_speed) save({ piper_speed: +b.dataset.v }); };
     box.querySelectorAll("[data-play]").forEach((b) => (b.onclick = () => togglePlay(b.dataset.play, b.dataset.url, draw)));
     box.querySelectorAll("[data-pick]").forEach((b) => (b.onclick = () => b.dataset.pick !== eng.piper_voice && save({ piper_voice: b.dataset.pick })));
-    loadPiper();
+    box.querySelectorAll("[data-nvpick]").forEach((b) => (b.onclick = () => b.dataset.nvpick !== eng.nvidia_voice && save({ nvidia_voice: b.dataset.nvpick })));
+    if (eng.tts === "nvidia") loadNvidia(); else loadPiper();
   };
   draw();
   drawGemini(data);

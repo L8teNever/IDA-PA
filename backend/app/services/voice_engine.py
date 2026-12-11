@@ -48,7 +48,11 @@ STT_MODELS = [
 ]
 TTS_ENGINES = [
     {"id": "piper", "name": "Piper (lokal)", "description": "Läuft im Stack auf dem Prozessor, kostet nichts. Stimme frei wählbar."},
+    {"id": "nvidia", "name": "Nvidia (Cloud)", "description": "Magpie TTS Multilingual von build.nvidia.com: natürlichere deutsche Stimmen auf Nvidias Grafikkarten. Braucht Internet und NVIDIA_API_KEY."},
 ]
+DEFAULT_NVIDIA_VOICE = "Magpie-Multilingual.DE-DE.Aria"
+NVIDIA_KEY = re.compile(r"^Magpie-Multilingual\.[A-Za-z]{2}-[A-Za-z]{2}\.[\w.]{1,40}$")
+NVIDIA_PREFIX = "nvidia:"
 DEFAULT_PIPER_VOICE = "de_DE-thorsten-high"
 PIPER_KEY = re.compile(r"^[a-z]{2,3}_[A-Z]{2}-[\w]+-(x_low|low|medium|high)$")
 
@@ -66,6 +70,7 @@ def _clean(raw: dict | None) -> dict:
         "llm": str(r.get("llm") or "") or default_llm(),
         "fast_llm": r.get("fast_llm") if r.get("fast_llm") in {m["id"] for m in FAST_LLMS} else FAST_LLMS[0]["id"],
         "tts": r.get("tts") if r.get("tts") in {t["id"] for t in TTS_ENGINES} else "piper",
+        "nvidia_voice": r.get("nvidia_voice") if NVIDIA_KEY.match(str(r.get("nvidia_voice") or "")) else DEFAULT_NVIDIA_VOICE,
         "piper_voice": r.get("piper_voice") if PIPER_KEY.match(str(r.get("piper_voice") or "")) else DEFAULT_PIPER_VOICE,
     }
     try:
@@ -81,7 +86,7 @@ async def get(db: AsyncSession) -> dict:
 
 async def update(db: AsyncSession, patch: dict) -> dict:
     cur = await get(db)
-    for k in ("engine", "stt", "llm", "fast_llm", "tts", "piper_voice", "piper_speed"):
+    for k in ("engine", "stt", "llm", "fast_llm", "tts", "piper_voice", "nvidia_voice", "piper_speed"):
         if k not in patch or patch[k] is None:
             continue
         v = patch[k]
@@ -98,6 +103,8 @@ async def update(db: AsyncSession, patch: dict) -> dict:
             if providers.of_model(v) != "claude":
                 raise Invalid("Für Stella geht hier nur ein Claude-Modell")
             providers.check_model(v)
+        if k == "nvidia_voice" and not NVIDIA_KEY.match(str(v)):
+            raise Invalid(f"Ungültige Nvidia-Stimme: {v}")
         if k == "piper_voice" and not PIPER_KEY.match(str(v)):
             raise Invalid(f"Ungültige Piper-Stimme: {v}")
         cur[k] = v
@@ -109,4 +116,4 @@ async def update(db: AsyncSession, patch: dict) -> dict:
 def status() -> dict:
     """Was für die Kette eingerichtet ist (ohne Geheimnisse)."""
     s = get_settings()
-    return {"cloudflare": bool(s.cf_ai_account and s.cf_ai_token), "google": bool(s.google_stt_key), "piper": bool(s.piper_url)}
+    return {"cloudflare": bool(s.cf_ai_account and s.cf_ai_token), "google": bool(s.google_stt_key), "piper": bool(s.piper_url), "nvidia": bool(s.nvidia_api_key)}

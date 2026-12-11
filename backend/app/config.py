@@ -143,6 +143,10 @@ class Settings(BaseSettings):
     voice_web_vad_rms: int = 120
     # Stella im Modus „Eigene Kette“ (Einstellungen → Stella): Cloudflare Workers AI erkennt die Sprache, Claude antwortet, Piper spricht
     piper_url: str = ""  # z. B. http://piper:8000; leer = Kette ohne Sprachausgabe nicht nutzbar
+    # Sprachausgabe „Nvidia“ (Magpie TTS Multilingual, kostenloser Zugang von build.nvidia.com; Schlüssel beginnt mit nvapi-)
+    nvidia_api_key: str = ""
+    nvidia_tts_server: str = "grpc.nvcf.nvidia.com:443"
+    nvidia_tts_function_id: str = "877104f7-e885-42b9-8de8-f6e4c6303969"
     cloudflare_ai_account_id: str = ""  # leer = CLOUDFLARE_ACCOUNT_ID
     cloudflare_ai_token: str = ""  # API-Token mit dem Recht „Workers AI“; leer = CLOUDFLARE_API_TOKEN
     cloudflare_account_id: str = ""
