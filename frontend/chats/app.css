@@ -2418,3 +2418,29 @@ details[open]::details-content { height: auto; opacity: 1; }
 .ist-cell b { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ist-cell small { color: var(--muted); font-size: 11px; line-height: 1.25; overflow-wrap: anywhere; }
 .info.hasbg .ist-cell { background: color-mix(in srgb, var(--surface-highest) 72%, transparent); }
+
+/* Teilen aus anderen Apps: Vorschau, „Zuletzt“-Kreise, Nachricht dazu, zwei Knöpfe */
+.fwd-prev { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px; border-radius: 18px; background: var(--surface-high); }
+.sp-th { flex: none; width: 48px; height: 48px; border-radius: 12px; overflow: hidden; display: grid; place-items: center; background: var(--surface-highest); color: var(--muted); }
+.sp-th img { width: 100%; height: 100%; object-fit: cover; }
+.sp-more { font-size: 14px; font-weight: 600; }
+.sp-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sp-t b { font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-t small { color: var(--muted); font-size: 12px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.fwd-recent { flex: none; display: flex; gap: 12px; overflow-x: auto; scrollbar-width: none; padding: 4px 2px; }
+.fwd-recent[hidden], .fwd-sec[hidden] { display: none; }
+.fwd-rc { flex: none; width: 60px; display: flex; flex-direction: column; align-items: center; gap: 4px; background: none; border: 0; padding: 0; color: var(--on-surface); }
+.fwd-rc small { max-width: 60px; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fwd-rav { position: relative; display: block; width: 52px; height: 52px; }
+.fwd-rav .av { width: 52px !important; height: 52px !important; }
+.fwd-rav .pk { position: absolute; right: -4px; bottom: -4px; width: 22px; height: 22px; background: var(--surface); }
+.fwd-rav .pk .ms { font-size: 15px !important; }
+.fwd-rav .pk.on { background: var(--accent); }
+.fwd-rc:not(.on) .fwd-rav .pk { display: none; }
+.fwd-sec { flex: none; font-size: 12px; font-weight: 600; color: var(--muted); padding: 2px 6px; }
+.fwd-note { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 14px; height: 44px; border-radius: 22px; background: var(--surface-high); color: var(--muted); }
+.fwd-note input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--on-surface); font: inherit; font-size: 15px; }
+.fwd-btns { flex: none; display: flex; gap: 8px; }
+.fwd-btns .fwd-go { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet .fwd-alt { flex: none; width: auto; height: 56px; padding: 0 18px; border-radius: 28px; background: var(--surface-high); color: var(--on-surface); font-size: 15px; justify-content: center; }
+.fwd-alt[hidden] { display: none; }

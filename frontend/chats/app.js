@@ -5839,15 +5839,20 @@ function forwardPick(m) {
 const pickAv = (c) => netAv({ title: c.title, id: c.av || c.id, network: c.network, merged: c.merged });
 const pickSub = (c) => c.merged ? `Zusammengeführt · ${c.merged.map((x) => netName(x.network)).join(", ")}` : netName(c.network);
 const tick = (on) => `<span class="pk ${on ? "on" : ""}"><span class="ms">check</span></span>`;
-function chatPick({ title, verb, tail = "", skip = new Set(), multi = false, from = null }, done) {
+// preview: HTML über der Liste (was geteilt wird) · note: Feld „Nachricht dazu“ · recent: oben die letzten Chats als Kreise zum schnellen Antippen
+// named: Knopf nennt bei Mehrfachauswahl den Namen (1 Chat) bzw. die Anzahl · alt: zweiter Knopf, nur bei genau einem gewählten Chat
+function chatPick({ title, verb, tail = "", skip = new Set(), multi = false, from = null, preview = "", note = false, recent = false, named = false, alt = null }, done) {
   closeMenu();
   const d = document.createElement("div");
   d.className = "ctx"; d.id = "ctx";
   d.innerHTML = `<div class="ctx-back"></div><div class="sheet fwd"><div class="fwd-top"><b>${esc(title)}</b><button class="icon-btn" data-x="close" aria-label="Abbrechen"><span class="ms">close</span></button></div>
+    ${preview ? `<div class="fwd-prev">${preview}</div>` : ""}
     ${multi ? '<div class="fwd-chips" hidden></div>' : ""}
-    <label class="search"><span class="ms">search</span><input type="search" placeholder="Chat suchen" autocomplete="off"></label><div class="fwd-list"></div>
-    <button class="btn fwd-go" disabled>${esc(verb)}</button></div>`;
-  const list = d.querySelector(".fwd-list"), inp = d.querySelector("input"), goBtn = d.querySelector(".fwd-go");
+    <label class="search"><span class="ms">search</span><input type="search" placeholder="Chat suchen" autocomplete="off"></label>${recent ? '<div class="fwd-recent"></div><div class="fwd-sec">Alle Chats</div>' : ""}<div class="fwd-list"></div>
+    ${note ? '<label class="fwd-note"><span class="ms">edit_note</span><input type="text" placeholder="Nachricht dazu (optional)" autocomplete="off" enterkeyhint="send"></label>' : ""}
+    <div class="fwd-btns">${alt ? `<button class="btn fwd-alt" hidden>${esc(alt)}</button>` : ""}<button class="btn fwd-go" disabled>${esc(verb)}</button></div></div>`;
+  const list = d.querySelector(".fwd-list"), inp = d.querySelector(".search input"), goBtn = d.querySelector(".fwd-go"), altBtn = d.querySelector(".fwd-alt"), noteIn = d.querySelector(".fwd-note input");
+  const recBox = d.querySelector(".fwd-recent"), recSec = d.querySelector(".fwd-sec");
   let items = [], pick = null, t, seq = 0;
   const picks = new Map();   // Mehrfachauswahl (Zusammenführen): bleibt auch beim Suchen erhalten
   const on = (c) => (multi ? picks.has(c.id) : pick?.id === c.id);
@@ -5862,6 +5867,19 @@ function chatPick({ title, verb, tail = "", skip = new Set(), multi = false, fro
     list.innerHTML = items.length ? items.map((c) => `<button class="fwd-row ${on(c) ? "on" : ""}" data-id="${esc(c.id)}">${pickAv(c)}
       <span class="fwd-t">${esc(clean(c.title))}<small>${esc(pickSub(c))}</small></span>${tick(on(c))}</button>`).join("")
       : '<div class="empty">Nichts gefunden.</div>';
+    if (recBox) {   // Zuletzt: die ersten Chats der Liste als Kreise, nur ohne Suche
+      const rec = inp.value.trim() ? [] : base().slice(0, 8);
+      recBox.hidden = recSec.hidden = !rec.length;
+      recBox.innerHTML = rec.map((c) => `<button class="fwd-rc ${on(c) ? "on" : ""}" data-id="${esc(c.id)}" title="${esc(clean(c.title))}"><span class="fwd-rav">${pickAv(c)}${tick(on(c))}</span><small>${esc(clean(c.title).split(/\s+/)[0])}</small></button>`).join("");
+    }
+    if (altBtn) altBtn.hidden = !(multi ? picks.size === 1 : pick);
+    if (multi && named) {
+      const n = picks.size, one = [...picks.values()][0];
+      goBtn.disabled = !n; goBtn.textContent = !n ? "Chats auswählen" : n === 1 ? `${verb} ${clean(one.title)}${tail}` : `${verb} ${n} Chats${tail}`;
+      const chips = d.querySelector(".fwd-chips");
+      chips.innerHTML = [...picks.values()].map((c) => `<button class="fchip" data-un="${esc(c.id)}">${pickAv(c)}<span>${esc(clean(c.title))}</span><span class="ms">close</span></button>`).join("");
+      chips.hidden = !n; return;
+    }
     if (multi) {   // oben die Auswahl als Chips: der Ausgangschat fest, die gewählten zum Wieder-Abwählen
       const chips = d.querySelector(".fwd-chips");
       chips.innerHTML = (from ? `<span class="fchip base">${pickAv(from)}<span>${esc(clean(from.title))}</span></span>` : "")
@@ -5893,16 +5911,18 @@ function chatPick({ title, verb, tail = "", skip = new Set(), multi = false, fro
     if (e.target.closest("[data-x=close]") || e.target.classList.contains("ctx-back")) return closeMenu();
     const un = e.target.closest("[data-un]");
     if (un) { picks.delete(un.dataset.un); return draw(); }
-    const r = e.target.closest(".fwd-row");
+    const r = e.target.closest(".fwd-row, .fwd-rc");
     if (r) {
-      const c = items.find((x) => x.id === r.dataset.id) || null;
+      const c = items.find((x) => x.id === r.dataset.id) || base().find((x) => x.id === r.dataset.id) || null;
       if (multi && c) { if (picks.has(c.id)) picks.delete(c.id); else picks.set(c.id, c); } else pick = c;
       return draw();
     }
-    if (!e.target.closest(".fwd-go") || (multi ? !picks.size : !pick)) return;
+    const useAlt = !!e.target.closest(".fwd-alt");
+    if ((!e.target.closest(".fwd-go") && !useAlt) || (multi ? !picks.size : !pick)) return;
     const to = multi ? [...picks.values()] : pick;
-    closeMenu(); done(to);
+    closeMenu(); done(to, { note: noteIn?.value.trim() || "", alt: useAlt });
   });
+  noteIn?.addEventListener("keydown", (e) => { if (e.key === "Enter" && !goBtn.disabled) { e.preventDefault(); goBtn.click(); } });
   document.body.append(d);
   if (matchMedia("(pointer: fine)").matches) inp.focus();
 }
@@ -7325,24 +7345,63 @@ async function shareFile(i, f) {
   }
   return parts.length ? new File(parts, f.name || "datei", { type: f.mime || "" }) : null;
 }
+// Ziel beim direkten Senden an einen Chat ohne ihn zu öffnen: zusammengeführt → eingestellte App, sonst die zuletzt aktive (nie „nur mitlesen“)
+function shareTo(c) {
+  if (!c.merged) return c.id;
+  const ok = replyable(c), g = grpOf(c.id);
+  if (g?.send && ok.some((x) => x.id === g.send)) return g.send;
+  return ([...ok].sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")))[0] || c.merged[0]).id;
+}
+async function shareSend(c, text, files) {
+  const to = shareTo(c);
+  if (!files.length) return api(`/chats/${encodeURIComponent(to)}/send`, { method: "POST", body: JSON.stringify({ text }) });
+  for (let i = 0; i < files.length; i++) {   // der Text kommt als Beschriftung an die erste Datei
+    const fd = new FormData(); fd.append("file", files[i], files[i].name || "datei");
+    if (i === 0 && text) fd.append("text", text);
+    const r = await fetch(`${API}/chats/${encodeURIComponent(to)}/upload`, { method: "POST", body: fd, credentials: "same-origin" });
+    if (!r.ok) { let m = `Fehler ${r.status}`; try { m = (await r.json()).detail || m; } catch {} throw new Error(m); }
+  }
+}
+function sharePreview(files, text) {
+  const thumbs = files.slice(0, 4).map((f, i) => {
+    const img = f.mime?.startsWith("image/") && NATIVE.shareChunk && f.size < 6e6 ? (() => { try { const b = NATIVE.shareChunk(i, 0, f.size); return b ? `<img alt="" src="data:${esc(f.mime)};base64,${b}">` : ""; } catch { return ""; } })() : "";
+    return `<span class="sp-th">${img || `<span class="ms">${f.mime?.startsWith("video/") ? "movie" : f.mime?.startsWith("audio/") ? "music_note" : f.mime?.startsWith("image/") ? "image" : "description"}</span>`}</span>`;
+  }).join("") + (files.length > 4 ? `<span class="sp-th sp-more">+${files.length - 4}</span>` : "");
+  const label = files.length ? (files.length === 1 ? files[0].name || "Datei" : `${files.length} Dateien`) : "";
+  return `${thumbs}<span class="sp-t">${label ? `<b>${esc(label)}</b>` : ""}${text ? `<small>${esc(text.length > 140 ? text.slice(0, 140) + "…" : text)}</small>` : ""}</span>`;
+}
 function shareCheck() {
   if (!NATIVE?.shareInfo) return;
   let d; try { d = JSON.parse(NATIVE.shareInfo() || "{}"); } catch { return; }
   const files = d.files || [], text = (d.text || "").trim();
   if (!files.length && !text) return;
   const what = files.length ? `${files.length} ${files.length > 1 ? "Dateien" : files[0].mime?.startsWith("image/") ? "Foto" : files[0].mime?.startsWith("video/") ? "Video" : "Datei"}` : "Link";
-  chatPick({ title: `Teilen (${what})`, verb: "An", tail: " schicken" }, async (to) => {
-    go(to.id);
-    for (let n = 0; n < 60 && !(S.id === to.id && $("#tray")); n++) await new Promise((r) => setTimeout(r, 100));   // bis der Chat offen ist
-    if (S.id !== to.id || !$("#tray")) return toast("Teilen ging nicht");
-    if (text) { const ta = $("#txt"); ta.value = ta.value.trim() ? `${ta.value.trim()} ${text}` : text; ta.dispatchEvent(new Event("input")); }
-    if (files.length) {
-      toast(files.length > 1 ? "Dateien werden geladen …" : "Wird geladen …");
-      const got = [];
-      for (let i = 0; i < files.length; i++) { const f = await shareFile(i, files[i]); if (f) got.push(f); }
-      if (got.length) trayAdd(got); else toast("Die geteilte Datei ließ sich nicht lesen");
+  const readAll = async () => { const got = []; for (let i = 0; i < files.length; i++) { const f = await shareFile(i, files[i]); if (f) got.push(f); } return got; };
+  chatPick({ title: `Teilen (${what})`, verb: "Senden an", multi: true, named: true, recent: true, note: true, alt: "Im Chat öffnen", preview: sharePreview(files, text) }, async (tos, { note, alt }) => {
+    const msg = [note, text].filter(Boolean).join("\n");
+    if (alt) {   // ein Chat, erst ansehen: Chat öffnen, Text ins Eingabefeld, Dateien in die Ablage
+      const to = tos[0];
+      go(to.id);
+      for (let n = 0; n < 60 && !(S.id === to.id && $("#tray")); n++) await new Promise((r) => setTimeout(r, 100));   // bis der Chat offen ist
+      if (S.id !== to.id || !$("#tray")) return toast("Teilen ging nicht");
+      if (msg) { const ta = $("#txt"); ta.value = ta.value.trim() ? `${ta.value.trim()} ${msg}` : msg; ta.dispatchEvent(new Event("input")); }
+      if (files.length) {
+        toast(files.length > 1 ? "Dateien werden geladen …" : "Wird geladen …");
+        const got = await readAll();
+        if (got.length) trayAdd(got); else toast("Die geteilte Datei ließ sich nicht lesen");
+      }
+      return NATIVE.shareClear?.();
     }
+    const who = tos.length === 1 ? clean(tos[0].title) : `${tos.length} Chats`;
+    toast(`Wird an ${who} geschickt …`);
+    const got = files.length ? await readAll() : [];
+    if (files.length && !got.length) { NATIVE.shareClear?.(); return toast("Die geteilte Datei ließ sich nicht lesen"); }
+    const res = await Promise.allSettled(tos.map((c) => shareSend(c, msg, got)));
     NATIVE.shareClear?.();
+    const bad = tos.filter((_, i) => res[i].status === "rejected");
+    loadChats({ quiet: true });
+    if (!bad.length) toast(`An ${who} geschickt`, tos.length === 1 ? () => go(tos[0].id) : undefined);
+    else toast(`Nicht geschickt an ${bad.map((c) => clean(c.title)).join(", ")}: ${res.find((r) => r.status === "rejected").reason?.message || "Fehler"}`);
   });
 }
 addEventListener("ida-share", () => shareCheck());   // App lief schon: „Teilen“ kommt als Ereignis
