@@ -604,7 +604,7 @@ def test_speaker_extras_only_for_device_ticket(monkeypatch):
     assert extra["device"] == "wohnzimmer" and extra["smart_home"] is True and len(extra["prompt"]) == 4000
     assert web.take_extra(t) is None  # nur einmal
     t2 = c.post("/device/ticket", headers=h).json()["ticket"]  # ohne Body: keine Extras, aber gültig
-    assert web.take_extra(t2) == {"device": "wohnzimmer", "prompt": "", "smart_home": False, "name": "", "voice": "", "oneshot": False, "announce": "", "spotify": "", "music_playing": False, "display": False, "timers": [], "volume": None}
+    assert web.take_extra(t2) == {"device": "wohnzimmer", "prompt": "", "smart_home": False, "name": "", "voice": "", "oneshot": False, "announce": "", "spotify": "", "music_playing": False, "display": False, "timers": [], "volume": None, "voice_routines": []}
     assert web.take_extra(web.make_ticket("geheim")) is None  # Tickets der App haben nie Extras
 
 
