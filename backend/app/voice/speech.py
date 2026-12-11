@@ -272,6 +272,8 @@ def _nvidia_auth(settings):
 def _nvidia_call(settings, text: str, voice: str) -> bytes:
     riva, auth = _nvidia_auth(settings)
     lang = voice.split(".")[1] if voice.count(".") >= 2 else "DE-DE"
+    ll, _, cc = lang.partition("-")
+    lang = f"{ll.lower()}-{cc.upper()}" if cc else lang.lower()  # Nvidia verlangt „de-DE“; „DE-DE“ endet in „Mapping failed“
     try:
         r = riva.client.SpeechSynthesisService(auth).synthesize(
             text, voice, language_code=lang, sample_rate_hz=NVIDIA_RATE, encoding=riva.client.AudioEncoding.LINEAR_PCM)
