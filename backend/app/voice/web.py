@@ -93,6 +93,12 @@ def speaker_extra(name: str, body: dict | None) -> dict:
             "music_playing": b.get("music_playing") is True,
             # IDA Station mit Display hängt dran (Werkzeug bildschirm_anzeigen)
             "display": b.get("display") is True,
+            # Routinen mit Sprachbefehl (Einstellungen → Lautsprecher → Routinen): id, Name, Sätze, Bedingung
+            "voice_routines": [{"id": re.sub(r"[^\w.-]", "", str(r.get("id") or ""))[:40], "name": re.sub(r"[\x00-\x1f]", "", str(r.get("name") or ""))[:60],
+                                "phrases": [re.sub(r"[\x00-\x1f]", " ", str(p))[:80] for p in (r.get("phrases") if isinstance(r.get("phrases"), list) else [])[:10]],
+                                "condition": re.sub(r"[\x00-\x1f]", " ", str(r.get("condition") or ""))[:300].strip()}
+                               for r in (b.get("voice_routines") if isinstance(b.get("voice_routines"), list) else [])[:30]
+                               if isinstance(r, dict) and r.get("id")],
             # laufende Timer/Wecker des Lautsprechers (für „wie lange noch?“)
             "timers": [{"label": re.sub(r"[\x00-\x1f]", "", str(t.get("label") or ""))[:40], "due": int(t.get("due") or 0),
                         "alarm": t.get("alarm") is True}

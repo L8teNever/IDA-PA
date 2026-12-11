@@ -16,6 +16,8 @@ const WHAT_ICON = { on: "toggle_on", off: "toggle_off", toggle: "sync_alt", paus
 
 // Vorlagen: ein Tipp, fertig
 const TEMPLATES = [
+  { name: "Gute Nacht, Rollläden runter", when: "said", scope: "here", phrases: ["gute Nacht"], condition: "es draußen dunkel ist", actions: [{ what: "ai", target: "here", text: "Fahre alle Rollläden herunter." }] },
+  { name: "Guten Morgen, Rollläden hoch", when: "said", scope: "here", phrases: ["guten Morgen"], condition: "es draußen schon hell ist", actions: [{ what: "ai", target: "here", text: "Fahre alle Rollläden hoch." }] },
   { name: "Gehe ich, Display aus", when: "went", scope: "here", actions: [{ what: "display_off", target: "here" }] },
   { name: "Gehe ich, Musik aus", when: "went", scope: "here", actions: [{ what: "pause", target: "here" }] },
   { name: "Komme ich, Display an", when: "came", scope: "here", actions: [{ what: "display_on", target: "here" }] },
@@ -27,7 +29,8 @@ const opt = (list, cur) => list.map(([v, l]) => `<option value="${esc(v)}" ${v =
 const hours = (cur) => opt(Array.from({ length: 24 }, (_, h) => [String(h), `${String(h).padStart(2, "0")}:00`]), String(cur));
 
 function summary(r, rooms, devices) {
-  const where = r.scope === "all" ? (r.when === "came" ? "an der ersten Station" : "an keiner Station mehr")
+  const where = r.when === "said" ? (r.rooms.length ? r.rooms.map((id) => rooms.find((x) => x.id === id)?.name || id).join(", ") : "an jeder Station")
+    : r.scope === "all" ? (r.when === "came" ? "an der ersten Station" : "an keiner Station mehr")
     : r.rooms.length ? r.rooms.map((id) => rooms.find((x) => x.id === id)?.name || id).join(", ") : "an jeder Station";
   const time = r.timed && r.from !== r.to ? ` · ${String(r.from).padStart(2, "0")}–${String(r.to).padStart(2, "0")} Uhr` : "";
   const acts = r.actions.map((a) => {
@@ -37,6 +40,10 @@ function summary(r, rooms, devices) {
     if (a.what === "ai") return `Stella: „${(a.text || "").length > 40 ? `${a.text.slice(0, 40)}…` : a.text || ""}“`;
     return label + (a.target === "all" ? " (alle)" : "");
   }).join(", ");
+  if (r.when === "said") {
+    const ph = (r.phrases || []).map((p) => `„${p}“`).join(", ") || "noch kein Satz";
+    return `Ich sage ${ph}${r.condition ? ` · nur wenn ${r.condition}` : ""} · ${where}${time} → ${acts || "noch nichts"}`;
+  }
   return `${r.when === "came" ? "Komme ich" : "Gehe ich"} · ${where}${time} → ${acts || "noch nichts"}`;
 }
 
@@ -63,18 +70,24 @@ function actionHtml(a, i, devices) {
 }
 
 function editorHtml(r, rooms, devices) {
+  const said = r.when === "said";
   const where = r._where || (r.scope === "all" ? "all" : r.rooms.length ? "some" : "each");
   return `<div class="pcard" id="rtEdit">
     <label class="fld"><span>Name</span><input data-r="name" value="${esc(r.name)}" placeholder="z. B. Gehe ich, Display aus" autocomplete="off"></label>
     <div class="fld-row">
-      <label class="fld"><span>Wann</span><select data-r="when">${opt([["came", "Wenn ich komme"], ["went", "Wenn ich gehe"]], r.when)}</select></label>
+      <label class="fld"><span>Wann</span><select data-r="when">${opt([["came", "Wenn ich komme"], ["went", "Wenn ich gehe"], ["said", "Wenn ich etwas sage"]], r.when)}</select></label>
       <label class="fld"><span>Wo</span><select data-r="where">${opt([["each", "an jeder Station einzeln"], ["some", "nur an bestimmten Stationen"],
-        ["all", r.when === "came" ? "überall: erste Station, die mich sieht" : "überall: wenn mich keine Station mehr sieht"]], where)}</select></label>
+        ...(said ? [] : [["all", r.when === "came" ? "überall: erste Station, die mich sieht" : "überall: wenn mich keine Station mehr sieht"]])], said && where === "all" ? "each" : where)}</select></label>
     </div>
+    ${said ? `<label class="fld"><span>Was ich sage (ein Satz pro Zeile)</span>
+      <textarea data-r="phrases" rows="3" maxlength="900" placeholder="gute Nacht&#10;ich gehe schlafen">${esc((r.phrases || []).join("\n"))}</textarea></label>
+      <label class="fld"><span>Bedingung (optional, in Worten)</span>
+      <textarea data-r="condition" rows="2" maxlength="300" placeholder="z. B. es draußen dunkel ist, oder ich zuhause bin">${esc(r.condition || "")}</textarea></label>
+      <p class="sub-intro" style="margin:0">Du sagst es nach „Hey Stella“. Stella versteht auch ähnliche Sätze und prüft die Bedingung mit ihren Tools (Smart Home, Wetter, Kalender …). Ist sie nicht erfüllt, startet nichts und sie sagt dir kurz warum.</p>` : ""}
     ${where === "some" ? `<div class="btn-row" style="flex-wrap:wrap">${rooms.map((x) => `<label class="es-btn" style="cursor:pointer"><input type="checkbox" data-room="${esc(x.id)}" ${r.rooms.includes(x.id) ? "checked" : ""}> ${esc(x.name)}</label>`).join("") || `<span class="sub-intro">Noch keine Station verbunden.</span>`}</div>` : ""}
-    <p class="sub-intro" style="margin:0">${where === "all"
+    ${said ? "" : `<p class="sub-intro" style="margin:0">${where === "all"
       ? (r.when === "came" ? "Läuft einmal, sobald die erste Station dein Handy sieht (vorher keine)." : "Läuft erst, wenn keine Station dein Handy mehr sieht. Gehst du nur in einen anderen Raum mit Station, passiert nichts.")
-      : "Läuft an der Station, an der du kommst oder gehst. „Diese Station“ in den Aktionen ist dann genau die."}</p>
+      : "Läuft an der Station, an der du kommst oder gehst. „Diese Station“ in den Aktionen ist dann genau die."}</p>`}
     <div class="srow rt-sw"><span class="smain"><b>Nur zu bestimmter Uhrzeit</b><small>z. B. nur abends</small></span><button class="sw ${r.timed ? "on" : ""}" data-r="timed" role="switch" aria-checked="${!!r.timed}" aria-label="Nur zu bestimmter Uhrzeit"></button></div>
     ${r.timed ? `<div class="fld-row">
       <label class="fld"><span>Von</span><select data-r="from">${hours(r.from)}</select></label>
@@ -120,7 +133,7 @@ export async function render(el) {
   const draw = () => {
     $("rtPhones").innerHTML = `<div class="sgrp" style="margin-top:0">Handy an den Stationen</div>` + (rooms.map(phoneLine).join("") || `<p class="sub-intro" style="margin:0">Noch keine Station verbunden.</p>`);
     $("rtList").innerHTML = list.map((r, i) => `<div class="srow ${r.enabled ? "" : "off-row"}" data-act="open" data-i="${i}" style="cursor:pointer">
-        <span class="sic"><span class="ms">${r.when === "came" ? "login" : "logout"}</span></span>
+        <span class="sic"><span class="ms">${r.when === "said" ? "record_voice_over" : r.when === "came" ? "login" : "logout"}</span></span>
         <span class="smain"><b>${esc(r.name || "Routine")}</b><small>${esc(summary(r, rooms, devices))}</small></span>
         <button class="sw ${r.enabled ? "on" : ""}" data-act="toggle" data-i="${i}" role="switch" aria-checked="${r.enabled}" aria-label="Aktiv"></button></div>`).join("")
       || `<div class="soon-box"><span class="ms">bolt</span>Noch keine Routine. Nimm eine Vorlage oder leg eine neue an.</div>`;
@@ -140,7 +153,9 @@ export async function render(el) {
     edit.name = g("name").value;
     edit.when = g("when").value;
     const where = g("where").value;
-    edit.scope = where === "all" ? "all" : "here";
+    edit.scope = where === "all" && edit.when !== "said" ? "all" : "here";
+    if (g("phrases")) edit.phrases = g("phrases").value.split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 10);
+    if (g("condition")) edit.condition = g("condition").value.trim();
     // „nur an bestimmten“: Auswahl merken (auch leer, dann meldet Speichern es), sonst gilt jede Station
     edit._where = where;
     const boxes = [...box.querySelectorAll("[data-room]")];
@@ -215,6 +230,7 @@ export async function render(el) {
         if (edit.actions.some((x) => DEVICE.has(x.what) && !x.entity)) { toast("Bei jeder Geräte-Aktion ein Gerät auswählen"); return; }
         if (edit.actions.some((x) => x.what === "ai" && !(x.text || "").trim())) { toast("Schreib Stella einen Auftrag"); return; }
         if (edit._where === "some" && !edit.rooms.length) { toast("Mindestens eine Station auswählen"); return; }
+        if (edit.when === "said" && !(edit.phrases || []).length) { toast("Schreib mindestens einen Satz, bei dem die Routine starten soll"); return; }
         const next = list.slice();
         const { _where, ...clean } = edit;
         if (editIdx >= 0) next[editIdx] = clean; else next.push(clean);
@@ -239,7 +255,7 @@ export async function render(el) {
     } catch (err) { toast(err.message); }
   });
 
-  $("rtNew").onclick = () => open({ id: "", name: "", enabled: true, when: "went", scope: "here", rooms: [], timed: false, from: 22, to: 7, actions: [] }, -1);
+  $("rtNew").onclick = () => open({ id: "", name: "", enabled: true, when: "went", scope: "here", rooms: [], timed: false, from: 22, to: 7, phrases: [], condition: "", actions: [] }, -1);
 
   const loadState = async () => {
     try { rooms = (await api.get("/speaker/state")).rooms; } catch (err) { $("rtPhones").innerHTML = `<div class="sub-intro">${esc(err.message)}</div>`; return false; }

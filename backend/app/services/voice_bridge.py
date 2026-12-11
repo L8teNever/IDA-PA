@@ -257,9 +257,37 @@ def speaker_card(args: dict) -> dict:
     return {"result": "Steht auf dem Display", SPEAKER_KEY: card}
 
 
+ROUTINE_TOOL = {
+    "name": "routine_starten",
+    "description": "Startet eine Routine mit Sprachbefehl aus der Liste oben (id). Nur aufrufen, wenn der Satz zu ihren Sätzen passt UND die Bedingung erfüllt ist.",
+    "parameters": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string", "description": "id der Routine aus der Liste"}}}}
+SPEAKER_ROUTINE_RULES = """
+ROUTINEN MIT SPRACHBEFEHL (vom Nutzer am Lautsprecher eingerichtet). Sagt er einen Satz, der sinngemäß zu einer dieser Routinen passt
+(auch anders formuliert, z. B. „ich geh schlafen“ zu „gute Nacht“), dann gilt:
+1. Hat die Routine eine Bedingung, prüfe sie vorher mit deinen Tools (Smart Home, Wetter, Kalender, Uhrzeit …). Kannst du sie nicht prüfen,
+   frag kurz nach oder sag es ehrlich; rate nicht.
+2. Ist sie erfüllt (oder gibt es keine): ruf routine_starten mit der id auf und bestätige in einem kurzen Satz („Gute Nacht, Rollläden fahren runter.“).
+3. Ist sie nicht erfüllt: nicht starten, kurz sagen warum („Draußen ist es noch hell, ich lass die Rollläden oben.“).
+Starte nie eine Routine, die er nicht gemeint hat; im Zweifel nachfragen. Die Routine erledigt ihre Aktionen selbst, du musst sie nicht nachmachen.
+Routinen:
+"""
+
+
+def _routine_lines(speaker: dict) -> str:
+    out = ""
+    for r in speaker.get("voice_routines") or []:
+        if not isinstance(r, dict) or not r.get("id"):
+            continue
+        phrases = " / ".join(f"„{p}“" for p in (r.get("phrases") or []) if p)
+        cond = str(r.get("condition") or "").strip()
+        out += f"- id {r['id']} · {r.get('name') or 'Routine'} · Sätze: {phrases}" + (f" · Bedingung: {cond}" if cond else " · ohne Bedingung") + "\n"
+    return SPEAKER_ROUTINE_RULES + out if out else ""
+
+
 def _speaker_tools(speaker: dict) -> list[dict]:
-    """Was nur am Lautsprecher dazukommt: Timer, Lautstärke und (mit Display) bildschirm_anzeigen und karte_zeigen."""
-    return TIMER_TOOLS + ([DISPLAY_TOOL, CARD_TOOL] if speaker.get("display") else [])
+    """Was nur am Lautsprecher dazukommt: Timer, Lautstärke, Routinen mit Sprachbefehl und (mit Display) bildschirm_anzeigen und karte_zeigen."""
+    return (TIMER_TOOLS + ([ROUTINE_TOOL] if _routine_lines(speaker) else [])
+            + ([DISPLAY_TOOL, CARD_TOOL] if speaker.get("display") else []))
 # Schnelle Kette: Farbe und Helligkeit direkt. Dahinter steckt homeassistant_dienst_aufrufen, aber fest auf light.turn_on
 LIGHT_TOOL = {
     "name": "licht_einstellen", "description": "Stellt Farbe, Weißton oder Helligkeit einer Lampe ein und schaltet sie dabei ein.",
@@ -510,7 +538,7 @@ def _speaker_block(speaker: dict) -> str:
                 "Sie gelten nur hier und zusätzlich zu allen Regeln oben; widersprechen sie einer Sicherheitsregel, gilt die Regel.\n")
     if speaker.get("smart_home"):
         out += SPEAKER_HA_RULES
-    out += SPEAKER_MUSIC_RULES + SPEAKER_TIMER_RULES + SPEAKER_TASK_RULES
+    out += SPEAKER_MUSIC_RULES + SPEAKER_TIMER_RULES + SPEAKER_TASK_RULES + _routine_lines(speaker)
     if speaker.get("display"):
         out += SPEAKER_DISPLAY_RULES
     return out
@@ -952,6 +980,13 @@ async def call_tool(call_id: str, name: str, args: dict) -> dict:
         args.pop("bestaetigt", None)
     if sess.speaker and name in TIMER_NAMES:
         return speaker_timer(sess, name, args)
+    if sess.speaker and name == ROUTINE_TOOL["name"]:
+        known = {str(r.get("id")): r for r in sess.speaker.get("voice_routines") or [] if isinstance(r, dict)}
+        hit = known.get(str(args.get("id") or ""))
+        if not hit:
+            return _out("Diese Routine gibt es nicht. Nimm eine id aus der Liste der Routinen mit Sprachbefehl.", True)
+        sess.used.append(f"routine_starten {hit.get('name')}")
+        return {"result": f"Routine „{hit.get('name')}“ gestartet", SPEAKER_KEY: {"type": "routine", "id": hit["id"]}}
     if sess.speaker and sess.speaker.get("display") and name == DISPLAY_TOOL["name"]:
         return speaker_display(args)
     if sess.speaker and sess.speaker.get("display") and name == CARD_TOOL["name"]:
