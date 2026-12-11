@@ -880,3 +880,21 @@ def test_fast_speaker_greets_from_cache_without_claude():
         assert sink.chunks and s.transcript[-1]["who"] == "stella" and s.transcript[-1]["text"] in FastSession.GREETINGS
         assert s.first_turn_done.is_set()
     asyncio.run(go())
+
+
+def test_nvidia_language_code_klein_gross(monkeypatch):
+    import types
+    from app.voice import speech
+    seen = {}
+
+    class Svc:
+        def __init__(self, auth): pass
+
+        def synthesize(self, text, voice, language_code, sample_rate_hz, encoding):
+            seen["lang"] = language_code
+            return types.SimpleNamespace(audio=b"\x00\x00")
+
+    fake = types.SimpleNamespace(client=types.SimpleNamespace(SpeechSynthesisService=Svc, AudioEncoding=types.SimpleNamespace(LINEAR_PCM=1)))
+    monkeypatch.setattr(speech, "_nvidia_auth", lambda st: (fake, None))
+    speech._nvidia_call(S, "Hallo.", "Magpie-Multilingual.DE-DE.Aria")
+    assert seen["lang"] == "de-DE"  # „DE-DE“ lehnt Nvidia mit „Mapping failed“ ab
