@@ -26,6 +26,8 @@ const TOOL: &str = "google_kontakte_besondere_tage";
 const CONTACTS_TTL: f64 = 6.0 * 3600.0;
 const RETRY_TTL: f64 = 600.0;
 const CHATS_TTL: f64 = 600.0;
+/// Alle Kontakte (Name, Nummern, E-Mails, resource_name) – für „Kontakt bearbeiten“
+const LIST_TOOL: &str = "google_kontakte_liste";
 
 /// Zustand (`_contacts`, `_chats`, `_lock`)
 pub struct Birthdays {
@@ -33,6 +35,8 @@ pub struct Birthdays {
     contacts: Mutex<Option<(f64, Vec<Value>)>>,
     /// (wann geholt, Einzelchats)
     chats: Mutex<Option<(f64, Vec<Value>)>>,
+    /// (gültig bis, alle Kontakte)
+    links: Mutex<Option<(f64, Vec<Value>)>>,
     lock: tokio::sync::Mutex<()>,
     http: reqwest::Client,
 }
@@ -42,6 +46,7 @@ impl Default for Birthdays {
         Self {
             contacts: Mutex::new(None),
             chats: Mutex::new(None),
+            links: Mutex::new(None),
             lock: tokio::sync::Mutex::new(()),
             http: reqwest::Client::builder().timeout(Duration::from_secs(60)).build().unwrap_or_default(),
         }
@@ -176,6 +181,13 @@ fn contact_name(k: &Value) -> Value {
 type Hits = (Vec<(usize, Vec<String>)>, Vec<(String, String)>);
 
 fn find_hits(contacts: &[Value], chats: &[Value]) -> Hits {
+    let sig: Vec<(String, String)> =
+        contacts.iter().map(|k| (py_repr(k.get("geburtstag").unwrap_or(&Value::Null)), py_repr(k.get("besondere_tage").unwrap_or(&Value::Null)))).collect();
+    (find_hits_sig(contacts, chats, &sig), sig)
+}
+
+/// Treffer je Kontakt; Kontakte mit gleicher Signatur gelten als einer (sonst nur eindeutige Treffer).
+fn find_hits_sig(contacts: &[Value], chats: &[Value], sig: &[(String, String)]) -> Vec<(usize, Vec<String>)> {
     let mut by_phone: HashMap<String, BTreeSet<usize>> = HashMap::new();
     let mut by_tail: HashMap<String, BTreeSet<usize>> = HashMap::new();
     let mut by_mail: HashMap<String, BTreeSet<usize>> = HashMap::new();
@@ -201,8 +213,6 @@ fn find_hits(contacts: &[Value], chats: &[Value]) -> Hits {
             }
         }
     }
-    let sig: Vec<(String, String)> =
-        contacts.iter().map(|k| (py_repr(k.get("geburtstag").unwrap_or(&Value::Null)), py_repr(k.get("besondere_tage").unwrap_or(&Value::Null)))).collect();
     // Nur eindeutige Treffer – doppelt angelegte Kontakte mit denselben Tagen zählen als einer.
     let one = |s: Option<&BTreeSet<usize>>| -> Option<usize> {
         let s = s?;
@@ -245,7 +255,17 @@ fn find_hits(contacts: &[Value], chats: &[Value]) -> Hits {
             }
         }
     }
-    (hits, sig)
+    hits
+}
+
+/// Alle Kontakte → [{name, resource, chats: [Chat-IDs]}] (nur zugeordnete). Doppelte Kontakte mit gleichem Namen zählen als einer.
+pub fn contact_links(contacts: &[Value], chats: &[Value]) -> Vec<Value> {
+    let sig: Vec<(String, String)> = contacts.iter().map(|k| (name_key(gs(k, "name")), String::new())).collect();
+    find_hits_sig(contacts, chats, &sig)
+        .into_iter()
+        .filter(|(i, _)| !gs(&contacts[*i], "resource_name").is_empty())
+        .map(|(i, ids)| json!({"name": gs(&contacts[i], "name"), "resource": gs(&contacts[i], "resource_name"), "chats": ids}))
+        .collect()
 }
 
 /// Kontakte mit Tagen → [{name, chats: [Chat-IDs], days: [{art, day, month, year?, date, in_days, years?}]}] (nur zugeordnete).
@@ -308,14 +328,19 @@ fn build_all(contacts: &[Value], hits: &[(usize, Vec<String>)], sig: &[(String, 
 }
 
 async fn load_contacts(st: &Shared) -> Vec<Value> {
+    load_tool(st, TOOL, json!({}), &st.birthdays.contacts).await
+}
+
+/// Google-Tool aufrufen, Ergebnis (Liste) zwischenspeichern – bei Fehlern alter Stand, neuer Versuch nach RETRY_TTL.
+async fn load_tool(st: &Shared, tool: &str, body: Value, cache: &Mutex<Option<(f64, Vec<Value>)>>) -> Vec<Value> {
     let now = st.clock.now();
-    if let Some((until, c)) = lk(&st.birthdays.contacts).as_ref() {
+    if let Some((until, c)) = lk(cache).as_ref() {
         if now < *until {
             return c.clone();
         }
     }
     let s = &st.settings;
-    let mut req = st.birthdays.http.post(format!("{}/api/v1/tools/{TOOL}", s.google_api_url.trim_end_matches('/'))).json(&json!({}));
+    let mut req = st.birthdays.http.post(format!("{}/api/v1/tools/{tool}", s.google_api_url.trim_end_matches('/'))).json(&body);
     if !s.google_api_token.is_empty() {
         req = req.header("authorization", format!("Bearer {}", s.google_api_token));
     }
@@ -329,7 +354,7 @@ async fn load_contacts(st: &Shared) -> Vec<Value> {
     }
     .await;
     let now = st.clock.now();
-    let mut c = lk(&st.birthdays.contacts);
+    let mut c = lk(cache);
     match got {
         Ok(v) => {
             let list = match v {
@@ -415,6 +440,17 @@ pub async fn birthdays(st: Shared, _r: Req) -> ApiResult<Response> {
     let items = build_matched(&contacts, &hits, today);
     let all = build_all(&contacts, &hits, &sig, today);
     Ok(json_resp(&json!({"on": true, "today": day, "items": items, "all": all})))
+}
+
+/// GET /contacts/links: Google-Kontakt je Einzelchat (für „Kontakt bearbeiten“) – `items` [{name, resource, chats}].
+pub async fn contact_links_route(st: Shared, _r: Req) -> ApiResult<Response> {
+    if !enabled(&st) {
+        return Ok(json_resp(&json!({"on": false, "items": []})));
+    }
+    let _g = st.birthdays.lock.lock().await;
+    let contacts = load_tool(&st, LIST_TOOL, json!({"max_ergebnisse": 1000}), &st.birthdays.links).await;
+    let chats = if contacts.is_empty() { vec![] } else { load_chats(&st).await? };
+    Ok(json_resp(&json!({"on": true, "items": contact_links(&contacts, &chats)})))
 }
 
 #[cfg(test)]
@@ -542,5 +578,21 @@ mod tests {
         assert_eq!(out[1]["name"], "Marie");
         assert_eq!(out[1]["chats"], json!(["wa1"]));
         assert_eq!(out[1]["days"][0]["in_days"], 5);
+    }
+
+    #[test]
+    fn kontakt_links() {
+        let kk = |name: &str, res: &str, tel: &[&str]| json!({"resource_name": res, "name": name, "emails": [], "telefonnummern": tel});
+        let cs = [
+            kk("Marie", "people/c1", &["+4917650135428"]),
+            kk("Marie", "people/c2", &["+49 176 50135428"]),
+            kk("Luka", "people/c3", &["0170 1234567"]),
+            kk("Ohne", "", &["0171 9999999"]),
+        ];
+        let out = contact_links(&cs, &[chat("wa1", "Marie", "+4917650135428"), chat("sn1", "Luka", ""), chat("x", "?", "+491719999999"), chat("y", "Fremd", "")]);
+        assert_eq!(out, vec![
+            json!({"name": "Marie", "resource": "people/c1", "chats": ["wa1"]}),
+            json!({"name": "Luka", "resource": "people/c3", "chats": ["sn1"]}),
+        ]);
     }
 }

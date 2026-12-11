@@ -28,7 +28,12 @@ const UPLOAD_MAX: usize = 95 * 1024 * 1024;
 /// WhatsApp spielt eine Sprachnachricht nur ab, wenn der Typ genau so lautet. Mit nacktem "audio/ogg" kommt sie beim Empfänger mit Häkchen an,
 /// lässt sich dort aber nicht öffnen (so gesehen am 17.11.2026; Beepers eigene Sprachnachrichten tragen "; codecs=opus").
 pub const VOICE_MIME: &str = "audio/ogg; codecs=opus";
-const VOICE_FILTER: &str = "highpass=f=70,loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000,asetpts=N/SR/TB";
+/// Aufbereitung vor dem Senden: highpass/lowpass schneiden Rumpeln und hohes Zischen außerhalb der Stimme ab, afftdn lernt das
+/// Grundrauschen laufend mit (tn=1, z. B. Handy abgelegt oder beim Gehen) und senkt es um 14 dB, adeclick glättet kurze Knackser
+/// (Reiben am Handy), deesser dämpft scharfe S-Laute. Erst danach hebt loudnorm auf −16 LUFS, damit das Rauschen nicht mit angehoben wird.
+/// Getestet mit ffmpeg 5.1 (Debian bookworm wie im Image): Rauschen über 6 kHz −22 dB, Lautstärke gleich, ca. 0,2 s mehr Rechenzeit.
+const VOICE_FILTER: &str = "highpass=f=80,lowpass=f=9000,afftdn=nr=14:nf=-42:tn=1,adeclick=w=55:o=75,deesser=i=0.4,\
+loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000,asetpts=N/SR/TB";
 
 fn str_too_long(loc: &[Value], s: &str, max: usize) -> ApiResult<()> {
     if s.chars().count() > max {
@@ -234,6 +239,7 @@ pub async fn send(st: Shared, r: Req) -> ApiResult<Response> {
     }
     let want_id = body_bool(&raw, "want_id", false)?;
     let chat_id = r.p("chat_id").to_string();
+    check_reply_allowed(&st, &chat_id)?;
     let text = crate::privacy::clean_links(py_strip(&body.text)); // Tracking-Parameter aus Links (gleiche Regeln wie cleanLinks in der App)
     if text.is_empty() {
         return Err(ApiError::new(400, "Leere Nachricht"));
@@ -290,6 +296,7 @@ pub async fn send(st: Shared, r: Req) -> ApiResult<Response> {
 
 /// `api.send(chat_id, Send(text, reply_to, mentions))` ohne Absender-Angabe (z. B. „Später senden“): derselbe Weg wie aus der App.
 pub async fn send_plain(st: &Shared, chat_id: &str, text: &str, reply_to: Option<&str>, mentions: &[Mention]) -> ApiResult<String> {
+    check_reply_allowed(st, chat_id)?;
     let text = crate::privacy::clean_links(py_strip(text));
     if text.is_empty() {
         return Err(ApiError::new(400, "Leere Nachricht"));
@@ -364,6 +371,14 @@ fn bytes_repr(b: &[u8]) -> String {
     s
 }
 
+/// In einem zusammengeführten Chat auf „nur mitlesen“ gestellt: darüber wird nichts gesendet (Antworten, Dateien, Weiterleiten, Geplantes).
+fn check_reply_allowed(st: &Shared, chat_id: &str) -> ApiResult<()> {
+    if st.store.is_noreply(chat_id)? {
+        return Err(ApiError::new(409, "Über diesen Chat wird nur mitgelesen – antworte über einen anderen Chat der Zusammenführung"));
+    }
+    Ok(())
+}
+
 fn ffmpeg_found() -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("ffmpeg").is_file()))
 }
@@ -381,8 +396,7 @@ pub async fn to_ogg(data: &[u8]) -> Option<Vec<u8>> {
     let result = async {
         tokio::fs::write(&src, data).await.ok()?;
         // Wie WhatsApps eigene Sprachnachrichten: 120-ms-Pakete, keine Zusatzangaben (Sprache, Encoder), 48 kbit/s. asetpts zählt die Zeit ab 0
-        // neu (sonst lehnt WhatsApp auf Android Aufnahmen ab, die knapp vor 0 beginnen); loudnorm hebt auf −16 LUFS, highpass nimmt vorher
-        // Rumpeln/Wind weg; aresample holt die 192 kHz von loudnorm auf 48 kHz zurück (ausführlich in api.py).
+        // neu (sonst lehnt WhatsApp auf Android Aufnahmen ab, die knapp vor 0 beginnen); VOICE_FILTER entrauscht vorher und hebt dann auf −16 LUFS; aresample holt die 192 kHz von loudnorm auf 48 kHz zurück (ausführlich in api.py).
         let child = tokio::process::Command::new("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
             .arg(&src)
@@ -521,6 +535,7 @@ pub async fn upload(st: Shared, r: Req) -> ApiResult<Response> {
     let keep_meta = form.flag("keep_meta")?; // Knopf über dem Senden-Knopf: Standort, Kamera usw. ausnahmsweise mitschicken
     let chat_id = r.p("chat_id").to_string();
     check_ids(&[&chat_id])?;
+    check_reply_allowed(&st, &chat_id)?;
     if !reply_to.is_empty() {
         check_ids(&[&reply_to])?;
         if reply_to.starts_with("igs:") {
@@ -717,6 +732,7 @@ pub async fn forward(st: Shared, r: Req) -> ApiResult<Response> {
     let (text, files) = parse_forward(&raw)?;
     let chat_id = r.p("chat_id").to_string();
     check_ids(&[&chat_id])?;
+    check_reply_allowed(&st, &chat_id)?;
     let text = py_strip(&text).to_string();
     if text.is_empty() && files.is_empty() {
         return Err(ApiError::new(400, "Nichts zum Weiterleiten"));

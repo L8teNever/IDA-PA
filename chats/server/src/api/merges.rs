@@ -106,6 +106,7 @@ async fn merges_value(st: &Shared) -> ApiResult<Value> {
         groups = st.store.groups()?;
     }
     let meta = st.store.metas()?;
+    let noreply = st.store.noreply()?;
     let mut flat: Vec<Value> = groups.values().flat_map(|ms| ms.iter().map(mc_value)).collect();
     fill_nets(st, &mut flat).await; // gespeichert ist ggf. noch „“ von einem Beeper-Sammelchat
     let mut pos = 0;
@@ -114,7 +115,8 @@ async fn merges_value(st: &Shared) -> ApiResult<Value> {
         let chats: Vec<Value> = flat[pos..pos + ms.len()].to_vec();
         pos += ms.len();
         let m = meta.get(g).cloned().unwrap_or(crate::store::Meta { name: String::new(), avatar: String::new(), send: String::new() });
-        items.push(json!({"id": g, "chats": chats, "name": m.name, "avatar": m.avatar, "send": m.send}));
+        let ro: Vec<&str> = ms.iter().filter(|c| noreply.contains(&c.id)).map(|c| c.id.as_str()).collect();
+        items.push(json!({"id": g, "chats": chats, "name": m.name, "avatar": m.avatar, "send": m.send, "noreply": ro}));
     }
     Ok(json!({"items": items}))
 }
@@ -131,6 +133,9 @@ struct MergeMeta {
     avatar: Option<String>,
     #[serde(default)]
     send: Option<String>,
+    /// Chats, die nur mitgelesen werden (darüber wird nicht geantwortet); `None` = unverändert
+    #[serde(default)]
+    noreply: Option<Vec<String>>,
 }
 
 pub async fn merge_settings(st: Shared, r: Req) -> ApiResult<Response> {
@@ -151,7 +156,21 @@ pub async fn merge_settings(st: Shared, r: Req) -> ApiResult<Response> {
             return Err(ApiError::new(400, "Chat gehört nicht dazu"));
         }
     }
+    if let Some(ro) = &body.noreply {
+        if ro.iter().any(|v| !ids.contains(v.as_str())) {
+            return Err(ApiError::new(400, "Chat gehört nicht dazu"));
+        }
+        if ids.iter().all(|i| ro.iter().any(|v| v == i)) {
+            return Err(ApiError::new(400, "Über mindestens einen Chat muss man antworten können"));
+        }
+        if body.send.as_deref().is_some_and(|s| ro.iter().any(|v| v == s)) {
+            return Err(ApiError::new(400, "Über diesen Chat wird nur mitgelesen"));
+        }
+    }
     st.store.set_meta(grp, &MetaPatch { name: body.name.as_deref().map(|n| py_strip(n).to_string()), avatar: body.avatar.clone(), send: body.send.clone() })?;
+    if let Some(ro) = &body.noreply {
+        st.store.set_noreply(grp, ro)?;
+    }
     hooks::stats_invalidate_overview(&st);
     st.bus.publish(&json!({"type": "merges"}));
     Ok(json_resp(&json!({"ok": true})))

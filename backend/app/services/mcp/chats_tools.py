@@ -164,7 +164,9 @@ async def _net_of(chat_id: str) -> str:
 
 
 def _member_apps(g: dict) -> list[dict]:
-    return [{"chat": str(m["id"]), "app": app_name(m.get("network") or ""), "name": m.get("title") or ""} for m in g.get("chats") or []]
+    ro = {str(x) for x in g.get("noreply") or []}
+    return [{"chat": str(m["id"]), "app": app_name(m.get("network") or ""), "name": m.get("title") or "", **({"nur_mitlesen": True} if str(m["id"]) in ro else {})}
+            for m in g.get("chats") or []]
 
 
 async def _sender(db, me) -> str:
@@ -397,25 +399,32 @@ async def _send(chat: str, a: dict, by: str = "", src: str = "") -> dict:
     reply = str(a.get("antwort_auf") or "").strip()
     target, how = chat, ""
     if g:
-        members = [str(m["id"]) for m in g.get("chats") or []]
+        ro = {str(x) for x in g.get("noreply") or []}   # in IDA Chats auf „nur mitlesen“ gestellt: darüber nie antworten
+        members = [str(m["id"]) for m in g.get("chats") or [] if str(m["id"]) not in ro]
+        if not members:
+            raise Invalid("In diesem Chat wird über alle Apps nur mitgelesen – Antworten geht nicht")
         for m in g.get("chats") or []:
             if m.get("network"):
                 _nets[str(m["id"])] = net_key(m["network"])
         if a.get("app"):
             want = "gmessages" if str(a["app"]).strip().lower() in ("sms", "rcs") else net_key(str(a["app"]))
             target = next((c for c in members if _nets.get(c) == want), "")
+            if not target and any(_nets.get(c) == want for c in ro):
+                raise Invalid(f"Über {a['app']} wird in diesem Chat nur mitgelesen – möglich: {', '.join(x['app'] for x in _member_apps(g))}")
             if not target:
                 raise Invalid(f"Im Chat gibt es kein {a['app']} – möglich: {', '.join(x['app'] for x in _member_apps(g))}")
             how = "gewählte App"
         elif "~" in reply:
             target, how = reply.split("~", 1)[0], "App der Nachricht, auf die geantwortet wird"
+            if target in ro:
+                raise Invalid("Auf diese Nachricht kann man nicht antworten: über ihre App wird nur mitgelesen. Ohne antwort_auf senden")
         elif g.get("send") and str(g["send"]) in members:
             target, how = str(g["send"]), "in IDA Chats eingestellte App"
         else:
             d = await cc.request("GET", f"/chats/{chat}/messages", timeout=60)
             items = sorted(d.get("items") or [], key=lambda m: m.get("at") or "")
-            last = next((m for m in reversed(items) if m.get("chat") and not m.get("mine") and not m.get("sys")), None) \
-                or next((m for m in reversed(items) if m.get("chat")), None)
+            last = next((m for m in reversed(items) if str(m.get("chat") or "") in members and not m.get("mine") and not m.get("sys")), None) \
+                or next((m for m in reversed(items) if str(m.get("chat") or "") in members), None)
             target = str(last["chat"]) if last else members[0]
             how = "App, über die zuletzt geschrieben wurde"
         if target not in members:
