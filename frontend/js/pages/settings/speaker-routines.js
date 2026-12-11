@@ -16,8 +16,8 @@ const WHAT_ICON = { on: "toggle_on", off: "toggle_off", toggle: "sync_alt", paus
 
 // Vorlagen: ein Tipp, fertig
 const TEMPLATES = [
-  { name: "Gute Nacht, Rollläden runter", when: "said", scope: "here", phrases: ["gute Nacht"], condition: "es draußen dunkel ist", actions: [{ what: "ai", target: "here", text: "Fahre alle Rollläden herunter." }] },
-  { name: "Guten Morgen, Rollläden hoch", when: "said", scope: "here", phrases: ["guten Morgen"], condition: "es draußen schon hell ist", actions: [{ what: "ai", target: "here", text: "Fahre alle Rollläden hoch." }] },
+  { name: "Gute Nacht, Rollläden runter", when: "said", scope: "here", phrases: ["gute Nacht"], condition: "es draußen dunkel ist", actions: [{ what: "ai", target: "here", text: "Fahre nur die zwei Rollläden in Simons Zimmer herunter (Fenster und Tür), keine anderen." }] },
+  { name: "Guten Morgen, Rollläden hoch", when: "said", scope: "here", phrases: ["guten Morgen"], condition: "es draußen schon hell ist", actions: [{ what: "ai", target: "here", text: "Fahre nur die zwei Rollläden in Simons Zimmer hoch (Fenster und Tür), keine anderen." }] },
   { name: "Gehe ich, Display aus", when: "went", scope: "here", actions: [{ what: "display_off", target: "here" }] },
   { name: "Gehe ich, Musik aus", when: "went", scope: "here", actions: [{ what: "pause", target: "here" }] },
   { name: "Komme ich, Display an", when: "came", scope: "here", actions: [{ what: "display_on", target: "here" }] },
