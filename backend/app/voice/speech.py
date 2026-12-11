@@ -1,6 +1,7 @@
 """Bausteine der eigenen Kette: Sprache -> Text (Cloudflare Workers AI oder Google) und Text -> Sprache (Piper im Stack)."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import re
@@ -244,9 +245,64 @@ def hq_resample(pcm: bytes, rate: int, to: int = OUT_RATE) -> bytes:
     return np.clip(np.round(x), -32768, 32767).astype("<i2").tobytes()
 
 
+NVIDIA_PREFIX = "nvidia:"
+NVIDIA_RATE = 22050
+NVIDIA_DEFAULT = "Magpie-Multilingual.DE-DE.Aria"
+
+
+def voice_id(eng: dict) -> str:
+    """Stimme für synthesize: Piper-Schlüssel oder „nvidia:<Stimme>“ (je nach Einstellung Stella → Sprachausgabe)."""
+    if eng.get("tts") == "nvidia":
+        return NVIDIA_PREFIX + str(eng.get("nvidia_voice") or NVIDIA_DEFAULT)
+    return str(eng.get("piper_voice") or "de_DE-thorsten-high")
+
+
+def _nvidia_auth(settings):
+    try:
+        import riva.client  # noqa: PLC0415 – nur laden, wenn die Nvidia-Stimme gebraucht wird
+    except ImportError as e:
+        raise SpeechError("Nvidia-Stimme: Paket nvidia-riva-client fehlt") from e
+    if not settings.nvidia_api_key:
+        raise SpeechError("Für die Nvidia-Stimme fehlt NVIDIA_API_KEY in .env")
+    auth = riva.client.Auth(None, True, settings.nvidia_tts_server,
+                            [["function-id", settings.nvidia_tts_function_id], ["authorization", f"Bearer {settings.nvidia_api_key}"]])
+    return riva, auth
+
+
+def _nvidia_call(settings, text: str, voice: str) -> bytes:
+    riva, auth = _nvidia_auth(settings)
+    lang = voice.split(".")[1] if voice.count(".") >= 2 else "DE-DE"
+    try:
+        r = riva.client.SpeechSynthesisService(auth).synthesize(
+            text, voice, language_code=lang, sample_rate_hz=NVIDIA_RATE, encoding=riva.client.AudioEncoding.LINEAR_PCM)
+    except Exception as e:  # noqa: BLE001 – gRPC-Fehler (Schlüssel, Limit, Netz)
+        raise SpeechError(f"Nvidia: {getattr(e, 'details', lambda: str(e))()}"[:200]) from e
+    return r.audio
+
+
+def nvidia_voices(settings) -> list[str]:
+    """Deutsche Stimmen des gehosteten Magpie-Modells (leer, wenn nicht abrufbar)."""
+    riva, auth = _nvidia_auth(settings)
+    try:
+        cfg = riva.client.SpeechSynthesisService(auth).stub.GetRivaSynthesisConfig(
+            riva.client.proto.riva_tts_pb2.RivaSynthesisConfigRequest(), metadata=auth.get_auth_metadata())
+    except Exception as e:  # noqa: BLE001
+        raise SpeechError(f"Nvidia: {getattr(e, 'details', lambda: str(e))()}"[:200]) from e
+    out = set()
+    for m in cfg.model_config:
+        p = dict(m.parameters)
+        if p.get("language_code", "").lower().startswith("de"):
+            out.add(p.get("voice_name", ""))
+    return sorted(v for v in out if v)
+
+
 async def synthesize(settings, text: str, voice: str, speed: float = 1.0, transport: httpx.AsyncBaseTransport | None = None,
                      hq: bool = False) -> bytes:
-    """Text -> PCM 24 kHz mono über den Piper-Dienst. hq: saubere Umrechnung und ohne Stille (für gespeicherte Ansagen)."""
+    """Text -> PCM 24 kHz mono über den Piper-Dienst (oder Nvidia, wenn voice mit „nvidia:“ beginnt).
+    hq: saubere Umrechnung und ohne Stille (für gespeicherte Ansagen)."""
+    if voice.startswith(NVIDIA_PREFIX):
+        pcm = await asyncio.to_thread(_nvidia_call, settings, text, voice[len(NVIDIA_PREFIX):])
+        return hq_resample(pcm, NVIDIA_RATE) if hq else resample(pcm, NVIDIA_RATE)
     if not settings.piper_url:
         raise SpeechError("Piper ist nicht eingerichtet (PIPER_URL)")
     async with httpx.AsyncClient(timeout=120, transport=transport) as c:

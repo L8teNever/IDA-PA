@@ -130,6 +130,28 @@ def test_synthesize_gives_24khz():
     assert log == [{"text": "Hallo.", "voice": "de_DE-thorsten-high", "speed": 1.1}]
 
 
+def test_synthesize_nvidia(monkeypatch):
+    from app.voice import speech
+    calls = []
+    monkeypatch.setattr(speech, "_nvidia_call", lambda st, text, voice: calls.append((text, voice)) or b"\x10\x00" * 2205)
+    pcm = asyncio.run(speech.synthesize(S, "Hallo.", "nvidia:Magpie-Multilingual.DE-DE.Aria", 1.0))
+    assert calls == [("Hallo.", "Magpie-Multilingual.DE-DE.Aria")] and abs(len(pcm) - 2400 * 2) <= 8  # 22,05 → 24 kHz
+    assert speech.voice_id({"tts": "nvidia", "nvidia_voice": "Magpie-Multilingual.DE-DE.Leo"}) == "nvidia:Magpie-Multilingual.DE-DE.Leo"
+    assert speech.voice_id({"tts": "piper", "piper_voice": "de_DE-kerstin-low"}) == "de_DE-kerstin-low"
+    assert speech.voice_id({}) == "de_DE-thorsten-high"
+
+
+def test_nvidia_voice_setting(client):
+    e = client.get(f"{API}/voice/settings").json()["engine"]
+    assert e["tts"] == "piper" and e["nvidia_voice"] == "Magpie-Multilingual.DE-DE.Aria" and {t["id"] for t in e["tts_engines"]} == {"piper", "nvidia"}
+    assert e["status"]["nvidia"] is False
+    r = client.patch(f"{API}/voice/settings", json={"tts": "nvidia", "nvidia_voice": "Magpie-Multilingual.DE-DE.Leo"}).json()["engine"]
+    assert r["tts"] == "nvidia" and r["nvidia_voice"] == "Magpie-Multilingual.DE-DE.Leo"
+    assert client.patch(f"{API}/voice/settings", json={"nvidia_voice": "../etc"}).status_code == 400
+    assert client.get(f"{API}/voice/nvidia/voices").status_code == 400  # ohne NVIDIA_API_KEY
+    client.patch(f"{API}/voice/settings", json={"tts": "piper", "nvidia_voice": "Magpie-Multilingual.DE-DE.Aria"})
+
+
 # ---------------- die Kette im voice-Container (Ersatz für IDA, Cloudflare und Piper) ----------------
 class FakeIda:
     def __init__(self, answers):

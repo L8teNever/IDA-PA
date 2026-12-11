@@ -224,7 +224,7 @@ def create_app(phone: Phone | None = None, connect=None) -> FastAPI:
             eng = await phone.ida.engine()
         except Exception:  # noqa: BLE001 – IDA gerade weg: Standardstimme
             eng = {}
-        return str(eng.get("piper_voice") or "de_DE-thorsten-high"), float(eng.get("piper_speed") or 1.0)
+        return speech.voice_id(eng), float(eng.get("piper_speed") or 1.0)
 
     @app.post("/pwa/recent", include_in_schema=False)
     async def pwa_recent(x_live_key: str | None = Header(None)):

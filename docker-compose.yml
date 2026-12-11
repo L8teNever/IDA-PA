@@ -26,6 +26,7 @@ services:
       CODE_PUBLIC_URL: ${CODE_PUBLIC_URL:-}         # Code-App (siehe unten); leer = Code-Bereich bleibt in IDA unter /code
       VOICE_URL: http://voice:8000                # Stella (siehe unten); ohne VOICE_SECRET bleibt Stella aus
       PIPER_URL: ${PIPER_URL:-http://piper:8000}  # Piper (siehe unten): Stimmenliste und Hörproben in Einstellungen → Stella
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}   # Sprachausgabe „Nvidia“ (Einstellungen → Stella), kostenloser Schlüssel von build.nvidia.com
       SANDBOX_URL: http://sandbox:8000            # Sandbox der Code-Threads; ohne SANDBOX_SECRET bleibt sie aus
       DASHBOARD_URL: ${DASHBOARD_URL:-http://dashboard:8000}  # Code-Threads: Logs, Befehle, Updates des Server-Stacks ihres Projekts; leer = aus
       HEALTH_URL: ${HEALTH_URL:-http://health:8000}           # Geräte mit ida-connect (geraet_*-Tools für Ida und Code-Threads); leer = aus
@@ -408,6 +409,7 @@ services:
     environment:
       VOICE_IDA_URL: http://app:8000
       PIPER_URL: ${PIPER_URL:-http://piper:8000}   # Sprachausgabe im Modus „Eigene Kette“ (Einstellungen → Stella)
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}   # Sprachausgabe „Nvidia“ (Einstellungen → Stella), kostenloser Schlüssel von build.nvidia.com
     command: ["uvicorn", "app.voice.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]
     ports:
       - "${VOICE_PORT:-8086}:8000"                 # öffentlich (Tunnel) unter VOICE_PUBLIC_URL – Telnyx und der Browser müssen hin

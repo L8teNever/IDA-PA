@@ -237,7 +237,7 @@ class FastSession(PipelineSession):
         self._turn_transport = turn_transport
         self.warm = True  # der erste echte Satz soll nicht auf den Start von Claude warten
         self.vad_silence_ms = int(getattr(self.s, "voice_fast_vad_silence_ms", 200))
-        self.model = f"{self.engine.get('stt')} → smart-turn → {getattr(self.brain, 'model', '') or 'claude'} → piper:{self.voice}"
+        self.model = f"{self.engine.get('stt')} → smart-turn → {getattr(self.brain, 'model', '') or 'claude'} → {self._tts_name()}"
 
     async def open(self) -> None:
         await super().open()
