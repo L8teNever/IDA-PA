@@ -293,8 +293,12 @@ def nvidia_voices(settings) -> list[str]:
     out = set()
     for m in cfg.model_config:
         p = dict(m.parameters)
-        if p.get("language_code", "").lower().startswith("de"):
-            out.add(p.get("voice_name", ""))
+        base = p.get("voice_name", "")
+        # Magpie liefert alle Stimmen in „subvoices“: „DE-DE.Aria:11,DE-DE.Leo:18,…“
+        for sv in p.get("subvoices", "").split(","):
+            name = sv.split(":")[0].strip()
+            if name.upper().startswith("DE-DE.") and base:
+                out.add(f"{base}.{name}")
     return sorted(v for v in out if v)
 
 
