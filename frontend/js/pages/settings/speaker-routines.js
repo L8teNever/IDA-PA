@@ -112,7 +112,7 @@ export async function render(el) {
     <div class="sgrp">Vorlagen</div>
     <div id="rtTpl"></div>
     <p class="sub-intro">Solange dein Handy da ist, fragt die Station alle 12 Sekunden mit zwei winzigen Paketen nach. Das kostet kaum Akku.
-      „Weg“ ist nach etwa 15–25 Sekunden erkannt, „wieder da“ nach wenigen Sekunden. Ist Bluetooth am Handy aus, gilt es als weg.</p></div>`;
+      „Weg“ gilt erst, wenn es gut eine Minute lang gar nicht mehr antwortet (kurze Aussetzer im Stromsparen lösen nichts aus), „wieder da“ nach wenigen Sekunden. Ist Bluetooth am Handy aus, gilt es als weg.</p></div>`;
   const page = $("rtPage");
 
   let list = [], rooms = [], devices = [], edit = null, editIdx = -1;
