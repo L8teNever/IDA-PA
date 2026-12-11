@@ -2238,18 +2238,33 @@ function filterCounts() {
 }
 // Punkt am Filter-Knopf: jemand hat eine Story (Instagram), einen Status (WhatsApp), Geburtstag heute oder auf „Warte auf Antwort“ geantwortet
 const storyNew = (f) => f === "wait" ? filterBase().some(answered) : f === "igst" ? igUnseenCount() > 0 : f === "wast" ? waUnseenCount() > 0 : f === "bday" && bdayTodayCount() > 0;
-function fmenuHtml() {
-  const fs = filters(), counts = filterCounts();
+// Snapchat, Status, Instagram und Geburtstage stehen nicht im Filter-Menü, sondern im Menü-Knopf daneben (mmenuHtml)
+const MENU_F = new Set(["snap", "wast", "igst", "bday"]);
+function fbtnHtml() {
+  const counts = filterCounts();
   const badge = (f) => { const b = counts.get(f); return b ? `<span class="fcnt${b.cls ? ` ${b.cls}` : ""}" aria-label="${b.n}">${b.n > 99 ? "99+" : b.n}</span>` : ""; };
-  const btn = ([f, ic, t]) => `<button data-f="${esc(f)}" class="${S.f === f ? "on" : ""}"><span class="ms">${ic}</span><span class="fl">${esc(t)}</span>${badge(f)}${S.f === f ? '<span class="ms tick">check</span>' : ""}</button>`;
-  return `${fs.slice(0, FILTERS.length).map(btn).join("")}${fs.length > FILTERS.length ? `<div class="fsep"></div>${fs.slice(FILTERS.length).map(btn).join("")}` : ""}<div class="fsep"></div><button data-f="+"><span class="ms">new_label</span>Neue Liste …</button>`;
+  return ([f, ic, t]) => `<button data-f="${esc(f)}" class="${S.f === f ? "on" : ""}"><span class="ms">${ic}</span><span class="fl">${esc(t)}</span>${badge(f)}${S.f === f ? '<span class="ms tick">check</span>' : ""}</button>`;
+}
+function fmenuHtml() {
+  const fs = filters().filter((x) => !MENU_F.has(x[0])), btn = fbtnHtml(), n = FILTERS.length - MENU_F.size;
+  return `${fs.slice(0, n).map(btn).join("")}${fs.length > n ? `<div class="fsep"></div>${fs.slice(n).map(btn).join("")}` : ""}`;
+}
+function mmenuHtml() {
+  const btn = fbtnHtml(), n = ORG.labels.length;
+  return `${FILTERS.filter((x) => MENU_F.has(x[0])).map(btn).join("")}<div class="fsep"></div>
+    <button data-m="new" role="menuitem"><span class="ms">new_label</span><span class="fl">Neue Liste …</span></button>
+    ${n ? `<button data-m="labels" role="menuitem"><span class="ms">label</span><span class="fl">Listen verwalten</span><span class="fcnt muted">${n}</span></button>` : ""}
+    <div class="fsep"></div>
+    <button data-m="sett" role="menuitem"><span class="ms">settings</span><span class="fl">Einstellungen</span></button>`;
 }
 function fbtnState() {
-  const b = $("#fbtn"); if (!b) return;
-  const f = filters().find((x) => x[0] === S.f), neu = storyNew("igst") || storyNew("wast") || storyNew("wait") || storyNew("bday");
-  b.classList.toggle("on", S.f !== "all"); b.classList.toggle("neu", neu);
-  b.setAttribute("aria-label", `Filter: ${f ? f[2] : "Alle"}${neu ? " (Neues)" : ""}`);
-  const fm = $("#ctx .fmenu"); if (fm) { const h = fmenuHtml(); if (fm.innerHTML !== h) fm.innerHTML = h; }
+  const b = $("#fbtn"), m = $("#setbtn"); if (!b) return;
+  const f = filters().find((x) => x[0] === S.f), inM = MENU_F.has(S.f), neu = storyNew("wait"), mneu = storyNew("igst") || storyNew("wast") || storyNew("bday");
+  b.classList.toggle("on", S.f !== "all" && !inM); b.classList.toggle("neu", neu);
+  b.setAttribute("aria-label", `Filter: ${f && !inM ? f[2] : "Alle"}${neu ? " (Neues)" : ""}`);
+  if (m) { m.classList.toggle("on", inM); m.classList.toggle("neu", mneu); m.setAttribute("aria-label", `Menü${inM ? `: ${f[2]}` : ""}${mneu ? " (Neues)" : ""}`); }
+  const fm = $("#ctx .fmenu:not(.mmenu)"); if (fm) { const h = fmenuHtml(); if (fm.innerHTML !== h) fm.innerHTML = h; }
+  const mm = $("#ctx .mmenu"); if (mm) { const h = mmenuHtml(); if (mm.innerHTML !== h) mm.innerHTML = h; }
 }
 function setFilter(f, push = true) {
   if (f === S.f) return;
@@ -2279,7 +2294,6 @@ $("#fbtn").onclick = (e) => {
   d.innerHTML = `<div class="ctx-back clear"></div><div class="ctx-box fmenu" style="bottom:${innerHeight - r.top + 8}px;left:${Math.max(8, r.left)}px">${fmenuHtml()}</div>`;
   d.addEventListener("click", (ev) => {
     const f = ev.target.closest("[data-f]")?.dataset.f; closeMenu();
-    if (f === "+") return labelNew();
     if (f) setFilter(f);
   });
   document.body.append(d);
@@ -2312,7 +2326,21 @@ function showLsrch(on) {
 $("#sbtn").onclick = () => { if (document.body.classList.contains("lsrch")) return $("#qback").click(); if (!readLsrch()) pushView({ lsrch: true }, "", S.f === "bday" ? `${BASE}filter/bday/suche` : `${BASE}suche`); showLsrch(true); };
 $("#qback").onclick = () => { if (history.state?.lsrch) history.back(); else { history.replaceState(null, "", urlFor(null)); showLsrch(false); } };
 $("#q").addEventListener("keydown", (e) => { if (e.key === "Escape") $("#qback").click(); });
-$("#setbtn").onclick = () => openSett();
+// Menü-Knopf in der Leiste unten: Snapchat/Status/Instagram/Geburtstage, Listen anlegen/verwalten, ganz unten die Einstellungen (wie das Filter-Menü als Popup)
+$("#setbtn").onclick = (e) => {
+  e.preventDefault(); closeMenu();
+  const r = e.currentTarget.getBoundingClientRect(), d = document.createElement("div");
+  d.className = "ctx"; d.id = "ctx";
+  d.innerHTML = `<div class="ctx-back clear"></div><div class="ctx-box fmenu mmenu" role="menu" style="bottom:${innerHeight - r.top + 8}px;left:${Math.max(8, r.left - 8)}px">${mmenuHtml()}</div>`;
+  d.addEventListener("click", (ev) => {
+    const f = ev.target.closest("[data-f]")?.dataset.f, m = ev.target.closest("[data-m]")?.dataset.m; closeMenu();
+    if (f) return setFilter(f);
+    if (m === "new") return labelNew();
+    if (m === "labels") { openSett(); return settOpen("chats"); }
+    if (m === "sett") openSett();
+  });
+  document.body.append(d);
+};
 if ($("#idabtn")) $("#idabtn").onclick = () => go("ida");
 
 // ---------------- Nach unten ziehen lädt die Chats neu; danach tauchen die Zeilen schnell nacheinander auf ----------------
@@ -7235,7 +7263,7 @@ async function pushTest() {
   catch (e) { toast(`Ging nicht: ${e.message}`); }
 }
 
-// ---------------- Einstellungen (Zahnrad in der Leiste unten, eigene Adresse …/einstellungen) ----------------
+// ---------------- Einstellungen (Menü-Knopf in der Leiste unten → Einstellungen, eigene Adresse …/einstellungen) ----------------
 const readSett = () => /^einstellungen(?:\/(?!menue$)[a-z]+)?(?:\/menue)?$/.test(location.pathname.slice(BASE.length));
 // ---------------- Privat-Modus (wie „Obscure messages“ bei Beeper Desktop) ----------------
 // Nachrichten, Vorschauen in der Liste und – je nach Einstellung – Medien, Namen und Profilbilder sind unscharf. Antippen (Touch) deckt

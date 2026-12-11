@@ -1200,6 +1200,9 @@ body.setts .ldock { display: none; }
 #fbtn.neu::after { content: ""; position: absolute; top: 10px; right: 9px; width: 8px; height: 8px; border-radius: 50%; background: var(--primary, #a8c7fa); box-shadow: 0 0 0 2px #1f1f1f; }
 #fbtn.neu.on::after { box-shadow: 0 0 0 2px var(--container); }
 body.light #fbtn.neu:not(.on)::after { box-shadow: 0 0 0 2px #ffffff; }
+#setbtn { position: relative; }
+#setbtn.neu::after { content: ""; position: absolute; top: 5px; right: 11px; width: 8px; height: 8px; border-radius: 50%; background: var(--primary, #a8c7fa); box-shadow: 0 0 0 2px #1f1f1f; }
+body.light #setbtn.neu::after { box-shadow: 0 0 0 2px #ffffff; }
 .fmenu .fcnt { min-width: 22px; height: 22px; padding: 0 7px; border-radius: 11px; background: var(--accent); color: var(--on-accent); font-size: 12px; font-weight: 600; display: grid; place-items: center; margin-left: auto; flex: none; font-variant-numeric: tabular-nums; }
 .fmenu .fcnt.wast { background: #25d366; color: #00210e; }
 .fmenu .fcnt.igst { background: #e1306c; color: #fff; }
