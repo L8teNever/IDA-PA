@@ -43,6 +43,12 @@ if "PushService" not in m:
     </application>''', 1)
 if "ReplyReceiver" not in m:   # „Antworten“ in der Benachrichtigung (Share.kt)
     m = m.replace("</application>", f'    <receiver android:name="{PKG}.ReplyReceiver" android:exported="false" />\n    </application>', 1)
+if "MarkReadReceiver" not in m:   # „Gelesen“ in der Benachrichtigung (Share.kt)
+    m = m.replace("</application>", f'    <receiver android:name="{PKG}.MarkReadReceiver" android:exported="false" />\n    </application>', 1)
+if "com.google.android.gms.car.application" not in m:   # Android Auto: Meldungen vorlesen, per Sprache antworten (docs/CHATS-ANDROID-AUTO.md)
+    m = m.replace("</application>", '    <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc" />\n    </application>', 1)
+    (APP / "src/main/res/xml").mkdir(parents=True, exist_ok=True)
+    (APP / "src/main/res/xml/automotive_app_desc.xml").write_text('<?xml version="1.0" encoding="utf-8"?>\n<automotiveApp>\n    <uses name="notification" />\n</automotiveApp>\n')
 if "android.intent.action.SEND" not in m:   # „Teilen“ → IDA Chats (Share.kt): Text/Links, Fotos, Videos, Dateien
     if "</activity>" not in m:
         fail("kein </activity> im Manifest")

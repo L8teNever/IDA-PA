@@ -128,3 +128,27 @@ class ReplyReceiver : BroadcastReceiver() {
         }
     }
 }
+
+/** „Gelesen“ in der Benachrichtigung (auch Android Auto): POST /api/v1/chats/{chat}/read, dann verschwindet die Meldung. */
+class MarkReadReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        val chat = intent.getStringExtra("chat").orEmpty()
+        val from = intent.getStringExtra("from").orEmpty().ifEmpty { chat }
+        if (from.isEmpty()) return
+        val done = goAsync()
+        Thread {
+            try {
+                val url = Push.originOf(ctx) + "/api/v1/chats/" + Uri.encode(from) + "/read"
+                val c = URL(url).openConnection() as HttpURLConnection
+                try {
+                    c.requestMethod = "POST"
+                    c.connectTimeout = 8000
+                    c.readTimeout = 15000
+                    c.instanceFollowRedirects = false
+                    CookieManager.getInstance().getCookie(url)?.let { c.setRequestProperty("Cookie", it) }
+                    if (c.responseCode in 200..299) Push.dismiss(ctx, chat)
+                } finally { c.disconnect() }
+            } catch (e: Exception) { /* Meldung bleibt stehen */ } finally { done.finish() }
+        }.start()
+    }
+}
