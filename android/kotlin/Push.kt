@@ -155,6 +155,16 @@ object Push {
         try { NotificationManagerCompat.from(ctx).cancel("chat-$chat", 1) } catch (e: Exception) { /* egal */ }
     }
 
+    /** Die schon gezeigten Nachrichten dieses Chats (höchstens 4), damit eine neue Meldung den Verlauf behält. */
+    private fun history(ctx: Context, chat: String): List<NotificationCompat.MessagingStyle.Message> {
+        if (chat.isEmpty()) return emptyList()
+        return try {
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val old = nm.activeNotifications.firstOrNull { it.id == 1 && it.tag == "chat-$chat" }?.notification ?: return emptyList()
+            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(old)?.messages?.takeLast(4) ?: emptyList()
+        } catch (e: Exception) { emptyList() }
+    }
+
     /** Meldung zeigen: eine pro Chat (neue ersetzt die alte), mit dem Profilbild des Chats, Tipp öffnet den Chat. */
     fun show(ctx: Context, d: Map<String, String>) {
         if (!allowed(ctx)) return
@@ -171,14 +181,17 @@ object Push {
         val b = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle(title).setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
         val pic = if (pv == true) null else avatar(ctx, d["av"].orEmpty())
-        if (pic != null && chat.isNotEmpty()) {
-            // Als Unterhaltung zeigt Android das Profilbild vorn anstelle des App-Symbols.
-            val icon = IconCompat.createWithBitmap(pic)
-            val who = Person.Builder().setName(title).setKey(chat).setIcon(icon).build()
-            b.setLargeIcon(pic).setStyle(NotificationCompat.MessagingStyle(Person.Builder().setName("Ich").build())
-                .addMessage(body, System.currentTimeMillis(), who))
+        val icon = pic?.let { IconCompat.createWithBitmap(it) }
+        val who = Person.Builder().setName(title).setKey(chat.ifEmpty { "chats" }).apply { if (icon != null) setIcon(icon) }.build()
+        // Immer als Unterhaltung (MessagingStyle): nur so liest Android Auto die Meldung vor und bietet Antworten per Sprache an.
+        // Die letzten Nachrichten des Chats bleiben darin stehen, damit Auto mehr als die letzte Zeile vorliest.
+        val style = NotificationCompat.MessagingStyle(Person.Builder().setName("Ich").setKey("me").build())
+        if (d["quiet"] != "1" && d["type"] != "read" && d["test"] != "1") history(ctx, chat).forEach { style.addMessage(it) }
+        style.addMessage(body, System.currentTimeMillis(), who)
+        b.setStyle(style)
+        if (pic != null) b.setLargeIcon(pic)
+        if (pic != null && icon != null && chat.isNotEmpty()) {
             try {
                 val sc = ShortcutInfoCompat.Builder(ctx, "chat-$chat").setShortLabel(title).setLongLived(true).setIcon(icon).setPerson(who)
                     .setIntent(Intent(open).setAction(Intent.ACTION_VIEW)).build()
@@ -195,6 +208,11 @@ object Push {
             b.addAction(NotificationCompat.Action.Builder(IconCompat.createWithResource(ctx, android.R.drawable.ic_menu_send), "Antworten", rpi)
                 .addRemoteInput(ri).setAllowGeneratedReplies(true).setShowsUserInterface(false)
                 .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY).build())
+            // „Gelesen“ (auch im Auto per Sprache): markiert den Chat am Server als gelesen und nimmt die Meldung weg
+            val readIntent = Intent(ctx, MarkReadReceiver::class.java).putExtra("chat", chat).putExtra("from", from)
+            val readPi = PendingIntent.getBroadcast(ctx, ("read-$chat").hashCode(), readIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            b.addAction(NotificationCompat.Action.Builder(IconCompat.createWithResource(ctx, android.R.drawable.ic_menu_view), "Gelesen", readPi)
+                .setShowsUserInterface(false).setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ).build())
         }
         if (d["quiet"] == "1") b.setOnlyAlertOnce(true).setSilent(true)
         val n = b.setCategory(NotificationCompat.CATEGORY_MESSAGE).setPriority(NotificationCompat.PRIORITY_HIGH)
