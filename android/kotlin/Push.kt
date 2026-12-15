@@ -155,6 +155,14 @@ object Push {
         try { NotificationManagerCompat.from(ctx).cancel("chat-$chat", 1) } catch (e: Exception) { /* egal */ }
     }
 
+    /**
+     * Text für die Sprachausgabe (Android Auto liest Meldungen vor): Symbole wie 🎤 würden als „Mikrofon“ o. Ä. vorgelesen oder
+     * übersprungen. Darum stehen die Wörter da: „Sprachnachricht“, „Foto“, „Video“, „Audio“, „Datei“ (auch hinter „Name: “ in Gruppen).
+     */
+    fun speakable(body: String): String = body
+        .replace("🎤 Sprachnachricht", "Sprachnachricht").replace("🎵 Audio", "Audio").replace("🎥 Video", "Video")
+        .replace("📷 Foto", "Foto").replace("📎 Datei", "Datei")
+
     /** Die schon gezeigten Nachrichten dieses Chats (höchstens 4), damit eine neue Meldung den Verlauf behält. */
     private fun history(ctx: Context, chat: String): List<NotificationCompat.MessagingStyle.Message> {
         if (chat.isEmpty()) return emptyList()
@@ -187,8 +195,10 @@ object Push {
         // Immer als Unterhaltung (MessagingStyle): nur so liest Android Auto die Meldung vor und bietet Antworten per Sprache an.
         // Die letzten Nachrichten des Chats bleiben darin stehen, damit Auto mehr als die letzte Zeile vorliest.
         val style = NotificationCompat.MessagingStyle(Person.Builder().setName("Ich").setKey("me").build())
-        if (d["quiet"] != "1" && d["type"] != "read" && d["test"] != "1") history(ctx, chat).forEach { style.addMessage(it) }
-        style.addMessage(body, System.currentTimeMillis(), who)
+        // type "text": dieselbe Sprachnachricht mit Text (vom Server umgewandelt) – ersetzt die letzte Zeile, ohne neuen Ton
+        val upd = d["type"] == "text"
+        if (d["quiet"] != "1" && d["type"] != "read" && d["test"] != "1") history(ctx, chat).let { if (upd) it.dropLast(1) else it }.forEach { style.addMessage(it) }
+        style.addMessage(speakable(body), System.currentTimeMillis(), who)
         b.setStyle(style)
         if (pic != null) b.setLargeIcon(pic)
         if (pic != null && icon != null && chat.isNotEmpty()) {
@@ -214,7 +224,7 @@ object Push {
             b.addAction(NotificationCompat.Action.Builder(IconCompat.createWithResource(ctx, android.R.drawable.ic_menu_view), "Gelesen", readPi)
                 .setShowsUserInterface(false).setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ).build())
         }
-        if (d["quiet"] == "1") b.setOnlyAlertOnce(true).setSilent(true)
+        if (d["quiet"] == "1" || upd) b.setOnlyAlertOnce(true).setSilent(true)
         val n = b.setCategory(NotificationCompat.CATEGORY_MESSAGE).setPriority(NotificationCompat.PRIORITY_HIGH)
             .setNumber(d["unread"]?.toIntOrNull() ?: 0)
             .setAutoCancel(true).setContentIntent(pi).build()
