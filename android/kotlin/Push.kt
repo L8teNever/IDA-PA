@@ -155,6 +155,14 @@ object Push {
         try { NotificationManagerCompat.from(ctx).cancel("chat-$chat", 1) } catch (e: Exception) { /* egal */ }
     }
 
+    /**
+     * Text für die Sprachausgabe (Android Auto liest Meldungen vor): Symbole wie 🎤 würden als „Mikrofon“ o. Ä. vorgelesen oder
+     * übersprungen. Darum stehen die Wörter da: „Sprachnachricht“, „Foto“, „Video“, „Audio“, „Datei“ (auch hinter „Name: “ in Gruppen).
+     */
+    fun speakable(body: String): String = body
+        .replace("🎤 Sprachnachricht", "Sprachnachricht").replace("🎵 Audio", "Audio").replace("🎥 Video", "Video")
+        .replace("📷 Foto", "Foto").replace("📎 Datei", "Datei")
+
     /** Die schon gezeigten Nachrichten dieses Chats (höchstens 4), damit eine neue Meldung den Verlauf behält. */
     private fun history(ctx: Context, chat: String): List<NotificationCompat.MessagingStyle.Message> {
         if (chat.isEmpty()) return emptyList()
@@ -188,7 +196,7 @@ object Push {
         // Die letzten Nachrichten des Chats bleiben darin stehen, damit Auto mehr als die letzte Zeile vorliest.
         val style = NotificationCompat.MessagingStyle(Person.Builder().setName("Ich").setKey("me").build())
         if (d["quiet"] != "1" && d["type"] != "read" && d["test"] != "1") history(ctx, chat).forEach { style.addMessage(it) }
-        style.addMessage(body, System.currentTimeMillis(), who)
+        style.addMessage(speakable(body), System.currentTimeMillis(), who)
         b.setStyle(style)
         if (pic != null) b.setLargeIcon(pic)
         if (pic != null && icon != null && chat.isNotEmpty()) {

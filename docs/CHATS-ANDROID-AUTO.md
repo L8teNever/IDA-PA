@@ -20,3 +20,9 @@ Priorität HIGH, `dismiss` mit NORMAL (`chats/server/src/push.rs`). Der Verlauf 
 
 ## Phase 2 (offen)
 Chat-Liste im Auto per `CarAppService` (nur wenn die Kategorie frei ist), Daten nur laden, solange der Bildschirm sichtbar ist.
+
+## Sprachnachrichten, Fotos und Dateien im Auto
+- Android Auto kann keine Audiodatei aus einer Meldung abspielen. Es liest nur Text vor.
+- Die Meldung zeigt darum Wörter statt Symbolen („Sprachnachricht“, „Foto“, „Video“, „Audio“, „Datei“), damit die Sprachausgabe sie richtig liest (`Push.speakable`).
+- Offen: den Inhalt einer Sprachnachricht als Text vorlesen. Der Server müsste sie schon beim Eintreffen umwandeln (stt.rs) und die Meldung danach leise
+  mit dem Text aktualisieren. Das dauert bei Serverlast etwa 40 Sekunden.
