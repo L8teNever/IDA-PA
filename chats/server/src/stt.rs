@@ -18,6 +18,9 @@ use crate::util::{head_chars, py_str, truthy};
 
 /// automatisch nur, was höchstens so alt ist (und nach dem Einschalten kam)
 const AUTO_MAX_AGE_S: f64 = 24.0 * 3600.0;
+/// bei Ankunft: nur Sprachnachrichten der letzten Stunde, aus den letzten Nachrichten
+const ARRIVAL_MAX_AGE_S: f64 = 3600.0;
+const ARRIVAL_LOOKBACK: usize = 5;
 /// längere Sprachnachrichten nur auf Antippen
 const AUTO_MAX_DURATION_S: f64 = 600.0;
 /// so viele darf der Dienst gleichzeitig vormerken
@@ -284,6 +287,74 @@ async fn auto(st: &Shared, chat_id: &str, items: &[Value]) {
         }
         let f = start(st, &src, &mime, true, false);
         on_done(st, f, k, chat_id.to_string());
+    }
+}
+
+fn queue_full(st: &Shared, k: &str) -> bool {
+    let g = lk(&st.stt.flight);
+    !g.contains_key(k) && g.len() >= AUTO_MAX_QUEUE
+}
+
+/// Neue Sprachnachrichten eines Chats sofort umwandeln, sobald der Dienst sie sieht – unabhängig von `stt_auto`, von der App und vom Handy.
+/// Mit `payload` (die gerade gesendete Meldung) bekommt das Handy danach leise eine Meldung mit dem Text (Android Auto liest sie vor).
+pub async fn on_arrival(st: &Shared, chat_id: &str, payload: Option<Value>) {
+    if chat_id.starts_with("untis:") || chat_id == "ida" {
+        return;
+    }
+    let Ok(d) = crate::api::messages::fetch_messages(st, chat_id, "", "", false).await else { return };
+    let Ok(shaped) = crate::api::messages::shape_messages(st, &d, chat_id).await else { return };
+    let items = shaped.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+    let since = st.clock.now() - ARRIVAL_MAX_AGE_S;
+    let ts = |s: &str| crate::util::iso_to_ts(&s.replace('Z', "+00:00")).unwrap_or(0.0);
+    let mut cand: Vec<(String, String)> = vec![];
+    for m in items.iter().rev().take(ARRIVAL_LOOKBACK) {
+        if m.get("mine").is_some_and(truthy) || m.get("deleted").is_some_and(truthy) || ts(&gs(m, "at")) < since {
+            continue;
+        }
+        for f in m.get("files").and_then(Value::as_array).into_iter().flatten() {
+            let src = gs(f, "src");
+            let dur = f.get("duration").and_then(crate::util::py_float).unwrap_or(0.0);
+            if gs(f, "kind") == "audio"
+                && !f.get("transcript").is_some_and(truthy)
+                && !src.is_empty()
+                && (crate::api::shape::src_ok(&src) || crate::api::shape::is_local(&src))
+                && dur <= AUTO_MAX_DURATION_S
+            {
+                cand.push((src, gs(f, "mime")));
+            }
+        }
+    }
+    cand.reverse(); // älteste zuerst; die neueste liefert den Text für die Meldung
+    let last = cand.len().saturating_sub(1);
+    for (i, (src, mime)) in cand.into_iter().enumerate() {
+        let k = tkey(&src);
+        let s2 = src.clone();
+        let known = db(st, move |s| s.transcripts(&[s2])).await.unwrap_or_default().contains_key(&k);
+        if known
+            || lk(&st.stt.fail).get(&k).is_some_and(|t| t.elapsed().as_secs_f64() < FAIL_COOLDOWN_S)
+            || queue_full(st, &k)
+        {
+            continue;
+        }
+        match start(st, &src, &mime, true, false).await {
+            Ok(text) => {
+                st.bus.publish(&json!({"type": "stt", "id": chat_id}));
+                let text = crate::util::py_strip(&text).to_string();
+                if let (true, Some(p), false) = (i == last, payload.as_ref(), text.is_empty()) {
+                    let mut p = p.clone();
+                    let who = gs(&p, "body").split_once(": 🎤").map(|(w, _)| format!("{w}: ")).unwrap_or_default();
+                    p["body"] = json!(format!("{who}🎤 Sprachnachricht: {}", head_chars(&text, 300)));
+                    p["type"] = json!("text");
+                    if let Err(e) = crate::push::fcm_send(st, &p, None, false).await {
+                        tracing::warn!(target: "chats.stt", "Meldung mit Text: {e}");
+                    }
+                }
+            }
+            Err(e) => {
+                lk(&st.stt.fail).insert(k, Instant::now());
+                tracing::warn!(target: "chats.stt", "Umwandeln bei Ankunft fehlgeschlagen: {}", crate::util::py_str_any(&e.1));
+            }
+        }
     }
 }
 

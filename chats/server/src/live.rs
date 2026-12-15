@@ -447,8 +447,15 @@ pub async fn check(st: Shared, state: Arc<Mutex<CheckState>>, timing: Timing) ->
             tokio::spawn(async move { hooks::push_dismiss(&st2, &key).await });
         }
     }
-    if !fresh.is_empty() && blocking(&st, |s| s.has_subs()).await.unwrap_or(false) {
-        notify(&st, fresh).await?;
+    if !fresh.is_empty() {
+        let ids: Vec<String> = fresh.iter().map(id_of).collect();
+        let mut sent = if blocking(&st, |s| s.has_subs()).await.unwrap_or(false) { notify(&st, fresh).await? } else { HashMap::new() };
+        // Sprachnachrichten sofort umwandeln – auch ohne offene App, ohne Handy und in stummen Chats; die Meldung am Handy bekommt dann den Text
+        for cid in ids {
+            let payload = sent.remove(&cid);
+            let st2 = st.clone();
+            tokio::spawn(async move { crate::stt::on_arrival(&st2, &cid, payload).await });
+        }
     }
     Ok(())
 }
@@ -571,7 +578,8 @@ pub fn what(p: &Value) -> Result<String, String> {
 }
 
 /// Eine Meldung pro Chat mit neuen Nachrichten – außer stummgeschaltet (hier oder in Beeper).
-async fn notify(st: &Shared, chats: Vec<Value>) -> Result<(), String> {
+async fn notify(st: &Shared, chats: Vec<Value>) -> Result<HashMap<String, Value>, String> {
+    let mut sent: HashMap<String, Value> = HashMap::new();
     let m = blocking(st, |s| s.mutes()).await.map_err(|e| e.to_string())?;
     let ids: Vec<String> = chats.iter().map(id_of).collect();
     let groups: HashMap<String, Option<String>> =
@@ -579,7 +587,7 @@ async fn notify(st: &Shared, chats: Vec<Value>) -> Result<(), String> {
     let muted = |cid: &str| m.contains_key(cid) || groups.get(cid).cloned().flatten().is_some_and(|g| m.contains_key(&g));
     let chats: Vec<Value> = chats.into_iter().filter(|c| !c.get("muted").is_some_and(truthy) && !muted(&id_of(c))).collect();
     if chats.is_empty() {
-        return Ok(());
+        return Ok(sent);
     }
     st.api.c().chats = None; // Vorschau ganz frisch holen
     let mut prev: HashMap<String, Value> = HashMap::new();
@@ -648,9 +656,11 @@ async fn notify(st: &Shared, chats: Vec<Value>) -> Result<(), String> {
                              "unread": unread, "at": p.get("timestamp").filter(|v| truthy(v)).cloned().unwrap_or(json!(at)), "av": av});
         if let Err(e) = hooks::push_send(st, &payload).await {
             tracing::warn!(target: "chats.live", "Push für {cid}: {}", py_str_any(&e.detail));
+        } else {
+            sent.insert(cid.clone(), payload);
         }
     }
-    Ok(())
+    Ok(sent)
 }
 
 /// (Pause bis zur nächsten Abfrage, Pause ohne Live-Kanal). App offen: oft; App zu: so oft, dass die Liste beim Öffnen frisch bereitliegt

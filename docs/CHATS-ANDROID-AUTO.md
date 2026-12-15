@@ -24,5 +24,7 @@ Chat-Liste im Auto per `CarAppService` (nur wenn die Kategorie frei ist), Daten 
 ## Sprachnachrichten, Fotos und Dateien im Auto
 - Android Auto kann keine Audiodatei aus einer Meldung abspielen. Es liest nur Text vor.
 - Die Meldung zeigt darum Wörter statt Symbolen („Sprachnachricht“, „Foto“, „Video“, „Audio“, „Datei“), damit die Sprachausgabe sie richtig liest (`Push.speakable`).
-- Offen: den Inhalt einer Sprachnachricht als Text vorlesen. Der Server müsste sie schon beim Eintreffen umwandeln (stt.rs) und die Meldung danach leise
-  mit dem Text aktualisieren. Das dauert bei Serverlast etwa 40 Sekunden.
+- Der Server wandelt neue Sprachnachrichten sofort beim Eintreffen um (`stt::on_arrival`, aufgerufen aus `live.rs`) – unabhängig von „Automatisch
+  umwandeln“, von der App und vom Handy, auch in stummen Chats. Der Text liegt danach in chats.db.
+- Das Handy bekommt danach leise eine zweite Meldung (`type=text`): dieselbe Unterhaltung, letzte Zeile ersetzt durch „Sprachnachricht: <Text>“. Android Auto
+  liest sie vor. Das dauert bei Serverlast etwa 40 Sekunden. Nur Nachrichten der letzten Stunde, höchstens 10 Minuten lang.
