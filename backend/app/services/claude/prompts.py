@@ -128,6 +128,16 @@ MODE_TEXT = {
 }
 
 
+def ida_tool_section(cmd: str) -> str:
+    return (
+        "IDA-Tools aus der Shell (spart Tokens): Einzelne Tool-Aufrufe machst du normal. Brauchst du viele Aufrufe hintereinander oder sind die Ergebnisse gross "
+        "(Listen, Logs, Mails, Verlaeufe), schreib ein kurzes Skript und ruf die Tools darin auf, statt jedes Ergebnis durch den Verlauf zu schicken: "
+        f"`{cmd} --list [Filter]` zeigt Tool-Namen, `{cmd} --schema NAME` die Parameter, `{cmd} NAME '{{\"param\": \"wert\"}}'` ruft eines auf "
+        "(Ausgabe = Ergebnis; bei Fehler Exit-Code 1). Bei Tools anderer Server: `server:NAME`, z. B. `google:google_mails_suchen`. "
+        "Filtere und kuerze im Skript (jq, python3, head) und gib nur das Noetige aus. Tools, die etwas aendern, fragen den Nutzer wie sonst auch.\n"
+    )
+
+
 def code_section(code: dict) -> str:
     """System prompt part of a code thread (instead of the team section)."""
     repo = f", GitHub-Repo {code['repo_url']}" if code.get("repo_url") else ", noch ohne GitHub-Repo"

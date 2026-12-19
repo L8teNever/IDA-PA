@@ -32,6 +32,14 @@ async def script_tool(token: str, request: Request):
             return JSONResponse({"error": str(e)[:500] or e.__class__.__name__})
 
 
+@router.post("/mcp/code/{token}")
+async def code_tool(token: str, request: Request):
+    """ida-tool in Code-Threads: Tools von IDA und Connectors für Skripte (Schlüssel = der des Laufs)."""
+    from ..services.code import ida_gateway
+    out = await ida_gateway.handle(token, await request.json())
+    return Response(status_code=404) if out.get("error") == "Kein Code-Thread" else JSONResponse(out)
+
+
 @router.post("/mcp/voice/{token}")
 async def voice_mcp(token: str, request: Request):
     """Tools fürs Claude-Gehirn eines Gesprächs in Stellas eigener Kette (Schlüssel gilt nur, solange das Gespräch läuft)."""

@@ -108,11 +108,15 @@ async def prepare(db: AsyncSession, agent: Agent, prompt: str, *, model: str | N
             system += "\n" + line
     servers, allow, deny = await _connectors(db, agent)
     token = identity.issue(identity.Identity(agent_id=agent.id, is_main=agent.is_main, depth=depth, memory=memory_on, interactive=interactive,
-                                             chat_id=chat_id, code=bool(code), source=source))
+                                             chat_id=chat_id, code=bool(code), mode=(code or {}).get("mode", ""), source=source))
     servers[HUB] = {"type": "http", "url": f"{s.internal_url}/mcp/{token}"}
     allow.append(f"mcp__{HUB}")
     model = model or agent.model or s.default_model
     acc = account or await account_or_first(db, agent.account_id, model)
+    if code and not model.startswith("agy:"):  # Claude CLI: ida-tool (Skripte rufen IDA-/Connector-Tools, Zwischenergebnisse bleiben aus dem Kontext)
+        from .code import ida_tool
+        code = {**code, "env": {**(code.get("env") or {}), "IDA_TOOL_URL": f"{s.internal_url}/mcp/code/{token}"}}
+        system += "\n" + prompts.ida_tool_section(ida_tool.command())
     spec = RunSpec(model=model, account=acc, prompt=prompt, system=system,
                    mcp_servers=servers, allow=allow, deny=deny, session_id=session_id, fork=fork, persist=persist, effort=effort, advisor=advisor,
                    agent_id=agent.id, kind="chat" if interactive else "run",
