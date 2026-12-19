@@ -1,5 +1,4 @@
 """ida-tool: Skripte in Code-Threads rufen IDA-Tools; ändernde Tools fragen den Nutzer, außer im Modus full."""
-import asyncio
 import json
 
 import pytest
@@ -20,28 +19,30 @@ def test_read_only_names():
         assert not ida_gateway._read_only(n), n
 
 
-@pytest.mark.asyncio
-async def test_only_code_threads_get_in():
-    assert (await ida_gateway.handle("falsch", {"op": "list"}))["error"] == "Kein Code-Thread"
+def handle(client, token, body):
+    r = client.post(f"/mcp/code/{token}", json=body)
+    return r.status_code, r.json() if r.status_code == 200 else {}
+
+
+def test_only_code_threads_get_in(client):
+    assert handle(client, "falsch", {"op": "list"})[0] == 404
     token = identity.issue(Identity(agent_id="ida", is_main=True, chat_id="c1"))
-    assert (await ida_gateway.handle(token, {"op": "list"}))["error"] == "Kein Code-Thread"
+    assert handle(client, token, {"op": "list"})[0] == 404
 
 
-@pytest.mark.asyncio
-async def test_list_schema_and_call(client):
+def test_list_schema_and_call(client):
     token = issue()
-    text = (await ida_gateway.handle(token, {"op": "list", "arg": "code_"}))["text"]
+    text = handle(client, token, {"op": "list", "arg": "code_"})[1]["text"]
     assert "code_commit" in text and "code_approve" not in text
-    sch = json.loads((await ida_gateway.handle(token, {"op": "schema", "arg": "code_commit"}))["text"])
+    sch = json.loads(handle(client, token, {"op": "schema", "arg": "code_commit"})[1]["text"])
     assert sch["name"] == "code_commit"
-    assert "error" in await ida_gateway.handle(token, {"op": "call", "tool": "code_approve", "args": {}})
-    assert "error" in await ida_gateway.handle(token, {"op": "call", "tool": "google:gibt_es_nicht", "args": {}})
-    out = await ida_gateway.handle(token, {"op": "call", "tool": "reminder_list", "args": {}})
+    assert "error" in handle(client, token, {"op": "call", "tool": "code_approve", "args": {}})[1]
+    assert "error" in handle(client, token, {"op": "call", "tool": "google:gibt_es_nicht", "args": {}})[1]
+    out = handle(client, token, {"op": "call", "tool": "reminder_list", "args": {}})[1]
     assert "text" in out, out
 
 
-@pytest.mark.asyncio
-async def test_changing_tool_asks_unless_full(client, monkeypatch):
+def test_changing_tool_asks_unless_full(client, monkeypatch):
     asked = []
 
     async def ask(chat_id, tool, tool_input):
@@ -50,9 +51,9 @@ async def test_changing_tool_asks_unless_full(client, monkeypatch):
 
     monkeypatch.setattr(ida_gateway.approvals, "ask", ask)
     body = {"op": "call", "tool": "memory_save", "args": {"text": "x"}}
-    assert "abgelehnt" in (await ida_gateway.handle(issue(mode="ask"), body))["error"]
+    assert "abgelehnt" in handle(client, issue(mode="ask"), body)[1]["error"]
     assert asked == ["mcp__ida__memory_save"]
-    await ida_gateway.handle(issue(mode="full"), body)
+    handle(client, issue(mode="full"), body)
     assert asked == ["mcp__ida__memory_save"]  # full: keine Frage mehr
 
 
