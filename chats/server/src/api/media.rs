@@ -39,6 +39,7 @@ pub fn check_src(src: &str) -> ApiResult<()> {
         || crate::api::shape::is_local(src)
         || src.starts_with("untis:")
         || src.starts_with("ida:")
+        || re!(r"^voicepre:[0-9a-f]{16}$").is_match(src)
         || crate::whatsapp::vo_src_ok(src)
         || re!(r"^igstory:\d{1,30}\.(jpg|mp4)\n?$").is_match(src))
     {

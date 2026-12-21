@@ -2854,6 +2854,7 @@ async function openChat() {
     <button class="send mic" id="sendBtn" type="submit" aria-label="Sprachnachricht aufnehmen"><span class="ms">mic</span></button></div></form>
     <div class="recbar" id="recbar" hidden><button class="icon-btn" type="button" data-rec="cancel" aria-label="Verwerfen"><span class="ms">delete</span></button>
       <span class="recdot"></span><span class="rectime" id="rectime">0:00</span><div class="recwave" id="recwave"></div>
+      <button class="icon-btn" type="button" data-rec="listen" aria-label="Anhören"><span class="ms">play_arrow</span></button>
       <button class="icon-btn" type="button" data-rec="pause" aria-label="Pause"><span class="ms">pause</span></button>
       <button class="send" type="button" data-rec="send" aria-label="Sprachnachricht senden"><span class="ms">send</span></button></div></div>`;
   sumCheck();
@@ -7047,6 +7048,12 @@ function upload(file, { text, voice, duration, sticker, keepMeta, id, rep, to, l
     x.onload = () => {
       if (x.status >= 200 && x.status < 300) {
         if (voice) recLog("rec-upload-ok", { status: x.status });
+        if (voice) {   // die wartende Blase spielt ab jetzt die gefilterte Fassung (wie beim Empfänger) statt der rohen Aufnahme
+          try {
+            const pre = JSON.parse(x.responseText).preview, f = tmp.files?.[0];
+            if (pre && f) { delete f.local; f.src = pre; f.mime = "audio/ogg"; if (id === S.id) drawMsgs(); }
+          } catch { /* dann bleibt es bei der Aufnahme, bis die echte Nachricht da ist */ }
+        }
         sentNow(tmp);
         STATS.delete(id); STATS.delete(to); STATS_OVERVIEW = null;
         setTimeout(() => loadMsgs({ quiet: true }), 1500); setTimeout(() => loadMsgs({ quiet: true }), 5000);
@@ -7148,12 +7155,39 @@ function stopRec() {
   R.ctx?.close().catch(() => {});
   const f = $("#form"), b = $("#recbar"); if (f?.hidden) { f.hidden = false; ani(f, [{ opacity: 0 }, { opacity: 1 }], 180); } if (b) b.hidden = true;
 }
-function recAction(a) {
+// Pausierte Aufnahme anhören: der Server filtert wie beim Senden, damit man genau das hört, was ankommt (lokal als Ersatz).
+async function recListen() {
   const r = R.rec; if (!r) return;
+  const btn = document.querySelector('[data-rec="listen"] .ms');
+  if (R.pre) { R.pre.pause(); R.pre = null; if (btn) btn.textContent = "play_arrow"; return; }
+  if (r.state === "recording") return;
+  try { r.requestData(); } catch {}
+  await new Promise((ok) => setTimeout(ok, 120));
+  const type = (r.mimeType || "audio/webm").split(";")[0];
+  const blob = new Blob(R.chunks.slice(), { type });
+  if (!blob.size) return toast("Noch nichts aufgenommen");
+  let url = "";
+  if (btn) btn.textContent = "hourglass_empty";
+  try {
+    const fd = new FormData(); fd.append("file", blob, "Vorschau");
+    const res = await fetch(`${API}/voice/preview`, { method: "POST", credentials: "same-origin", body: fd });
+    if (!res.ok) throw new Error(res.status);
+    url = URL.createObjectURL(await res.blob());
+  } catch { url = URL.createObjectURL(blob); }
+  const a = new Audio(url); R.pre = a;
+  const end = () => { if (R.pre === a) R.pre = null; if (btn) btn.textContent = "play_arrow"; URL.revokeObjectURL(url); };
+  a.onended = end; a.onerror = end;
+  if (btn) btn.textContent = "stop";
+  a.play().catch(end);
+}
+function recAction(a) {
+  if (a === "listen") return recListen();
+  const r = R.rec; if (!r) return;
+  if (R.pre && a !== "pause") { R.pre.pause(); R.pre = null; }
   if (a === "pause") {
     const btn = document.querySelector('[data-rec="pause"] .ms');
     if (r.state === "recording") { r.pause(); R.pauseAt = Date.now(); btn.textContent = "mic"; document.getElementById("recbar").classList.add("paused"); }
-    else { r.resume(); R.paused += Date.now() - R.pauseAt; R.pauseAt = 0; btn.textContent = "pause"; document.getElementById("recbar").classList.remove("paused"); }
+    else { if (R.pre) { R.pre.pause(); R.pre = null; const lb = document.querySelector('[data-rec="listen"] .ms'); if (lb) lb.textContent = "play_arrow"; } r.resume(); R.paused += Date.now() - R.pauseAt; R.pauseAt = 0; btn.textContent = "pause"; document.getElementById("recbar").classList.remove("paused"); }
     return;
   }
   const dur = recElapsed();

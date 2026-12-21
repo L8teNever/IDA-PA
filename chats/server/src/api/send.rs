@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::list::mark_gone;
-use super::media::{check_src, media_bytes};
+use super::media::{bytes_response, check_src, media_bytes};
 use super::messages::{chat_caps, fetch_messages};
 use super::shape::caps_edit;
 use super::{body_bool, check_ids, db, json_resp, multipart_form, now, ApiResult, Req};
@@ -523,6 +523,24 @@ pub async fn send_attachment(
 }
 
 /// Bild, Video, Datei oder Sprachnachricht senden: erst zu Beeper hochladen, dann als Anhang verschicken.
+/// Vorhören beim Aufnehmen: dieselbe Filterung wie beim Senden, aber nur zurückgeben, nichts senden.
+pub async fn voice_preview(st: Shared, r: Req) -> ApiResult<Response> {
+    let form = multipart_form(&r).await;
+    let Some(file) = form.files.get("file") else {
+        return Err(ApiError::validation(vec![json!({"type": "missing", "loc": ["body", "file"], "msg": "Field required", "input": null})]));
+    };
+    if file.data.is_empty() {
+        return Err(ApiError::new(400, "Leere Datei"));
+    }
+    if file.data.len() > UPLOAD_MAX {
+        return Err(ApiError::new(413, "Datei zu groß (höchstens 95 MB)"));
+    }
+    let Some(ogg) = to_ogg(&file.data).await else {
+        return Err(ApiError::new(422, "Aufnahme konnte nicht umgewandelt werden"));
+    };
+    Ok(bytes_response(&st, &r, &ogg, "audio/ogg", "Vorschau.ogg"))
+}
+
 pub async fn upload(st: Shared, r: Req) -> ApiResult<Response> {
     let form = multipart_form(&r).await;
     let Some(file) = form.files.get("file") else {
@@ -555,8 +573,12 @@ pub async fn upload(st: Shared, r: Req) -> ApiResult<Response> {
     }
     let ct = file.content_type.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| "application/octet-stream".into());
     let mut mime = py_strip(ct.split(';').next().unwrap_or("")).to_lowercase();
+    let mut preview: Option<String> = None; // gefilterte Sprachnachricht: die wartende Blase der App spielt sie statt der rohen Aufnahme ab
     if voice {
         if let Some(ogg) = to_ogg(&data).await {
+            let key = format!("voicepre:{}", hex::encode(rand::random::<[u8; 8]>()));
+            st.api.c().media.set(key.clone(), (std::sync::Arc::new(ogg.clone()), VOICE_MIME.to_string()));
+            preview = Some(key);
             (data, mime, name) = (ogg, VOICE_MIME.into(), "Sprachnachricht.ogg".into());
         } else if data.starts_with(b"OggS") {
             mime = VOICE_MIME.into(); // schon Ogg/Opus (Firefox): nur den Typ richtig setzen
@@ -582,7 +604,11 @@ pub async fn upload(st: Shared, r: Req) -> ApiResult<Response> {
         Value::Object(o) => o.get("pendingMessageID").cloned().unwrap_or(Value::Null),
         _ => return Err(ApiError::internal("Beeper: Antwort ist kein Objekt")), // Python: `out.get` scheitert
     };
-    Ok(json_resp(&json!({"ok": true, "id": id, "type": kind})))
+    let mut res = json!({"ok": true, "id": id, "type": kind});
+    if let Some(p) = preview {
+        res["preview"] = json!(p);
+    }
+    Ok(json_resp(&res))
 }
 
 // ---------------- Bearbeiten und Weiterleiten ----------------
