@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::list::mark_gone;
-use super::media::{check_src, media_bytes};
+use super::media::{bytes_response, check_src, media_bytes};
 use super::messages::{chat_caps, fetch_messages};
 use super::shape::caps_edit;
 use super::{body_bool, check_ids, db, json_resp, multipart_form, now, ApiResult, Req};
@@ -523,6 +523,24 @@ pub async fn send_attachment(
 }
 
 /// Bild, Video, Datei oder Sprachnachricht senden: erst zu Beeper hochladen, dann als Anhang verschicken.
+/// Vorhören beim Aufnehmen: dieselbe Filterung wie beim Senden, aber nur zurückgeben, nichts senden.
+pub async fn voice_preview(st: Shared, r: Req) -> ApiResult<Response> {
+    let form = multipart_form(&r).await;
+    let Some(file) = form.files.get("file") else {
+        return Err(ApiError::validation(vec![json!({"type": "missing", "loc": ["body", "file"], "msg": "Field required", "input": null})]));
+    };
+    if file.data.is_empty() {
+        return Err(ApiError::new(400, "Leere Datei"));
+    }
+    if file.data.len() > UPLOAD_MAX {
+        return Err(ApiError::new(413, "Datei zu groß (höchstens 95 MB)"));
+    }
+    let Some(ogg) = to_ogg(&file.data).await else {
+        return Err(ApiError::new(422, "Aufnahme konnte nicht umgewandelt werden"));
+    };
+    Ok(bytes_response(&st, &r, &ogg, "audio/ogg", "Vorschau.ogg"))
+}
+
 pub async fn upload(st: Shared, r: Req) -> ApiResult<Response> {
     let form = multipart_form(&r).await;
     let Some(file) = form.files.get("file") else {

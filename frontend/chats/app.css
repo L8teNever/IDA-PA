@@ -276,6 +276,7 @@ a.file small { color: var(--muted); }
 .sheet button.danger, .sheet button.danger .ms { color: var(--error, #ffb4ab); }
 .recbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px calc(env(safe-area-inset-bottom) + 10px); border-top: 1px solid var(--line); animation: fade .15s ease-out; }
 .recdot { width: 10px; height: 10px; border-radius: 50%; background: #ff5b5b; flex: none; animation: blink 1.2s infinite; }
+.recbar:not(.paused) [data-rec="listen"] { display: none; }
 .recbar.paused .recdot { animation: none; opacity: .4; }
 .rectime { font-variant-numeric: tabular-nums; font-size: 15px; min-width: 38px; }
 .recwave { flex: 1; min-width: 0; height: 32px; display: flex; align-items: center; justify-content: flex-end; gap: 2px; overflow: hidden; }
