@@ -555,8 +555,12 @@ pub async fn upload(st: Shared, r: Req) -> ApiResult<Response> {
     }
     let ct = file.content_type.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| "application/octet-stream".into());
     let mut mime = py_strip(ct.split(';').next().unwrap_or("")).to_lowercase();
+    let mut preview: Option<String> = None; // gefilterte Sprachnachricht: die wartende Blase der App spielt sie statt der rohen Aufnahme ab
     if voice {
         if let Some(ogg) = to_ogg(&data).await {
+            let key = format!("voicepre:{}", hex::encode(rand::random::<[u8; 8]>()));
+            st.api.c().media.set(key.clone(), (std::sync::Arc::new(ogg.clone()), VOICE_MIME.to_string()));
+            preview = Some(key);
             (data, mime, name) = (ogg, VOICE_MIME.into(), "Sprachnachricht.ogg".into());
         } else if data.starts_with(b"OggS") {
             mime = VOICE_MIME.into(); // schon Ogg/Opus (Firefox): nur den Typ richtig setzen
@@ -582,7 +586,11 @@ pub async fn upload(st: Shared, r: Req) -> ApiResult<Response> {
         Value::Object(o) => o.get("pendingMessageID").cloned().unwrap_or(Value::Null),
         _ => return Err(ApiError::internal("Beeper: Antwort ist kein Objekt")), // Python: `out.get` scheitert
     };
-    Ok(json_resp(&json!({"ok": true, "id": id, "type": kind})))
+    let mut res = json!({"ok": true, "id": id, "type": kind});
+    if let Some(p) = preview {
+        res["preview"] = json!(p);
+    }
+    Ok(json_resp(&res))
 }
 
 // ---------------- Bearbeiten und Weiterleiten ----------------

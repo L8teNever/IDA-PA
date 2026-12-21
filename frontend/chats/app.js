@@ -7047,6 +7047,12 @@ function upload(file, { text, voice, duration, sticker, keepMeta, id, rep, to, l
     x.onload = () => {
       if (x.status >= 200 && x.status < 300) {
         if (voice) recLog("rec-upload-ok", { status: x.status });
+        if (voice) {   // die wartende Blase spielt ab jetzt die gefilterte Fassung (wie beim Empfänger) statt der rohen Aufnahme
+          try {
+            const pre = JSON.parse(x.responseText).preview, f = tmp.files?.[0];
+            if (pre && f) { delete f.local; f.src = pre; f.mime = "audio/ogg"; if (id === S.id) drawMsgs(); }
+          } catch { /* dann bleibt es bei der Aufnahme, bis die echte Nachricht da ist */ }
+        }
         sentNow(tmp);
         STATS.delete(id); STATS.delete(to); STATS_OVERVIEW = null;
         setTimeout(() => loadMsgs({ quiet: true }), 1500); setTimeout(() => loadMsgs({ quiet: true }), 5000);
