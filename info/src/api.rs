@@ -264,6 +264,17 @@ fn now_json(st: &AppState, d: &db::Device) -> Value {
             parts.push(format!("{txt} seit {}", tz_fmt(st, *t, "%H:%M")));
         }
     }
+    if let Some((m, t)) = states.get("dnd") {
+        let txt = match m.as_str() {
+            "wichtig" => "nur Wichtiges",
+            "wecker" => "nur Wecker",
+            "still" => "komplett still",
+            _ => "",
+        };
+        if !txt.is_empty() {
+            parts.push(format!("Nicht stören an ({txt}) seit {}", tz_fmt(st, *t, "%H:%M")));
+        }
+    }
     if let Some((b, _)) = states.get("battery") {
         let ch = states.get("charging").map(|x| x.0 == "on").unwrap_or(false);
         parts.push(format!("Akku {b} %{}", if ch { ", lädt" } else { "" }));

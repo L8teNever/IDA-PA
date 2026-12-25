@@ -1,5 +1,6 @@
 package @PKG@
 
+import android.app.NotificationManager
 import android.content.Context
 import android.location.Location
 import android.net.ConnectivityManager
@@ -189,9 +190,24 @@ object Info {
             val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
             o.put("power_save", pm.isPowerSaveMode)
         } catch (e: Exception) { }
+        dnd(ctx)?.let { o.put("dnd", it) }
         Tracker.activity(ctx)?.let { o.put("activity", it) }
         return o
     }
+
+    /**
+     * „Nicht stören“ / Modi: wie stark gerade gefiltert wird – immer mit Wert (auch „aus“), sonst bliebe ein alter Stand stehen.
+     * Welcher Modus (Schlafenszeit, eigene Modi) das ausgelöst hat, verrät Android fremden Apps nicht.
+     */
+    fun dnd(ctx: Context): String? = try {
+        when ((ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).currentInterruptionFilter) {
+            NotificationManager.INTERRUPTION_FILTER_ALL -> "aus"
+            NotificationManager.INTERRUPTION_FILTER_PRIORITY -> "wichtig"
+            NotificationManager.INTERRUPTION_FILTER_ALARMS -> "wecker"
+            NotificationManager.INTERRUPTION_FILTER_NONE -> "still"
+            else -> null
+        }
+    } catch (e: Exception) { null }
 
     /**
      * Schickt die Warteschlange (höchstens 500 Einträge pro Durchgang) samt Zustand. true = alles raus.

@@ -177,7 +177,8 @@ def nginx_conf(sites: list[dict]) -> str:
 async def nginx_container(req_or_app) -> dict | None:
     docker = req_or_app.state.docker
     try:
-        cs = await docker.containers()
+        # Docker filtert selbst: alle Container listen dauert auf dem Server ~2 s, gefiltert ~0,02 s
+        cs = await docker.get("/containers/json", all="true", filters=json.dumps({"label": [f"{LABEL}=nginx"]}))
     except DockerError:
         return None
     return next((c for c in cs if (c.get("Labels") or {}).get(LABEL) == "nginx"), None)

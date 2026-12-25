@@ -43,7 +43,7 @@ class Bridge(private val act: MainActivity, private val web: WebView) {
             .put("version", Info.version(act)).put("android", Build.VERSION.SDK_INT)
             .put("perms", Tracker.perms(act)).put("push", p.getBoolean("push", false)).put("push_config", Push.configured(act))
             .put("last_send", p.getLong("last_send", 0L)).put("error", p.getString("error", "")).put("queue", Info.queued(act))
-            .put("activity", Tracker.activity(act) ?: "").put("zones", try { JSONArray(p.getString("zones", "[]")).length() } catch (e: Exception) { 0 })
+            .put("activity", Tracker.activity(act) ?: "").put("dnd", Info.dnd(act) ?: "").put("zones", try { JSONArray(p.getString("zones", "[]")).length() } catch (e: Exception) { 0 })
             .put("log", try { JSONArray(p.getString("log", "[]")) } catch (e: Exception) { JSONArray() })
             .toString()
     }

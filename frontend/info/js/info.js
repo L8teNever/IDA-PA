@@ -30,7 +30,9 @@ const KEYS = {
   activity: { ic: "directions_walk", t: "Aktivität" }, zone: { ic: "location_on", t: "Bereich" }, battery: { ic: "battery_5_bar", t: "Akku" },
   charging: { ic: "power", t: "Laden" }, screen: { ic: "smartphone", t: "Bildschirm" }, wifi: { ic: "wifi", t: "WLAN" }, bt: { ic: "bluetooth", t: "Bluetooth" },
   power_save: { ic: "energy_savings_leaf", t: "Energiesparen" }, network: { ic: "signal_cellular_alt", t: "Netz" }, headphones: { ic: "headphones", t: "Kopfhörer" },
+  dnd: { ic: "do_not_disturb_on", t: "Nicht stören" },
 };
+const DND = { aus: "aus", wichtig: "an – nur Wichtiges", wecker: "an – nur Wecker", still: "an – komplett still" };
 const keyInfo = (k) => KEYS[k] || { ic: "sensors", t: k };
 const COLORS = ["#8ab4f8", "#81c995", "#fde293", "#fbbc6e", "#f28b82", "#c3b9f5", "#78d9ec", "#d7aefb", "#b5d6a7", "#f6aea9"];
 const colorOf = (s) => { let h = 0; for (const ch of String(s)) h = (h * 31 + ch.charCodeAt(0)) >>> 0; return COLORS[h % COLORS.length]; };
@@ -54,6 +56,7 @@ function dur(min) {
 const stateText = (k, v) => {
   if (k === "activity") return act(v).t;
   if (k === "battery") return `${v} %`;
+  if (k === "dnd") return DND[v] || v || "–";
   if (["charging", "screen", "power_save", "headphones"].includes(k)) return v === "on" ? "an" : "aus";
   return v || "–";
 };

@@ -58,6 +58,7 @@ function ago(t) {
   if (s < 86400) return `vor ${Math.round(s / 3600)} Std`; return new Date(t).toLocaleString("de-DE");
 }
 const ACT = { STILL: "still", WALKING: "zu Fuß", RUNNING: "läuft", ON_BICYCLE: "Fahrrad", IN_VEHICLE: "unterwegs (Fahrzeug)" };
+const DND = { aus: "aus", wichtig: "an – nur Wichtiges", wecker: "an – nur Wecker", still: "an – komplett still" };
 let form = { url: "", code: "", name: "" }, busy = false;
 
 function status() {
@@ -114,6 +115,7 @@ function paired(s) {
       <div>Letzte Meldung</div><div>${ago(s.last_send)}${s.error ? ` · <span style="color:var(--bad)">${esc(s.error)}</span>` : ""}</div>
       <div>Warteschlange</div><div>${s.queue ? `${s.queue} Einträge (gehen raus, sobald Netz da ist)` : "leer"}</div>
       <div>Bewegung</div><div>${esc(ACT[s.activity] || "noch unbekannt")}</div>
+      <div>Nicht stören</div><div>${esc(DND[s.dnd] || "unbekannt")}</div>
       <div>Bereiche</div><div>${s.zones}</div>
       <div>Jetzt abfragen</div><div>${pushPill}</div>
       <div>App</div><div>${esc(s.version)}</div></div>
