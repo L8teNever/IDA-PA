@@ -118,7 +118,7 @@ async def test_cloudflare_api_pages_account_and_tunnels(monkeypatch, settings):
     settings.cloudflare_api_url = "https://cf.test/client/v4"
     cloudflare_api.reset()
     assert [a["name"] for a in await cloudflare_api.access_apps()] == ["App1", "App2"]
-    assert await cloudflare_api.tunnel_routes() == [{"host": "shop.example.com", "service": "http://web:80", "path": None, "tunnel": "main"}]
+    assert await cloudflare_api.tunnel_routes() == [{"host": "shop.example.com", "service": "http://web:80", "path": None, "tunnel": "main", "tunnel_id": "t1"}]
     st = await cloudflare_api.status()
     assert st == {"enabled": True, "account_id": "acc1", "access_apps": 2, "tunnel_routes": 1}
     settings.cloudflare_account_id = "andere"

@@ -208,8 +208,9 @@ async def apply_conf(app, sites: list[dict], job: Job | None = None) -> None:
         job.write("nginx neu geladen ✓" if code == 0 else f"nginx neu laden: {out.strip()}")
 
 
-async def upstream(app, routes: list[dict] | None = None) -> str:
-    """Adresse, unter der der Tunnel den nginx der Websites erreicht."""
+async def upstream(app, routes=None) -> str:
+    """Adresse, unter der der Tunnel den nginx der Websites erreicht. routes: Liste oder async-Funktion –
+    die Tunnel-Regeln werden nur abgefragt, wenn weder SITES_UPSTREAM noch eine feste IP am Port sie überflüssig macht."""
     own = get_settings().sites_upstream.strip()
     if own:
         return own.rstrip("/")
@@ -219,6 +220,8 @@ async def upstream(app, routes: list[dict] | None = None) -> str:
             if p.get("PrivatePort") == 80 and p.get("PublicPort"):
                 ip = p.get("IP") or ""
                 if ip in ("", "0.0.0.0", "::"):
+                    if callable(routes):
+                        routes = await routes()
                     ip = host_ip(routes or [])
                 if ip and ip not in ("127.0.0.1", "::1") and ":" not in ip:
                     return f"http://{ip}:{p['PublicPort']}"
@@ -336,7 +339,7 @@ def check_fields(root: str, branch: str, repo: str, source: str) -> None:
 async def list_sites(req: Request):
     c = await nginx_container(req.app)
     try:
-        up = await upstream(req.app, await _routes())
+        up = await upstream(req.app, _routes)
         up_err = ""
     except HTTPException as e:
         up, up_err = "", e.detail
@@ -349,23 +352,38 @@ async def _routes() -> list[dict]:
     if not cf.enabled():
         return []
     try:
-        out = []
-        for t in await cf.tunnels():
-            if t["remote"]:
-                out += [{"service": r.get("service") or ""} for r in (await cf.tunnel_config(t["id"])).get("ingress") or []]
-        return out
+        return await cf.tunnel_routes()  # zwischengespeichert, Tunnel parallel geladen
     except cf.CloudflareError:
         return []
 
 
+async def _default_tunnel(ts: list[dict]) -> str:
+    """Tunnel, über den die Websites laufen: der schon benutzte, sonst der, dessen Regeln den Server der Websites
+    erreichen (Host aus SITES_UPSTREAM bzw. die Server-IP). Ohne Beleg: "" – dann wird nicht geraten."""
+    ids = {t["id"] for t in ts}
+    used = [s["tunnel_id"] for s in load() if s.get("tunnel_id") in ids]
+    if used:
+        return max(set(used), key=used.count)
+    routes = await _routes()
+    host = urlsplit(get_settings().sites_upstream.strip()).hostname or host_ip(routes)
+    hits = [r["tunnel_id"] for r in routes if host and r.get("tunnel_id") in ids and urlsplit(r.get("service") or "").hostname == host]
+    return max(set(hits), key=hits.count) if hits else ""
+
+
 @router.get("/api/v1/sites/tunnels")
 async def site_tunnels():
+    """Remote verwaltete Tunnel zur Auswahl. default = belegter Standard (siehe _default_tunnel),
+    suggest = Vorauswahl im Formular (default oder der erste gesunde)."""
     if not cf.enabled():
-        return {"tunnels": []}
+        return {"tunnels": [], "default": "", "suggest": ""}
     try:
-        return {"tunnels": [t for t in await cf.tunnels() if t["remote"]]}
+        ts = [t for t in await cf.tunnels() if t["remote"]]
     except cf.CloudflareError as e:
         raise HTTPException(502, str(e))
+    default = await _default_tunnel(ts)
+    suggest = default or next((t["id"] for t in ts if t["status"] == "healthy"), "")
+    ts.sort(key=lambda t: (t["id"] != suggest, t["status"] != "healthy", t["name"].lower()))
+    return {"tunnels": ts, "default": default, "suggest": suggest}
 
 
 @router.post("/api/v1/sites")
@@ -393,7 +411,9 @@ async def create_site(body: SiteIn, req: Request):
     if other := taken(sites, host, path):
         raise HTTPException(409, f"{host}{path} gehört schon zur Website „{other['name']}“")
     if cf.enabled() and not body.tunnel_id:
-        raise HTTPException(400, "Tunnel wählen")
+        body.tunnel_id = (await site_tunnels())["default"]  # ohne Auswahl: der Tunnel, über den die Websites schon laufen
+        if not body.tunnel_id:
+            raise HTTPException(400, "Tunnel wählen – es ist nicht klar, über welchen Tunnel die Websites laufen")
     site = {"name": name, "hostname": host, "path": path, "spa": body.spa, "source": source, "repo": repo if source == "github" else "",
             "branch": branch if source == "github" else "", "root": root, "token": body.token.strip() if source == "github" else "",
             "auto_minutes": body.auto_minutes if source == "github" else 0, "tunnel_id": body.tunnel_id, "zero_trust": body.zero_trust,

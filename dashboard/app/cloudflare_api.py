@@ -7,6 +7,7 @@ Liefert zwei Dinge:
 
 Ohne Token oder bei Fehlern gibt es hier nichts, dann prüft access.py die Adressen wie bisher per Aufruf ohne Login.
 """
+import asyncio
 import logging
 import time
 from fnmatch import fnmatch
@@ -106,17 +107,20 @@ async def tunnel_routes() -> list[dict]:
     """Ingress-Regeln aller remote verwalteten Tunnel: [{host, service, path}]."""
     async def load():
         acc = await account_id()
-        out = []
-        for t in await _all(f"/accounts/{acc}/cfd_tunnel", {"is_deleted": "false"}):
-            if t.get("remote_config") is False:
-                continue  # lokal verwaltet (config.yml) – die Regeln kennt nur cloudflared selbst
+        # lokal verwaltete Tunnel (config.yml) fallen raus – deren Regeln kennt nur cloudflared selbst
+        ts = [t for t in await _all(f"/accounts/{acc}/cfd_tunnel", {"is_deleted": "false"}) if t.get("remote_config") is not False]
+
+        async def one(t: dict):
             try:
-                cfg, _ = await _get(f"/accounts/{acc}/cfd_tunnel/{t['id']}/configurations")
+                return (await _get(f"/accounts/{acc}/cfd_tunnel/{t['id']}/configurations"))[0]
             except CloudflareError:
-                continue
+                return None
+        out = []
+        # parallel statt nacheinander: bei ~10 Tunneln sonst mehrere Sekunden
+        for t, cfg in zip(ts, await asyncio.gather(*(one(t) for t in ts))):
             for r in ((cfg or {}).get("config") or {}).get("ingress") or []:
                 if r.get("hostname"):
-                    out.append({"host": r["hostname"], "service": r.get("service") or "", "path": r.get("path"), "tunnel": t.get("name")})
+                    out.append({"host": r["hostname"], "service": r.get("service") or "", "path": r.get("path"), "tunnel": t.get("name"), "tunnel_id": t["id"]})
         return out
     return await _cached("tunnels", load)
 
@@ -205,9 +209,11 @@ def reset() -> None:
 # Braucht beim Token zusätzlich: Cloudflare Tunnel Edit, DNS Edit, Access: Apps and Policies Edit.
 
 async def tunnels() -> list[dict]:
-    acc = await account_id()
-    return [{"id": t["id"], "name": t.get("name") or t["id"][:8], "status": t.get("status"), "remote": t.get("remote_config") is not False}
-            for t in await _all(f"/accounts/{acc}/cfd_tunnel", {"is_deleted": "false"})]
+    async def load():
+        acc = await account_id()
+        return [{"id": t["id"], "name": t.get("name") or t["id"][:8], "status": t.get("status"), "remote": t.get("remote_config") is not False}
+                for t in await _all(f"/accounts/{acc}/cfd_tunnel", {"is_deleted": "false"})]
+    return await _cached("tunnel_list", load)
 
 
 async def tunnel_config(tunnel_id: str) -> dict:

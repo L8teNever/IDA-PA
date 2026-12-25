@@ -33,7 +33,11 @@ export default {
       drawList();
     };
 
-    async function load() {
+    let loading = null;
+    function load() {
+      return (loading ||= fetchData().finally(() => { loading = null; }));
+    }
+    async function fetchData() {
       data = await api.get("/sites").catch((e) => { el.querySelector("#stList").innerHTML = `<div class="empty-stage">${esc(e.message)}</div>`; return null; });
       if (data && alive) draw();
     }
@@ -48,7 +52,7 @@ export default {
       el.querySelector("#stInfo").innerHTML = warn.length ? `<div class="note warn"><span class="ms">warning</span><div>${warn.join("<br>")}</div></div>`
         : `<div class="st-status"><span class="st-led"></span><span>nginx <b>${esc(n.name)}</b> läuft</span><span class="st-sep">·</span><span class="mono ellip" title="Der Tunnel erreicht die Seiten hier">${esc(data.upstream)}</span>
            <span class="st-sep">·</span><a class="mono ellip" href="/files?path=${encodeURIComponent(data.dir)}" title="Ordner im Tool Dateien öffnen">${esc(data.dir)}</a></div>`;
-      const c = el.querySelector("#stCount");
+      const c = document.getElementById("stCount");  // sitzt in der Kopfleiste, nicht in el
       c.hidden = !data.sites.length;
       c.textContent = data.sites.length;
       drawList();
@@ -182,14 +186,24 @@ export default {
       }, { align: "right" });
     }
 
-    async function tunnelOptions() {
+    // Tunnel zur Auswahl – vorausgewählt ist der, über den die Websites schon laufen
+    async function tunnelField() {
       if (!data?.cloudflare) return [];
-      const t = await api.get("/sites/tunnels").catch((e) => { toast(e.message); return { tunnels: [] }; });
-      return t.tunnels.map((x) => ({ value: x.id, label: `${x.name}${x.status ? ` (${x.status})` : ""}` }));
+      const t = await api.get("/sites/tunnels").catch((e) => ({ tunnels: [], default: "", error: e.message }));
+      if (!t.tunnels.length) return [{ type: "head", key: "notun", label: `Kein Cloudflare-Tunnel gefunden${t.error ? `: ${t.error}` : ""} – die Website lässt sich so nicht veröffentlichen.` }];
+      return [{ name: "tunnel_id", label: "Cloudflare-Tunnel", type: "select", value: t.suggest || t.tunnels[0].id, hint: "über diesen Tunnel geht die Seite online",
+        options: t.tunnels.map((x) => ({ value: x.id, label: `${x.name}${x.status && x.status !== "healthy" ? ` (${x.status})` : ""}${x.id === t.default ? " – Standard" : ""}` })) }];
     }
 
     async function create() {
-      const tunnels = await tunnelOptions();
+      const btn = document.getElementById("stNew");
+      btn.disabled = true;
+      let tunnels;
+      try {
+        if (!data) await load();  // sonst fehlen Tunnel-Feld und Token-Adresse
+        if (!data) return;
+        tunnels = await tunnelField();
+      } finally { btn.disabled = false; }
       const gh = (v) => v.source === "github";
       const fields = [
         { name: "name", label: "Name", placeholder: "z. B. portfolio", hint: "Ordnername – Buchstaben, Zahlen, - und _" },
@@ -201,7 +215,7 @@ export default {
         { name: "auto", label: "Auto-Update", type: "select", value: "0", show: gh, options: [{ value: "0", label: "Aus – nur per Knopf" }, { value: "5", label: "alle 5 Minuten" }, { value: "15", label: "alle 15 Minuten" }, { value: "60", label: "stündlich" }, { value: "1440", label: "täglich" }] },
         { name: "root", label: "Ordner, der ausgeliefert wird (optional)", placeholder: "dist", hint: "leer = alles; z. B. dist, build oder public" },
         { name: "spa", label: "SPA-Modus", type: "switch", hint: "React, Vue … – alle Routen liefern index.html" },
-        ...(tunnels.length ? [{ name: "tunnel_id", label: "Cloudflare-Tunnel", type: "select", options: tunnels }] : []),
+        ...tunnels,
         { name: "zero_trust", label: "Mit Zero Trust schützen", type: "switch", hint: "nur nach Login über Cloudflare Access" },
         { name: "emails", label: "Erlaubte E-Mails", type: "textarea", rows: 2, placeholder: "du@gmail.com\n@example.com", hint: "eine pro Zeile, @domain.de = ganze Domain", show: (v) => v.zero_trust },
       ];

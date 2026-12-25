@@ -281,8 +281,16 @@ async def test_site_published_through_tunnel(server, fake_cf, monkeypatch):
         return 0, "", False
 
     monkeypatch.setattr(stacks, "run_exec", fake_exec)
-    assert (await server.post("/api/v1/sites", json={"name": "a", "hostname": "a.example.com"})).status_code == 400  # Tunnel fehlt
-    r = await server.post("/api/v1/sites", json={"name": "a", "hostname": "a.example.com", "tunnel_id": "t1", "zero_trust": True, "emails": ["s@example.com"]})
+    keep, fake_cf.ingress = fake_cf.ingress, []
+    cloudflare_api.reset()
+    t = (await server.get("/api/v1/sites/tunnels")).json()
+    assert t["default"] == "" and t["suggest"] == "t1"  # ohne Beleg nur Vorauswahl im Formular …
+    assert (await server.post("/api/v1/sites", json={"name": "a", "hostname": "a.example.com"})).status_code == 400  # … aber nicht geraten
+    fake_cf.ingress = keep
+    cloudflare_api.reset()
+    t = (await server.get("/api/v1/sites/tunnels")).json()
+    assert t["default"] == "t1" and t["tunnels"][0]["id"] == "t1"  # vorausgewählt: der Tunnel, der den Server erreicht
+    r = await server.post("/api/v1/sites", json={"name": "a", "hostname": "a.example.com", "zero_trust": True, "emails": ["s@example.com"]})  # ohne Auswahl: Standard t1
     j = await wait_job(server, r.json()["job"]["id"])
     assert j["ok"], j["output"]
     assert {"hostname": "a.example.com", "service": "http://10.7.0.1:8087"} in fake_cf.ingress  # Server-IP aus den vorhandenen Regeln
@@ -320,7 +328,7 @@ async def test_site_with_more_domains(server, fake_cf, monkeypatch):
         return 0, "", False
 
     monkeypatch.setattr(stacks, "run_exec", fake_exec)
-    r = await server.post("/api/v1/sites", json={"name": "a", "hostname": "a.example.com", "tunnel_id": "t1", "zero_trust": True, "emails": ["s@example.com"]})
+    r = await server.post("/api/v1/sites", json={"name": "a", "hostname": "a.example.com", "zero_trust": True, "emails": ["s@example.com"]})  # ohne Auswahl: Standard t1
     assert (await wait_job(server, r.json()["job"]["id"]))["ok"]
     r = await server.post("/api/v1/sites/a/domains", json={"hostname": "Zwei.Example.com"})
     j = await wait_job(server, r.json()["job"]["id"])
